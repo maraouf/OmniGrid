@@ -266,18 +266,29 @@ below.
 
 The `deploy.yml` workflow reads:
 
-```yaml
-${{ secrets.DEPLOY_SSH_KEY }}
-${{ vars.DEPLOY_HOST   || 'docker.example.com' }}
-${{ vars.DEPLOY_USER   || 'pi' }}
-${{ vars.DEPLOY_PATH   || '/opt/omnigrid/app' }}
-${{ vars.SERVICE_NAME  || '' }}
-```
+No hostname is written in a workflow: every address comes from a variable. The first step of
+each run checks the required names and fails with the missing ones before anything is built.
+The full list, with examples, is in the comment at the top of `.forgejo/workflows/deploy.yml`.
 
-The secret is required — without it the Configure SSH step fails immediately. The variables are
-optional (the `|| default` fallbacks are the production values). Setting them anyway is worth it
-because (a) you can change the target host/path without editing the workflow, and (b) the
-CI UI shows the live configuration for whoever looks.
+Two addresses are kept apart on purpose:
+
+- `PUBLIC_URL` — links a person clicks (the run link in notifications).
+- `LAN_URL` — machine traffic from the runner: checkout, the default registry host, and the
+  image's source label (which OmniGrid itself reads for release notes). A public address behind
+  a proxy or CDN can time out on large transfers.
+
+| Required        | Kind     |
+| --------------- | -------- |
+| `PUBLIC_URL`    | variable |
+| `LAN_URL`       | variable |
+| `DEPLOY_HOST`   | variable |
+| `REGISTRY_USER` | variable |
+| `APPRISE_URL`   | variable |
+| `DEPLOY_SSH_KEY`| secret   |
+| `REGISTRY_TOKEN`| secret   |
+
+The weekly dependency audit needs `PUBLIC_URL`, `LAN_URL` and `APPRISE_URL`. Names may not start
+with `FORGEJO_`, `GITHUB_` or `GITEA_`.
 
 ### Scope
 
@@ -321,11 +332,15 @@ Same UI, one nav click over:
 
 Create each variable:
 
-| Name          | Value                  |
-| ------------- | ---------------------- |
-| `DEPLOY_HOST` | `docker.example.com`   |
-| `DEPLOY_USER` | `pi`                   |
-| `DEPLOY_PATH` | `/opt/omnigrid/app`    |
+| Name            | Value                                            |
+| --------------- | ------------------------------------------------ |
+| `PUBLIC_URL`    | `https://git.example.com`                        |
+| `LAN_URL`       | `https://git.lan.example.com`                    |
+| `DEPLOY_HOST`   | `docker.example.com`                             |
+| `REGISTRY_USER` | your registry login                              |
+| `APPRISE_URL`   | `http://apprise.example.com:8005/notify/apprise` |
+| `DEPLOY_USER`   | `pi` (optional)                                  |
+| `DEPLOY_PATH`   | `/opt/omnigrid/app` (optional)                   |
 
 `SERVICE_NAME` is intentionally omitted — the workflow auto-discovers the service by querying
 `docker service ls --filter label=com.docker.stack.namespace=<stack>` on the remote, where
@@ -345,26 +360,21 @@ match the workflow exactly.
 Secrets tab should list:
 
 - `DEPLOY_SSH_KEY` (added `<timestamp>`)
+- `REGISTRY_TOKEN`
 
-Variables tab should list:
+Variables tab should list the five required variables above. `SERVICE_NAME` stays unset (resolved
+at run time).
 
-- `DEPLOY_HOST` → `docker.example.com`
-- `DEPLOY_USER` → `pi`
-- `DEPLOY_PATH` → `/opt/omnigrid/app`
-- (`SERVICE_NAME`) not set — dynamically resolved at run time.
+Optional variables:
 
-Optional variables for notifications / probes (defaults baked in the workflow already point at
-your home-lab, so skip unless you want to override):
+| Name            | Default                                  |
+| --------------- | ---------------------------------------- |
+| `APPRISE_TAG`   | `omnigrid`                               |
+| `PROBE_URL`     | `http://<DEPLOY_HOST>:9500/api/healthz`  |
+| `REGISTRY_HOST` | the host part of `LAN_URL`               |
 
-| Name          | Default                                             |
-| ------------- | --------------------------------------------------- |
-| `APPRISE_URL` | `http://apprise.example.com:8005/notify/apprise`    |
-| `APPRISE_TAG` | `omnigrid`                                          |
-| `PROBE_URL`   | `http://docker.example.com:9500/api/healthz`        |
-
-If any required name is missing or misspelled, fix it before running the workflow — a typo'd
-`DEPLOY_USER` would fall through to the `|| 'pi'` default silently, but a typo'd
-`DEPLOY_SSH_KEY` name = no key at all and a broken SSH step.
+A misspelled required name fails the first step by name. A misspelled optional one falls back to
+its default silently.
 
 ### 1.4 Rotate TelegramHomeBot's secret (optional)
 
