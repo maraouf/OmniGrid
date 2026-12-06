@@ -12775,6 +12775,8 @@
          loop "incident → drawer → open AI" into one click. -->
     <div x-show="aiSidebarIncidentChip"
          class="ai-sidebar-incident-chip"
+         :class="['error', 'critical'].includes(((aiSidebarIncidentChip || {}).severity || '').toLowerCase())
+                 ? 'ai-sidebar-incident-chip--error' : ''"
          role="alert"
          aria-live="polite"
          aria-atomic="true">

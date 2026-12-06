@@ -120,7 +120,7 @@ DEFAULT_DESTRUCTIVE_PATTERNS = (
 # bare ``KeyExchangeFailed: No matching key exchange algorithm found``.
 #
 # We pass these via asyncssh's ``+``-prefix "append to defaults" syntax
-# (supported since 2.7; we pin >=2.23). The append form keeps every modern
+# (supported since 2.7; requirements.txt pins the exact version). The append form keeps every modern
 # algorithm FIRST in the negotiation order, so a capable host still settles
 # on curve25519 / aes-gcm / ed25519 — the legacy entries are only ever
 # selected when the peer offers nothing better. Each name below must exist
@@ -151,6 +151,38 @@ _LEGACY_MAC_ALGS = (
 _LEGACY_HOST_KEY_ALGS = (
     "+ssh-rsa,ssh-dss"
 )
+
+# Old network gear advertises a tiny per-channel maximum packet size: a Cisco
+# SG300 answers a session request with `rmax 128`. asyncssh 2.24.2 started
+# refusing any peer value under 1024 bytes (hardening against a hostile server
+# forcing a flood of tiny packets) by raising a ProtocolError, which drops the
+# connection right after a successful login and surfaces as
+# "ChannelOpenError: SSH connection closed". Every interface bounce, reboot
+# and command against such a switch failed from the day a cache-less rebuild
+# picked 2.24.2 up. OmniGrid only ever connects to devices an admin configured,
+# so the floor goes back to what it was before 2.24.2.
+#
+# The floor is a module-private asyncssh constant read at check time, so
+# lowering it here covers every connection in the process (logic.ssh is the
+# only SSH entry point; docker_direct imports it). `requirements.txt` pins
+# asyncssh to an exact version so this is re-checked on every upgrade, and
+# tests/test_ssh_small_packet_peers.py fails if a release renames or moves it.
+_MIN_PEER_MAX_PKTSIZE = 1
+
+
+def accept_small_peer_packets() -> bool:
+    """Lower asyncssh's minimum accepted peer max-packet size to
+    :data:`_MIN_PEER_MAX_PKTSIZE`. Returns True when the floor exists (and is
+    now low enough), False on an asyncssh that has no such floor."""
+    mod = getattr(asyncssh, "connection", None)
+    if mod is None or not hasattr(mod, "_MIN_ACCEPTED_MAX_PKTSIZE"):
+        return False
+    if getattr(mod, "_MIN_ACCEPTED_MAX_PKTSIZE") > _MIN_PEER_MAX_PKTSIZE:
+        setattr(mod, "_MIN_ACCEPTED_MAX_PKTSIZE", _MIN_PEER_MAX_PKTSIZE)
+    return True
+
+
+accept_small_peer_packets()
 
 
 # Auth cool-down — keyed by (host_id, user). Mirrors logic/webmin.py.
@@ -2062,6 +2094,15 @@ async def run_command(
             f"settings — or reach it over Telnet/serial."
         )
         print(f"[ssh] run ERROR KeyExchangeFailed host={resolved.get('host')!r}: {e}")
+    except asyncssh.ChannelOpenError as e:
+        # Caught BEFORE the generic asyncssh.Error branch, which used to turn
+        # this into a bare "ChannelOpenError: SSH connection closed". It means
+        # something specific: the device accepted the login and then refused
+        # (or dropped) the session OmniGrid asked for — so credentials, DNS
+        # and reachability are all fine, and the cause is on the device.
+        base_result["error"] = describe_channel_open_error(resolved.get("host") or host_id, e)
+        print(f"[ssh] run ERROR ChannelOpenError host={resolved.get('host')!r}: "
+              f"code={getattr(e, 'code', '?')} reason={getattr(e, 'reason', '') or e!s}")
     except (OSError, asyncssh.DisconnectError, asyncssh.Error) as e:
         # Classify into the shared error catalog so the frontend can
         # localise it + recognise unreachable hosts distinctly from
@@ -2083,6 +2124,40 @@ async def run_command(
 
     base_result["duration_ms"] = int((time.time() - started) * 1000)
     return base_result
+
+
+def describe_channel_open_error(host: str, exc: BaseException) -> str:
+    """Operator-readable text for an asyncssh ``ChannelOpenError``: the login
+    succeeded, then no session opened. Pure (no I/O) so it can be tested
+    without a device.
+
+    Two different things end this way, and the exception alone cannot tell
+    them apart. Either the DEVICE refused the session (a full SSH session
+    table, changed SSH settings) and said so, or the connection was CLOSED
+    while the session was being opened — which is also how asyncssh reports
+    rejecting a device's reply itself: since 2.24.2 it drops a connection
+    whose session reply advertises a maximum packet size under 1024 bytes,
+    and the waiting session then fails with "SSH connection closed". So a
+    device's own reason is quoted as the device's; a bare close names both
+    possibilities rather than blaming the device.
+    """
+    reason = str(getattr(exc, "reason", "") or exc or "").strip()
+    hung_up = (not reason) or "connection closed" in reason.lower()
+    if not hung_up:
+        return (
+            f"{host} accepted the SSH login, then refused to open a session "
+            f"({reason}). The password and network path are fine; check the "
+            f"device's SSH session limit and settings (`show users`, `show ip ssh` "
+            f"on Cisco gear)."
+        )
+    return (
+        f"{host} accepted the SSH login, but the connection closed before a "
+        f"session opened. The password and network path are fine. Either the "
+        f"device dropped the session (check `show users` / `show ip ssh` for a full "
+        f"session table or changed SSH settings), or OmniGrid's SSH library "
+        f"rejected the device's reply — newer versions refuse devices that "
+        f"advertise very small packet sizes, which some older switches do."
+    )
 
 
 class _NoopTimeout:

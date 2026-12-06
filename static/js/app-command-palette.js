@@ -1310,7 +1310,13 @@ export default {
       if (fromSidebar) {
         const idx = this.aiConversation.length - 1;
         const turn = this.aiConversation[idx];
-        if (turn && turn.action_id === action.id) {
+        // The AI path stamps the backend's snake_case id (`bounce_interface`,
+        // or a synonym such as `bounce_port`) on the turn while the
+        // descriptor carries the kebab-case one (`bounce-interface`); a slash
+        // run stamps the descriptor's own id. Resolve the turn's id the same
+        // way the dispatcher did, or an AI-run action never gets its "Ran:"
+        // chip, its skill output or its live op status.
+        if (turn && this._turnActionMatches(turn, action)) {
           turn.action_ran = true;
           // A per-app skill returns {ok, detail, …} — stamp it on the turn
           // so its output renders in the chat instead of vanishing.
@@ -1318,6 +1324,12 @@ export default {
             this._stampSkillPanelFromResult(turn, _runRet);
           }
           this.persistAiConversation();
+          // A run() that spawned a long Operation (a port bounce holds the
+          // port down ~30s) is followed to its real outcome — the same as the
+          // inline-confirm path, which is the only one that used to do this.
+          if (typeof this._stampOpWatchFromResult === 'function') {
+            this._stampOpWatchFromResult(turn, _runRet);
+          }
         }
       }
     } catch (e) {
@@ -1329,6 +1341,22 @@ export default {
         _sidebarRunTurn.skill_running = false;
       }
     }
+  },
+  // Does `turn` record the dispatch of `action`? The turn holds either the
+  // descriptor's own kebab-case id (slash / palette runs) or the AI's
+  // snake_case id, possibly a synonym (`bounce_port`), which only the alias
+  // resolver maps back to the descriptor.
+  _turnActionMatches(turn, action) {
+    const tid = String((turn && turn.action_id) || '');
+    const aid = String((action && action.id) || '');
+    if (!tid || !aid) {
+      return false;
+    }
+    if (tid === aid || tid.replace(/_/g, '-') === aid) {
+      return true;
+    }
+    const resolved = this._actionDescriptorById(tid);
+    return !!(resolved && resolved.id === aid);
   },
   // Resolve a snake_case action ID emitted by the AI palette
   // backend (e.g. `mark_all_notifications_read`) to a descriptor

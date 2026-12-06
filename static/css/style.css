@@ -5661,6 +5661,95 @@ body.ai-pinned > .og-app-shell--ai-pinned {
   gap: var(--s-2);
 }
 
+/* Proactive incident chip — sits between the chat log and the input when a
+   warning / error notification lands while the sidebar is open. One row: the
+   run button (icon + title) takes the space, the dismiss X stays at the end.
+   Without these rules both buttons fell back to the browser defaults — the
+   icon on its own line, the title in the page's body size, a bare "x" — and
+   read as stray text rather than a chip. The run button's text is a
+   sentence that names a host, so it wraps instead of overflowing the
+   sidebar. */
+.ai-sidebar-incident-chip {
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-2);
+  margin: 0 var(--s-3) var(--s-2);
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--warning);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--warning) 10%, var(--surface));
+  color: var(--text);
+}
+
+/* An error / critical notification is red; a warning keeps the amber above. */
+.ai-sidebar-incident-chip--error {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+}
+
+.ai-sidebar-incident-chip--error .ai-incident-chip-action > svg {
+  color: var(--danger);
+}
+
+.ai-incident-chip-action {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-2);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+  text-align: start;
+  cursor: pointer;
+}
+
+.ai-incident-chip-action > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--warning);
+}
+
+.ai-incident-chip-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ai-incident-chip-action:hover .ai-incident-chip-text {
+  text-decoration: underline;
+}
+
+.ai-incident-chip-dismiss {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.ai-incident-chip-dismiss:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.ai-incident-chip-action:focus-visible,
+.ai-incident-chip-dismiss:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
 .ai-sidebar-input-row {
   flex-shrink: 0;
   padding: var(--s-3);

@@ -69,7 +69,12 @@ PyJWT[crypto]>=2.14.0
 # key parsing, and fingerprint exposure natively so we don't shell out
 # to the OpenSSH CLI. Pulls in `cryptography` transitively (already a
 # PyJWT[crypto] dep) so no new heavy dependency is introduced.
-asyncssh>=2.24.0
+# Pinned EXACTLY: logic/ssh.py lowers a private asyncssh constant (the minimum
+# peer max-packet size 2.24.2 introduced, which locked out Cisco SG300
+# switches), and an unpinned ">=" let a cache-less image rebuild switch
+# versions silently. Upgrade on purpose and run
+# tests/test_ssh_small_packet_peers.py.
+asyncssh==2.24.2
 # TOTP-based 2FA for local-auth users. pyotp implements RFC 6238
 # (~150 lines, no native deps); cryptography supplies Fernet for at-rest
 # encryption of TOTP secrets + backup codes (key derived via HKDF-SHA256

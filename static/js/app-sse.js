@@ -369,7 +369,8 @@ export default {
           this._setAiIncidentChip({
             kind: 'host_failure',
             host_id: id,
-            title: id + ' entered ' + newState + ' state — investigate?',
+            severity: 'warning',
+            title: this.t('ai_sidebar.incident_host_state', {host: id, state: newState}),
             query: 'Why is host ' + id + ' in ' + newState + ' state? Walk me through the likely cause and what to check.',
           });
         }
@@ -648,10 +649,13 @@ export default {
         const sev = String(p.severity || '').toLowerCase();
         if (this.aiSidebarOpen && (sev === 'warning' || sev === 'error' || sev === 'critical')) {
           const hostId = (p.target_kind === 'host' && p.target_id) ? String(p.target_id) : '';
-          const title = p.title || p.event || 'Notification';
-          const titleLine = hostId
-            ? (title + ' (' + hostId + ') — investigate?')
-            : (title + ' — investigate?');
+          const title = p.title || p.event || this.t('ai_sidebar.incident_notification_fallback');
+          // Most host notifications already name the host in their title
+          // ("❌ Interface bounce failed: switch52mp01") — appending it again
+          // read as "switch52mp01 (switch52mp01)".
+          const titleLine = (hostId && !title.toLowerCase().includes(hostId.toLowerCase()))
+            ? this.t('ai_sidebar.incident_notification_host', {title: title, host: hostId})
+            : this.t('ai_sidebar.incident_notification', {title: title});
           const query = hostId
             ? ('A "' + title + '" notification just fired for host ' + hostId + '. What happened, what should I check, and what action would help?')
             : ('A "' + title + '" notification just fired. What happened and what should I check?');
