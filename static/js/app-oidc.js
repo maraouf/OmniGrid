@@ -73,6 +73,9 @@ export default {
       scopes: st.scopes || 'openid email profile groups',
       login_hosts: st.login_hosts || '',
       verify_tls: st.verify_tls !== false,
+      end_session: !!st.end_session,
+      app_url: st.app_url || '',
+      app_url_lan: st.app_url_lan || '',
     };
     if ((st.admin_mode || 'group') === 'group') {
       f.admin_group = st.admin_group || 'omnigrid-admins';
@@ -161,6 +164,11 @@ export default {
     body[K('scopes')] = (f.scopes || '').trim();
     body[K('verify_tls')] = !!f.verify_tls;
     body[K('login_hosts')] = (f.login_hosts || '').trim();
+    body[K('end_session')] = !!f.end_session;
+    if (this.oidcSupportsRegistration()) {
+      body[K('app_url')] = (f.app_url || '').trim();
+      body[K('app_url_lan')] = (f.app_url_lan || '').trim();
+    }
     if (this.oidcSelectedMode() === 'group') {
       body[K('admin_group')] = (f.admin_group || '').trim();
       body[K('group_case_sensitive')] = !!f.group_case_sensitive;
@@ -323,7 +331,13 @@ export default {
       scopes: (f.scopes || '').trim(),
       verify_tls: f.verify_tls !== false,
       login_hosts: (f.login_hosts || '').trim(),
+      end_session: !!f.end_session,
+      app_url: (f.app_url || '').trim(),
+      app_url_lan: (f.app_url_lan || '').trim(),
       baseLogin: s.login_hosts || '',
+      baseEndSession: !!s.end_session,
+      baseAppUrl: s.app_url || '',
+      baseAppUrlLan: s.app_url_lan || '',
       baseEnabled: !!s.enabled,
       baseIssuer: s.issuer_url || '',
       baseCid: s.client_id || '',
@@ -419,6 +433,45 @@ export default {
       this.showToast(this.t('toasts.network_error'), 'error');
     } finally {
       this.oidcAutoReg.running = false;
+    }
+  },
+  // RFC 7592: re-send OmniGrid's registration (launch URLs, callback and
+  // post-logout URIs, logo) to the provider with the token kept from the
+  // last registration. It sends what is SAVED, so the button is disabled
+  // while the form has unsaved edits.
+  async oidcUpdateRegistration() {
+    if (!this.oidcSupportsRegistration() || this.oidcAutoReg.running) {
+      return;
+    }
+    this.oidcAutoReg.running = true;
+    try {
+      const r = await fetch('/api/oidc/' + encodeURIComponent(this.oidcProviderId) + '/registration/update', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: '{}',
+      });
+      if (r.ok) {
+        this.showToast(this.t('settings.oidc.registration_updated'));
+      } else {
+        const detail = await this.fmtResponseError(r);
+        this.showToast(detail || this.t('toasts.save_failed'), 'error');
+      }
+    } catch (_) {
+      this.showToast(this.t('toasts.network_error'), 'error');
+    } finally {
+      this.oidcAutoReg.running = false;
+    }
+  },
+  async copyPostLogoutUri() {
+    const v = (this.oidcStatus && this.oidcStatus.post_logout_redirect_uri) || '';
+    if (!v) {
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(v);
+      this.showToast(this.t('toasts.redirect_uri_copied'));
+    } catch (_) {
+      this.showToast(this.t('toasts.copy_failed'), 'error');
     }
   },
 };

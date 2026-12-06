@@ -103,7 +103,18 @@ def _oidc_provider_block(a: dict, request, p) -> dict:
         "verify_tls": bool(a.get(sk(p, "verify_tls"), True)),
         "login_hosts": a.get(sk(p, "login_hosts")) or "",
         "request_host": (request.url.hostname or "") if request is not None else "",
+        "end_session": bool(a.get(sk(p, "end_session"), p.end_session_default)),
+        # Where the provider sends the browser after signing it out — the
+        # admin registers this with the provider (self-registration does).
+        "post_logout_redirect_uri": (oidc.post_logout_redirect_uri(request)
+                                     if request is not None else ""),
     }
+    if p.supports_registration:
+        block["app_url"] = a.get(sk(p, "app_url")) or ""
+        block["app_url_lan"] = a.get(sk(p, "app_url_lan")) or ""
+        # Write-only: only whether OmniGrid holds a registration it can update.
+        block["registration_access_token_set"] = bool(a.get(sk(p, "registration_access_token")))
+        block["registration_client_uri"] = a.get(sk(p, "registration_client_uri")) or ""
     if p.admin_mode == "group":
         block["admin_group"] = a.get(sk(p, "admin_group")) or ""
         block["group_case_sensitive"] = bool(a.get(sk(p, "group_case_sensitive"), True))
@@ -2116,6 +2127,25 @@ async def _api_set_settings_inner(s: "SettingsIn", request: Request, _portainer)
             auth_changed = True
         if s.oidc_unifiedsso_login_hosts is not None:
             auth.set_auth_setting(c, "oidc_unifiedsso_login_hosts", s.oidc_unifiedsso_login_hosts.strip())
+            auth_changed = True
+        if s.oidc_end_session is not None:
+            auth.set_auth_setting(c, "oidc_end_session",
+                                  "true" if s.oidc_end_session else "false")
+            auth_changed = True
+        if s.oidc_unifiedsso_end_session is not None:
+            auth.set_auth_setting(c, "oidc_unifiedsso_end_session",
+                                  "true" if s.oidc_unifiedsso_end_session else "false")
+            auth_changed = True
+        for _fld, _key in (("oidc_unifiedsso_app_url", "oidc_unifiedsso_app_url"),
+                           ("oidc_unifiedsso_app_url_lan", "oidc_unifiedsso_app_url_lan")):
+            _v = getattr(s, _fld)
+            if _v is None:
+                continue
+            _v = _v.strip().rstrip("/")
+            if _v and not _v.lower().startswith(("http://", "https://")):
+                raise HTTPException(status_code=400,
+                                    detail=f"{_fld} must be an http(s) URL (got {_v!r})")
+            auth.set_auth_setting(c, _key, _v)
             auth_changed = True
         # Client secret: keep-current-if-blank.
         if s.oidc_client_secret is not None and s.oidc_client_secret.strip() != "":

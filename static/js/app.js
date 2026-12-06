@@ -2355,11 +2355,19 @@ function app() {
     },
 
     async logout() {
+      // An SSO session whose provider is set to be signed out too comes back
+      // with the provider's end-session URL; the provider then returns the
+      // browser to /login. Anything else goes straight to /login.
+      let target = '/login';
       try {
-        await fetch('/api/local-auth/logout', {method: 'POST'});
+        const r = await fetch('/api/local-auth/logout', {method: 'POST'});
+        const j = await r.json().catch(() => ({}));
+        if (j && typeof j.end_session_url === 'string' && /^https?:\/\//i.test(j.end_session_url)) {
+          target = j.end_session_url;
+        }
       } catch (_) { /* ignore — clearing the cookie is the important bit */
       }
-      location.href = '/login';
+      location.href = target;
     },
     // Dismiss the SESSION_SECRET-auto banner for this
     // browser session. Persists in sessionStorage so a hard-refresh

@@ -104,6 +104,7 @@ from main import (  # noqa: E402,F401 — explicit for IDE; runtime via the * ab
     config_export,
     db_conn,
     metrics,
+    oidc,
     read_version,
     schedules,
     tuning,
@@ -1446,8 +1447,17 @@ async def api_schedule_queue(
 # directly without relying on html=True directory-index behaviour. Also
 # listed in auth.FULLY_PUBLIC_PREFIXES so the middleware never gates it.
 @app.get("/login")
-async def login_page():
-    """Serve the login HTML shell (anonymous; redirects already-authed users)."""
+async def login_page(request: Request):
+    """Serve the login HTML shell (anonymous; redirects already-authed users).
+
+    A browser whose last sign-in was through an SSO provider and whose
+    OmniGrid session has ended (other than by signing out) is sent straight
+    back through that provider instead — see ``oidc.reauth_redirect``.
+    ``?local=1`` always shows the form (break-glass local accounts).
+    """
+    resp = await asyncio.to_thread(oidc.reauth_redirect, request)
+    if resp is not None:
+        return resp
     return _render_shell("static/login.html")
 
 

@@ -2370,15 +2370,29 @@ async def api_oidc_register_provider(
     body = await request.json()
     initial_access_token = (body.get("initial_access_token") or "").strip()
     result = await oidc.register_client(provider, initial_access_token, request)
-    # Persist the issued credentials into the provider's settings block.
+    # The launch URLs that were sent: saved so later sign-outs know which
+    # hosts have a registered post-logout URI (see oidc.known_origins).
+    app_url, app_url_lan = await asyncio.to_thread(oidc.launch_urls, request, p)
+    sk = _oidc_providers.setting_key
+    # Persist the issued credentials into the provider's settings block,
+    # plus the RFC 7592 management token + URI so OmniGrid can update its own
+    # registration later (Update registration) without a new client.
     with db_conn() as c:
-        _auth.set_auth_setting(
-            c, _oidc_providers.setting_key(p, "client_id"), result["client_id"],
-        )
+        _auth.set_auth_setting(c, sk(p, "client_id"), result["client_id"])
         if result.get("client_secret"):
-            _auth.set_auth_setting(
-                c, _oidc_providers.setting_key(p, "client_secret"), result["client_secret"],
-            )
+            _auth.set_auth_setting(c, sk(p, "client_secret"), result["client_secret"])
+        _auth.set_auth_setting(c, sk(p, "registration_access_token"),
+                               result.get("registration_access_token") or "")
+        _auth.set_auth_setting(c, sk(p, "registration_client_uri"),
+                               result.get("registration_client_uri") or "")
+        _auth.set_auth_setting(c, sk(p, "app_url"), app_url)
+        _auth.set_auth_setting(c, sk(p, "app_url_lan"), app_url_lan)
+        _ops_mod.write_admin_audit(
+            c, "oidc_client_register",
+            target_kind="settings", target_name=p.label, target_id=p.id,
+            actor=_admin.username,
+            message=f"Registered OmniGrid as a {p.label} client (client_id {result['client_id']})",
+        )
     _auth.invalidate_auth_settings_cache()
     oidc.invalidate_cache()
     print(f"[oidc] {p.id} dynamic client registration succeeded — client_id stored")
@@ -2388,6 +2402,30 @@ async def api_oidc_register_provider(
         "client_secret_set": bool(result.get("client_secret")),
         "registration_client_uri": result.get("registration_client_uri") or "",
     }
+
+
+@app.post("/api/oidc/{provider}/registration/update")
+async def api_oidc_update_registration(
+    provider: str,
+    request: Request,
+    _admin: AdminUser,
+):
+    """Admin-only: re-send OmniGrid's registration metadata to the provider
+    (RFC 7592 PUT with the token saved at registration) — launch URLs,
+    callback + post-logout URIs, logo — without minting a new client."""
+    from logic import oidc_providers as _oidc_providers
+    p = _oidc_providers.get(provider)
+    if p is None:
+        raise HTTPException(status_code=404, detail=f"Unknown OIDC provider {provider!r}")
+    await oidc.update_registration(provider, request)
+    with db_conn() as c:
+        _ops_mod.write_admin_audit(
+            c, "oidc_client_register",
+            target_kind="settings", target_name=p.label, target_id=p.id,
+            actor=_admin.username,
+            message=f"Updated OmniGrid's {p.label} client registration",
+        )
+    return {"ok": True}
 
 
 @app.post("/api/portainer/test")

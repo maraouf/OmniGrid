@@ -321,7 +321,7 @@ GET                          /api/history/port-scan/{scan_id}/ports             
 POST   /api/local-auth/login               username + password → og_session OR {totp_required, challenge_token}
 POST   /api/local-auth/totp                 6-digit TOTP code OR 8-char backup code → og_session
 POST   /api/local-auth/totp-setup-confirm   first-login forced-enrol path (combined enrol+verify)
-POST   /api/local-auth/logout
+POST   /api/local-auth/logout              {ok, end_session_url} — non-empty when the SSO provider's session ends too
 POST   /api/local-auth/change-password
 POST   /api/local-auth/bootstrap           one-shot first-admin seed
 GET    /api/oidc/login                     starts the Authorization-Code+PKCE flow
@@ -349,6 +349,8 @@ POST   /api/snmp/test                      probe an SNMP v2c / v3 target
 POST   /api/http-probe/test                 probe one HTTP / TLS-cert / DNS target
 POST   /api/registry/test                  probe a private image registry's pull credentials
 POST   /api/oidc/test                      probe issuer's discovery endpoint
+POST   /api/oidc/{provider}/register       RFC 7591 self-registration (launch URLs, logo, post-logout URIs)
+POST   /api/oidc/{provider}/registration/update  RFC 7592 update of that registration
 POST   /api/telegram/test                  fire a fixed test payload through Telegram ONLY
 POST   /api/apprise/test                   fire a fixed test payload through Apprise ONLY
 POST   /api/notify-test                    fire a test payload through every enabled medium

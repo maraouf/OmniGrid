@@ -366,6 +366,9 @@ OP_TYPES: frozenset[str] = frozenset({
     "user_login",
     "user_logout",
     "oidc_login",
+    # SSO client registration with a provider (RFC 7591 register / RFC 7592
+    # update) — changes which credentials every SSO sign-in uses.
+    "oidc_client_register",
     # Telegram surfaces — every /command and every authorised text
     # message routed through the Telegram listener writes ONE history
     # row at the dispatcher level via write_admin_audit(). The actor is

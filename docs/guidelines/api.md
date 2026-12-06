@@ -1196,6 +1196,20 @@ Admin → Prayer Times.
 |--------|-----------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `GET`  | `/api/auth/providers` | Public. Tells the login page which paths are live — `{local: bool, oidc: bool, ...}`. Each provider's button is hidden when the request's hostname doesn't match its `redirect_uri` host, unless the provider's `login_hosts` setting lists hostnames explicitly (or `*`), in which case exactly those hosts show it and the callback follows the host the user signed in from (multi-FQDN deploys). |
 
+### SSO sign-in, sign-out and client registration
+
+| Method | Route                                          | Purpose |
+|--------|------------------------------------------------|---------|
+| `GET`  | `/login`                                       | The sign-in page. A browser whose last sign-in was through an SSO provider (the identity-free `og_sso` cookie) and whose session has ended gets a `302` back through that provider instead, carrying `next`; after 2 such round trips within 30 s it lands on `/login?sso_error=reauth_loop`. `?local=1` always serves the form. |
+| `POST` | `/api/local-auth/logout`                       | Ends the session and clears the SSO hint. Returns `{ok: true, end_session_url}`: the provider's RP-initiated-logout URL (`id_token_hint`, `client_id`, and `post_logout_redirect_uri` when registered) when the session came from a provider whose `end_session` setting is on, else `""`. A browser client navigates to it. |
+| `POST` | `/api/oidc/{provider}/register`                | Admin-only. RFC 7591 registration with body `{initial_access_token}`. Sends the callback + post-logout URIs, `client_uri` / `client_uri_lan` (launch URLs) and the logo as `logo_data`; stores the client ID / secret and the RFC 7592 registration token + URI. Returns `{ok, client_id, client_secret_set, registration_client_uri}`. Audited as `oidc_client_register`. |
+| `POST` | `/api/oidc/{provider}/registration/update`     | Admin-only. RFC 7592 `PUT` of the same metadata to the stored registration URI, keeping the client ID. `400` when OmniGrid holds no registration token (a client set up by hand). Audited as `oidc_client_register`. |
+
+`GET /api/me` adds `profile_managed_by` (the provider's label, or `""`) and `account_url` for an
+account whose provider owns its email, display name and picture; for those accounts
+`PATCH /api/me/profile` ignores `display_name` / `email` and `POST` / `DELETE /api/me/avatar`
+return `403`.
+
 ### Logs (reads: any authenticated caller, including a read-only token · writes: admin-only)
 
 | Method   | Route                                   | Purpose                                                                                                 |

@@ -1316,6 +1316,14 @@ class SettingsIn(BaseModel):
     # redirect URI host, "*" = every host).
     oidc_login_hosts: Optional[str] = None
     oidc_unifiedsso_login_hosts: Optional[str] = None
+    # Signing out of OmniGrid also ends the provider's session (RP-initiated
+    # logout) when the provider advertises an end_session_endpoint.
+    oidc_end_session: Optional[bool] = None
+    oidc_unifiedsso_end_session: Optional[bool] = None
+    # OmniGrid's own Internet / LAN addresses, sent to a self-registering
+    # provider as its launch URLs (client_uri / client_uri_lan).
+    oidc_unifiedsso_app_url: Optional[str] = None
+    oidc_unifiedsso_app_url_lan: Optional[str] = None
     # Second OIDC provider (UnifiedSSO) — role-claim admin mode. Mirrors the
     # oidc_* block above but namespaced; client_secret uses the same
     # keep-current-if-blank contract.

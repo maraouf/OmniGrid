@@ -135,6 +135,44 @@
           <span x-show="oidcAutoReg.running" class="flex items-center gap-1"><span class="spin"></span><span x-text="t('actions.saving')"></span></span>
         </button>
       </div>
+      <!-- OmniGrid's own addresses, sent as its launch URLs so it gets a tile
+           on the provider's app list. Blank = the address this page is open
+           on fills whichever of the two it is (LAN or Internet). -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+        <div>
+          <label for="og-oidc-app-url" class="block fs-xs text-[var(--text-dim)] mb-1"
+                 x-text="t('settings.oidc.app_url')"></label>
+          <input id="og-oidc-app-url" x-model="oidcForm.app_url" type="url"
+                 @input="markOidcFormDirty()" autocomplete="off" spellcheck="false"
+                 :disabled="isReadonly() || !oidcForm.enabled"
+                 :placeholder="t('settings.oidc.app_url_placeholder')"
+                 class="w-full mono fs-sm">
+        </div>
+        <div>
+          <label for="og-oidc-app-url-lan" class="block fs-xs text-[var(--text-dim)] mb-1"
+                 x-text="t('settings.oidc.app_url_lan')"></label>
+          <input id="og-oidc-app-url-lan" x-model="oidcForm.app_url_lan" type="url"
+                 @input="markOidcFormDirty()" autocomplete="off" spellcheck="false"
+                 :disabled="isReadonly() || !oidcForm.enabled"
+                 :placeholder="t('settings.oidc.app_url_lan_placeholder')"
+                 class="w-full mono fs-sm">
+        </div>
+      </div>
+      <p class="fs-2xs text-[var(--text-faint)] leading-snug" x-text="t('settings.oidc.app_url_hint')"></p>
+      <!-- RFC 7592 update — only once OmniGrid holds the registration token
+           from a registration it made itself. -->
+      <div class="flex items-center gap-2 flex-wrap">
+        <button type="button" @click="oidcUpdateRegistration()"
+                x-show="oidcStatus && oidcStatus.registration_access_token_set"
+                :disabled="isReadonly() || !oidcForm.enabled || oidcAutoReg.running || oidcDirty()"
+                :title="oidcDirty() ? t('settings.oidc.registration_update_save_first') : ''"
+                class="btn btn-ghost fs-sm whitespace-nowrap"
+                x-text="t('settings.oidc.registration_update_button')"></button>
+        <p class="fs-2xs text-[var(--text-faint)] leading-snug"
+           x-text="(oidcStatus && oidcStatus.registration_access_token_set)
+                   ? t('settings.oidc.registration_update_hint')
+                   : t('settings.oidc.registration_none_hint')"></p>
+      </div>
     </div>
     <div>
       <label for="og-oidc-redirect-uri" class="block fs-xs text-[var(--text-dim)] mb-1">
@@ -157,6 +195,29 @@
              :placeholder="t('settings.oidc.login_hosts_placeholder')">
       <p class="fs-xs text-[var(--text-faint)] mt-1"
          x-text="t('settings.oidc.login_hosts_hint', {host: (oidcStatus && oidcStatus.request_host) || ''})"></p>
+    </div>
+    <!-- Sign-out also ends the provider's session (RP-initiated logout).
+         Help text BEFORE the checkbox, per the admin-section pattern. -->
+    <div>
+      <span class="block fs-xs text-[var(--text-faint)] mb-1" x-text="t('settings.oidc.end_session_hint')"></span>
+      <label class="flex items-center gap-2 fs-sm cursor-pointer">
+        <input type="checkbox" :checked="oidcForm.end_session"
+               @change="oidcForm.end_session = $event.target.checked; markOidcFormDirty()"
+               :disabled="isReadonly() || !oidcForm.enabled">
+        <span class="font-medium" x-text="t('settings.oidc.end_session_title')"></span>
+      </label>
+    </div>
+    <div x-show="oidcForm.end_session">
+      <label for="og-oidc-post-logout-uri" class="block fs-xs text-[var(--text-dim)] mb-1"
+             x-text="t('settings.oidc.post_logout_uri')"></label>
+      <div class="flex items-stretch gap-2">
+        <input id="og-oidc-post-logout-uri" :value="(oidcStatus && oidcStatus.post_logout_redirect_uri) || ''" readonly
+               class="w-full mono fs-sm flex-1 bg-[var(--surface-2)]">
+        <button @click="copyPostLogoutUri()" type="button"
+                class="btn btn-ghost fs-xs whitespace-nowrap"
+                :title="t('settings.oidc.copy_title')" x-text="t('settings.oidc.copy')"></button>
+      </div>
+      <p class="fs-xs text-[var(--text-faint)] mt-1" x-text="t('settings.oidc.post_logout_uri_hint')"></p>
     </div>
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
       <div>

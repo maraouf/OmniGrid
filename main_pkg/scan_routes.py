@@ -1120,8 +1120,7 @@ async def api_auth_providers(request: Request):
                 continue
         except Exception as e:  # noqa: BLE001
             print(f"[auth] providers redirect_uri host-match check failed for {p.id}: {e}")
-        login_url = ("/api/oidc/login" if p.id == _oidc_providers.DEFAULT_PROVIDER_ID
-                     else f"/api/oidc/{p.id}/login")
+        login_url = _oidc_providers.login_path(p)
         providers.append({
             "id": p.id,
             "label": p.label,

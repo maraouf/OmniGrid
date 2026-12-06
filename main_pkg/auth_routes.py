@@ -88,6 +88,7 @@ from main import (  # noqa: E402,F401 — explicit for IDE; runtime via the * ab
     get_setting_bool,
     notify,
     notify_with_retry,
+    oidc,
     spawn_background_task,
     webauthn_h,
     DB_PATH,
@@ -554,6 +555,8 @@ async def api_local_login(
     csrf = auth.generate_csrf_token()
     resp = JSONResponse({"username": u.username, "role": u.role, "source": u.auth_source})
     auth.set_session_cookie(resp, cookie_value, expires_at, request)
+    # A local sign-in: a later session end shows this form again, not SSO.
+    oidc.clear_sso_hint(resp)
     auth.set_csrf_cookie(resp, csrf, expires_at, request)
     # Security event — opt-in via Admin → Notifications. Fire-and-
     # forget via the shared retry helper so a
@@ -690,6 +693,8 @@ async def api_local_login_totp(
         "username": u.username, "role": u.role, "source": u.auth_source,
     })
     auth.set_session_cookie(resp, cookie_value, expires_at, request)
+    # A local sign-in: a later session end shows this form again, not SSO.
+    oidc.clear_sso_hint(resp)
     auth.set_csrf_cookie(resp, csrf, expires_at, request)
     try:
         await notify(
@@ -769,6 +774,8 @@ async def api_local_login_totp_setup_confirm(
         "backup_codes": backup_plain,
     })
     auth.set_session_cookie(resp, cookie_value, expires_at, request)
+    # A local sign-in: a later session end shows this form again, not SSO.
+    oidc.clear_sso_hint(resp)
     auth.set_csrf_cookie(resp, csrf, expires_at, request)
     try:
         await notify(
@@ -1054,6 +1061,8 @@ async def api_local_login_webauthn_finish(
         "username": u.username, "role": u.role, "source": u.auth_source,
     })
     auth.set_session_cookie(resp, cookie_value, expires_at, request)
+    # A local sign-in: a later session end shows this form again, not SSO.
+    oidc.clear_sso_hint(resp)
     auth.set_csrf_cookie(resp, csrf, expires_at, request)
     try:
         await notify(
@@ -1137,13 +1146,27 @@ async def api_change_password(
 
 @app.post("/api/local-auth/logout")
 async def api_local_logout(request: Request):
-    """Revoke the caller's session cookie + clear the browser cookie."""
+    """Revoke the caller's session cookie + clear the browser cookie.
+
+    A session that signed in through an SSO provider whose ``end_session``
+    setting is on also gets ``end_session_url`` back: the provider's
+    RP-initiated-logout URL, which the page navigates to so the provider's
+    own session ends too (and with it every other app's silent sign-in).
+    Otherwise the page goes to OmniGrid's sign-in form. Either way the SSO
+    hint is cleared, so an explicit sign-out is never followed by an
+    automatic trip back through the provider.
+    """
     cookie = request.cookies.get(auth.COOKIE_NAME)
     actor = _actor_from(request)
+    end_session_url = ""
     if cookie:
         token_id = auth.parse_session_cookie(cookie)
         if token_id:
             with db_conn() as c:
+                srow = c.execute(
+                    "SELECT sso_provider, id_token FROM sessions WHERE token_id=?",
+                    (token_id,),
+                ).fetchone()
                 auth.delete_session(c, token_id)
                 # Audit row — first-class forensic record of the
                 # self-logout. `session_revoke` covers admin-initiated
@@ -1155,8 +1178,13 @@ async def api_local_logout(request: Request):
                     actor=actor,
                     message="Signed out via local-auth logout",
                 )
-    resp = JSONResponse({"ok": True})
+            if srow is not None and srow["sso_provider"]:
+                end_session_url = await oidc.end_session_url(
+                    request, srow["sso_provider"], srow["id_token"],
+                )
+    resp = JSONResponse({"ok": True, "end_session_url": end_session_url})
     auth.clear_session_cookies(resp, request)
+    oidc.clear_sso_hint(resp)
     return resp
 
 
@@ -1204,6 +1232,8 @@ async def api_local_bootstrap(
         status_code=201,
     )
     auth.set_session_cookie(resp, cookie_value, expires_at, request)
+    # A local sign-in: a later session end shows this form again, not SSO.
+    oidc.clear_sso_hint(resp)
     auth.set_csrf_cookie(resp, csrf, expires_at, request)
     return resp
 
@@ -1517,6 +1547,7 @@ async def api_me(request: Request):
     else:
         out["bootstrap_env_still_set"] = False
     if profile:
+        _managed = oidc.managed_profile(user.auth_source) or {}
         out.update({
             "id": profile["id"],
             "email": profile.get("email") or "",
@@ -1525,6 +1556,11 @@ async def api_me(request: Request):
             "created_at": profile.get("created_at"),
             "last_login_at": profile.get("last_login_at"),
             "avatar_url": f"/api/avatars/{profile['avatar_path']}" if profile.get("avatar_path") else None,
+            # Set when an SSO provider owns this account's email, display
+            # name and picture: the profile page shows them read-only and
+            # links to `account_url` (the provider's account page) instead.
+            "profile_managed_by": _managed.get("provider", ""),
+            "account_url": _managed.get("account_url", ""),
             # Per-user UI prefs. JSON dict — currently carries
             # `headerWeatherEnabled` / `headerClockEnabled` so toggling
             # them on desktop survives the trip to iPhone (or any other
@@ -1869,7 +1905,15 @@ async def api_update_profile(
     """Update the caller's own display_name / bio / email. Authentik users
     CAN edit these locally — those values don't round-trip to Authentik,
     they're OmniGrid's own overlay for display purposes.
+
+    Users of a provider that owns the profile (UnifiedSSO) can't: their
+    display name and email come from the provider at every sign-in, so a
+    local edit would only drift until the next one. Those two fields are
+    ignored for them; the bio stays theirs to edit.
     """
+    if oidc.managed_profile(user.auth_source):
+        p.display_name = None
+        p.email = None
     # Keep the fields bounded so someone can't store a MB of biography.
     if p.display_name is not None and len(p.display_name) > 80:
         raise HTTPException(status_code=400, detail="display_name must be 80 chars or less")
@@ -1908,6 +1952,18 @@ _AVATAR_EXT = {
 _AVATAR_MAX_BYTES = 1_000_000  # 1 MB — avatars are small, reject uploads above
 
 
+def _managed_avatar_guard(user) -> None:
+    """403 when an SSO provider owns this user's picture (it is replaced from
+    the provider's ``picture`` claim at every sign-in)."""
+    managed = oidc.managed_profile(getattr(user, "auth_source", "") or "")
+    if managed:
+        raise HTTPException(
+            status_code=403,
+            detail=(f"Your picture comes from {managed['provider']}. "
+                    f"Change it on your {managed['provider']} account page."),
+        )
+
+
 @app.post("/api/me/avatar")
 async def api_upload_avatar(
     request: Request,
@@ -1918,7 +1974,11 @@ async def api_upload_avatar(
     Validates content-type against an allowlist, caps at 1 MB, and writes
     a filename of the form `u<id>.<ext>` so the same user always overwrites
     their previous avatar (no stale files left around).
+
+    Refused for users of a provider that owns the profile — their picture
+    comes from the provider at every sign-in.
     """
+    _managed_avatar_guard(user)
     form = await request.form()
     file_field = form.get("file")
     # Starlette's `form.get` returns `UploadFile | str | None`. Narrow
@@ -2073,6 +2133,7 @@ def _safe_avatar_path(name: str) -> Optional[str]:
 @app.delete("/api/me/avatar")
 async def api_clear_avatar(user: CurrentUser):
     """Clear the caller's avatar (deletes the file on disk)."""
+    _managed_avatar_guard(user)
     with db_conn() as c:
         p = auth.get_user_profile(c, user.id)
     if p and p.get("avatar_path"):

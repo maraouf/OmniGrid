@@ -67,6 +67,25 @@ FLOW_COOKIE_TTL = 300  # 5 minutes — enough for the user to click Approve on
 # Authentik's consent screen, short enough to limit the
 # blast radius of a stolen in-flight cookie.
 
+# "Came from SSO" hint. Set when an SSO sign-in completes, cleared on an
+# explicit sign-out or a local sign-in. It holds only the provider id (no
+# identity). When an SSO user's OmniGrid session ends for any reason other than
+# signing out (the hard lifetime cap, an admin revoking it), /login sees the
+# hint and sends them straight back through their provider — which returns
+# without showing a page while they are still signed in there — instead of
+# showing OmniGrid's own sign-in form. It outlives OmniGrid's session and the
+# provider's own session (UnifiedSSO: 14 days) on purpose; once the provider's
+# session is gone the provider shows its sign-in page, which is correct.
+SSO_HINT_COOKIE = "og_sso"
+SSO_HINT_TTL = 30 * 24 * 3600
+# Re-authentication loop guard (the provider's integration guide asks every
+# app for one): more than SSO_REAUTH_MAX automatic round trips within
+# SSO_REAUTH_WINDOW seconds stops redirecting and shows the sign-in page with
+# the reason. The cookie holds "<count>:<first unix ts>".
+SSO_REAUTH_COOKIE = "og_sso_reauth"
+SSO_REAUTH_MAX = 2
+SSO_REAUTH_WINDOW = 30
+
 # state token → validated next-path. Populated at login start (after
 # ``_safe_next`` has whitelisted the path); consumed at callback via
 # ``.pop()`` so each entry is one-shot. Also pruned opportunistically
@@ -843,6 +862,8 @@ async def callback(request: Request, provider_id: str = _providers.DEFAULT_PROVI
         cookie_value, expires_at = auth.create_session(
             c, u.id, ip, request.headers.get("user-agent"),
             auth_method="oidc",
+            sso_provider=provider.id,
+            id_token=str(id_token),
         )
         # Audit-trail row — first-class forensic record of the
         # SSO sign-in. The Apprise `user_login` notification below
@@ -883,6 +904,9 @@ async def callback(request: Request, provider_id: str = _providers.DEFAULT_PROVI
     auth.set_csrf_cookie(resp, auth.generate_csrf_token(), expires_at, request)
     # Clear the flow cookie — one-shot.
     resp.delete_cookie(FLOW_COOKIE, path="/api/oidc/")
+    set_sso_hint(resp, provider.id, request)
+    # A completed round trip ends any re-authentication streak.
+    resp.delete_cookie(SSO_REAUTH_COOKIE, path="/")
     # Security event — opt-in via Admin → Notifications. Fire-and-forget;
     # never let a notify exception break the redirect.
     try:
@@ -1017,9 +1041,7 @@ def _default_redirect_uri(request: Request, provider) -> str:
     when the admin hasn't pinned one in Settings — pinning is strongly
     recommended because IdPs require redirect URIs to be exact-match
     allowlisted."""
-    scheme = "https" if _is_https(request) else "http"
-    host = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
-    return f"{scheme}://{host}{_callback_path(provider)}"
+    return f"{_request_origin(request)}{_callback_path(provider)}"
 
 
 _AVATAR_EXT = {"image/png": "png", "image/jpeg": "jpg", "image/jpg": "jpg",
@@ -1033,16 +1055,30 @@ async def _sync_avatar(provider, user_id: int, claims: dict, access_token: str,
 
     The id_token often omits ``picture`` (Authentik puts it only in the
     userinfo response), so when the id_token has none the userinfo endpoint is
-    asked with the access token. Only fills an EMPTY avatar: a picture the
-    user uploaded themselves is never overwritten by a sign-in. The download
-    follows no redirects, takes only an http(s) URL, and applies the same
-    type allowlist and 1 MB cap as an upload.
+    asked with the access token. The download follows no redirects, takes
+    only an http(s) URL, and applies the same type allowlist and 1 MB cap as
+    an upload.
+
+    Two policies, by provider:
+
+    * A provider that OWNS the profile (``owns_profile``, e.g. UnifiedSSO)
+      is the source of truth: its picture replaces the stored avatar at every
+      sign-in, and a sign-in with no picture clears it. Users of such a
+      provider can't upload one in OmniGrid (they change it on the
+      provider's account page).
+    * Any other provider only fills an EMPTY avatar: a picture the user
+      uploaded themselves is never overwritten by a sign-in.
+
+    A picture that can't be fetched or used leaves the stored avatar as it
+    is — a provider hiccup must not wipe someone's avatar.
     """
     import os  # noqa: PLC0415
     from logic import backups  # noqa: PLC0415
+    owns = bool(getattr(provider, "owns_profile", False))
     with db_conn() as c:
         profile = auth.get_user_profile(c, user_id) or {}
-    if profile.get("avatar_path"):
+    current = str(profile.get("avatar_path") or "")
+    if current and not owns:
         return
     pic = str(claims.get("picture") or "").strip()
     async with httpx.AsyncClient(timeout=_http_timeout_seconds(), verify=verify_tls,
@@ -1054,8 +1090,15 @@ async def _sync_avatar(provider, user_id: int, claims: dict, access_token: str,
             if r.status_code == 200:
                 pic = str((r.json() or {}).get("picture") or "").strip()
         if not pic:
-            print(f"[oidc] avatar: {provider.id} sent no picture claim "
-                  f"(is the 'profile' scope granted?)")
+            if owns and current:
+                await asyncio.to_thread(_remove_avatar_file, current)
+                with db_conn() as c:
+                    auth.set_user_avatar_path(c, user_id, None)
+                print(f"[oidc] avatar: {provider.label} has no picture for user {user_id} "
+                      f"— cleared the stored one")
+            else:
+                print(f"[oidc] avatar: {provider.id} sent no picture claim "
+                      f"(is the 'profile' scope granted?)")
             return
         if not pic.lower().startswith(("http://", "https://")):
             return
@@ -1068,10 +1111,192 @@ async def _sync_avatar(provider, user_id: int, claims: dict, access_token: str,
             return
     os.makedirs(backups.AVATAR_DIR, exist_ok=True)
     fname = f"u{user_id}.{ext}"
+    if current and current != fname:
+        # Picture changed format (e.g. PNG → WebP): drop the old file.
+        await asyncio.to_thread(_remove_avatar_file, current)
     await asyncio.to_thread(_write_file, os.path.join(backups.AVATAR_DIR, fname), r.content)
     with db_conn() as c:
         auth.set_user_avatar_path(c, user_id, fname)
     print(f"[oidc] avatar: stored {provider.label} picture for user {user_id} ({len(r.content)} bytes)")
+
+
+def _remove_avatar_file(fname: str) -> None:
+    """Delete a stored avatar by its basename. Best-effort; a basename with a
+    path separator is refused so a tampered DB value can't reach outside the
+    avatars directory."""
+    import os  # noqa: PLC0415
+    from logic import backups  # noqa: PLC0415
+    if not fname or os.path.basename(fname) != fname:
+        return
+    try:
+        os.remove(os.path.join(backups.AVATAR_DIR, fname))
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        print(f"[oidc] avatar: could not remove {fname!r}: {e}")
+
+
+def managed_profile(auth_source: str) -> Optional[dict]:
+    """``{"provider": <label>, "account_url": <url>}`` when ``auth_source``
+    names an SSO provider that owns its users' profiles (their email, display
+    name and picture are read-only in OmniGrid), else None. ``account_url``
+    is ``""`` when the issuer URL isn't set."""
+    p = _providers.get(auth_source) if auth_source and auth_source != "local" else None
+    if p is None or not p.owns_profile:
+        return None
+    return {
+        "provider": p.label,
+        "account_url": _providers.account_url(p, _pget_str(p, "issuer_url")),
+    }
+
+
+# ----------------------------------------------------------------------------
+# Session end: back through the provider, never OmniGrid's own sign-in form
+# ----------------------------------------------------------------------------
+def set_sso_hint(response, provider_id: str, request: Request) -> None:
+    """Remember (identity-free) that this browser signs in through
+    ``provider_id``. See :data:`SSO_HINT_COOKIE`."""
+    response.set_cookie(
+        key=SSO_HINT_COOKIE, value=provider_id, max_age=SSO_HINT_TTL,
+        httponly=True, secure=_is_https(request), samesite="lax", path="/",
+    )
+
+
+def clear_sso_hint(response) -> None:
+    """Forget the SSO hint — on an explicit sign-out or a local sign-in, so the
+    next visit shows OmniGrid's own sign-in page instead of bouncing through
+    the provider."""
+    response.delete_cookie(SSO_HINT_COOKIE, path="/")
+    response.delete_cookie(SSO_REAUTH_COOKIE, path="/")
+
+
+def _reauth_streak(raw: Optional[str], now: int) -> tuple[int, int]:
+    """Parse the loop-guard cookie into ``(count, first_ts)`` for the current
+    window; a missing, malformed or expired value starts a new window."""
+    try:
+        count_s, first_s = str(raw or "").split(":", 1)
+        count, first = int(count_s), int(first_s)
+    except ValueError:
+        return 0, now
+    if count < 0 or now - first > SSO_REAUTH_WINDOW or first > now:
+        return 0, now
+    return count, first
+
+
+def reauth_redirect(request: Request) -> Optional[RedirectResponse]:
+    """For ``GET /login``: when this browser last signed in through an SSO
+    provider and has no live OmniGrid session, send it straight back through
+    that provider (to the page it was on) instead of serving the sign-in form.
+
+    Returns None — serve the form — when there is no hint, the provider is no
+    longer configured or not offered on this host, the caller asked for the
+    form (``?local=1``), the page is showing an SSO error, the session is
+    still live, or the loop guard has tripped (in which case the form shows
+    why). The provider returns without showing a page while the user is
+    still signed in there; otherwise it shows its own sign-in page.
+    """
+    q = request.query_params
+    if q.get("local") or q.get("sso_error"):
+        return None
+    hint = (request.cookies.get(SSO_HINT_COOKIE) or "").strip()
+    # `get("")` would resolve to the default provider — require a real id.
+    provider = _providers.get(hint) if hint else None
+    if provider is None or not is_configured(provider.id):
+        return None
+    if not _providers.host_allowed(_pget(provider, "login_hosts"), _pget(provider, "redirect_uri"),
+                                   (request.url.hostname or "").strip().lower()):
+        return None
+    reason = "no session"
+    raw_session = request.cookies.get(auth.COOKIE_NAME)
+    if raw_session:
+        token_id = auth.parse_session_cookie(raw_session)
+        if token_id:
+            with db_conn() as c:
+                if auth.get_active_session(c, token_id) is not None:
+                    return None  # still signed in — the page sends them on
+            reason = "session revoked"
+        else:
+            reason = "session expired"
+    next_path = _safe_next(q.get("next"))
+    now = int(time.time())
+    count, first = _reauth_streak(request.cookies.get(SSO_REAUTH_COOKIE), now)
+    if count >= SSO_REAUTH_MAX:
+        print(f"[oidc] warning re-authentication via {provider.label} stopped: "
+              f"{count} round trips in {now - first}s without a session — showing the sign-in page")
+        resp = RedirectResponse(
+            url="/login?" + urlencode({"sso_error": "reauth_loop", "sso_provider": provider.label,
+                                       "next": next_path}),
+            status_code=302,
+        )
+        resp.delete_cookie(SSO_REAUTH_COOKIE, path="/")
+        return resp
+    print(f"[oidc] {reason} — re-authenticating via {provider.label} (next={next_path!r})")
+    resp = RedirectResponse(
+        url=f"{_providers.login_path(provider)}?{urlencode({'next': next_path})}",
+        status_code=302,
+    )
+    resp.set_cookie(
+        key=SSO_REAUTH_COOKIE, value=f"{count + 1}:{first}", max_age=SSO_REAUTH_WINDOW,
+        httponly=True, secure=_is_https(request), samesite="lax", path="/",
+    )
+    return resp
+
+
+async def end_session_url(request: Request, provider_id: str, id_token: Optional[str]) -> str:
+    """The provider's RP-initiated-logout URL for a session that signed in
+    through ``provider_id``, or ``""`` when the provider shouldn't be (or
+    can't be) signed out too: unknown / unconfigured provider, its
+    ``end_session`` setting off, or no ``end_session_endpoint`` in discovery.
+
+    Carries ``id_token_hint`` (when the session kept one), ``client_id`` and a
+    ``post_logout_redirect_uri`` of OmniGrid's ``/login`` on the host the user
+    is on — register that URI with the provider (self-registration does).
+    """
+    provider = _providers.get(provider_id) if provider_id else None
+    if provider is None or not is_configured(provider.id) or not _pget(provider, "end_session"):
+        return ""
+    try:
+        doc = await _fetch_discovery(_pget_str(provider, "issuer_url"), _verify_tls(provider))
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        raise
+    except Exception as e:  # noqa: BLE001
+        print(f"[oidc] warning sign-out: {provider.label} discovery unavailable, "
+              f"ending the OmniGrid session only: {type(e).__name__}: {e}")
+        return ""
+    ep = doc.get("end_session_endpoint")
+    if not isinstance(ep, str) or not ep.lower().startswith(("http://", "https://")):
+        return ""
+    params = {"client_id": _pget_str(provider, "client_id")}
+    # Only ask to come back to a host whose /login is registered as a
+    # post-logout URI; otherwise the provider shows its own signed-out page
+    # rather than refusing an unregistered URI. For a self-registering
+    # provider that means OmniGrid registered (or updated) itself with this
+    # release's metadata — a client set up by hand, or registered by an older
+    # OmniGrid, doesn't have the URI.
+    registered = (not provider.supports_registration
+                  or bool(_pget_str(provider, "registration_client_uri")))
+    if registered and _request_origin(request) in await asyncio.to_thread(
+            known_origins, request, provider, False):
+        params["post_logout_redirect_uri"] = post_logout_redirect_uri(request)
+    if id_token:
+        params["id_token_hint"] = id_token
+    sep = "&" if "?" in ep else "?"
+    return f"{ep}{sep}{urlencode(params)}"
+
+
+def post_logout_redirect_uri(request: Request) -> str:
+    """Where a provider sends the browser after signing it out: OmniGrid's
+    sign-in page on the origin the user is on."""
+    return f"{_request_origin(request)}/login"
+
+
+def _request_origin(request: Request) -> str:
+    """``scheme://host[:port]`` the browser used, honouring the reverse
+    proxy's forwarded scheme/host (same derivation as the redirect URI)."""
+    scheme = "https" if _is_https(request) else "http"
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host")
+            or request.url.netloc or "").split(",")[0].strip()
+    return f"{scheme}://{host}"
 
 
 def _write_file(path: str, data: bytes) -> None:
@@ -1116,9 +1341,10 @@ async def register_client(provider_id: str, initial_access_token: str, request: 
 
     The admin pastes an initial-access-token (issued by the IdP admin); OmniGrid
     reads the ``registration_endpoint`` from the provider's discovery doc and
-    POSTs a registration request (client_name, this provider's redirect URI,
-    authorization_code grant, code response type, client_secret_post auth, the
-    provider's scopes). The route handler persists the returned credentials —
+    POSTs :func:`registration_metadata` (callback + post-logout URIs,
+    authorization_code grant, client_secret_post auth, the provider's scopes,
+    OmniGrid's launch URLs and logo). The route handler persists the returned
+    credentials and RFC 7592 management token —
     this function only performs the exchange and never raises for a normal
     error path other than via ``HTTPException`` with an operator-readable
     detail. ``offline_access`` is intentionally not requested — OmniGrid mints
@@ -1148,16 +1374,7 @@ async def register_client(provider_id: str, initial_access_token: str, request: 
                     "dynamic client registration isn't enabled on this provider. "
                     "Register the client manually and paste the client_id / secret."),
         )
-    redirect_uri = _effective_redirect_uri(request, provider)
-    scopes = _pget(provider, "scopes") or provider.default_scopes
-    body = {
-        "client_name": "OmniGrid",
-        "redirect_uris": [redirect_uri],
-        "grant_types": ["authorization_code"],
-        "response_types": ["code"],
-        "token_endpoint_auth_method": "client_secret_post",
-        "scope": scopes,
-    }
+    body = await asyncio.to_thread(registration_metadata, request, provider)
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     tok = (initial_access_token or "").strip()
     if tok:
@@ -1204,3 +1421,158 @@ async def register_client(provider_id: str, initial_access_token: str, request: 
         "registration_access_token": str(data.get("registration_access_token") or ""),
         "registration_client_uri": str(data.get("registration_client_uri") or ""),
     }
+
+
+# OmniGrid's logo, sent inline as `logo_data` so the provider shows it on its
+# sign-in screen and app list without fetching anything.
+_LOGO_PATH = "static/img/logo/omnigrid.svg"
+
+
+def _logo_data_uri() -> str:
+    """``data:image/svg+xml;base64,…`` of OmniGrid's logo, or ``""`` when the
+    file isn't there (a dev checkout without static assets)."""
+    try:
+        with open(_LOGO_PATH, "rb") as f:
+            raw = f.read()
+    except OSError:
+        return ""
+    return "data:image/svg+xml;base64," + base64.b64encode(raw).decode("ascii")
+
+
+_LAN_SUFFIXES = (".lan", ".local", ".home", ".internal", ".localdomain", ".home.arpa")
+
+
+def is_lan_host(host: str) -> bool:
+    """True for an address only reachable at home: a private / loopback /
+    link-local IP, a single-label name, or a LAN-only suffix (``.lan``,
+    ``.local``, …). Same split the provider uses to pick which launch URL a
+    user gets."""
+    import ipaddress  # noqa: PLC0415
+    h = (host or "").strip().lower().strip("[]")
+    if not h:
+        return False
+    try:
+        ip = ipaddress.ip_address(h)
+        return ip.is_private or ip.is_loopback or ip.is_link_local
+    except ValueError:
+        pass
+    return "." not in h or h.endswith(_LAN_SUFFIXES)
+
+
+def launch_urls(request: Request, provider) -> tuple[str, str]:
+    """OmniGrid's ``(internet_url, lan_url)`` for the provider's app list.
+
+    The provider's ``app_url`` / ``app_url_lan`` settings win. A blank one is
+    filled from the address this request came in on, when that address is of
+    the matching kind (a LAN host fills the LAN URL, anything else the
+    Internet one). Either may come back ``""``: the provider keeps whatever
+    an admin typed there for a field that isn't sent.
+    """
+    from urllib.parse import urlparse  # noqa: PLC0415
+    app_url = _pget_str(provider, "app_url").strip().rstrip("/")
+    app_url_lan = _pget_str(provider, "app_url_lan").strip().rstrip("/")
+    origin = _request_origin(request)
+    if is_lan_host(urlparse(origin).hostname or ""):
+        app_url_lan = app_url_lan or origin
+    else:
+        app_url = app_url or origin
+    return app_url, app_url_lan
+
+
+def known_origins(request: Request, provider, include_request: bool = True) -> list[str]:
+    """Every origin OmniGrid is known to be reached at for ``provider``: the
+    current request's (unless ``include_request`` is False), both launch
+    URLs, and the pinned redirect URI's — in that order, without duplicates.
+    Registered as post-logout redirect URIs so signing out returns to the
+    host the user was on. With ``include_request=False`` only the SAVED
+    addresses count (registration saves the launch URLs it derived), which is
+    what sign-out checks against."""
+    from urllib.parse import urlparse  # noqa: PLC0415
+    out: list[str] = []
+    if include_request:
+        cands = [_request_origin(request), *launch_urls(request, provider)]
+    else:
+        cands = [_pget_str(provider, "app_url"), _pget_str(provider, "app_url_lan")]
+    cands.append(_pget_str(provider, "redirect_uri").strip())
+    for c in cands:
+        u = urlparse(c or "")
+        if u.scheme in ("http", "https") and u.netloc:
+            o = f"{u.scheme}://{u.netloc}"
+            if o not in out:
+                out.append(o)
+    return out
+
+
+def registration_metadata(request: Request, provider) -> dict:
+    """The RFC 7591 client metadata OmniGrid registers with (and re-sends on
+    an update): its callback and post-logout URIs, the authorization-code
+    grant only (OmniGrid mints its own session, so no refresh tokens and no
+    ``offline_access``), its launch URLs and its logo."""
+    body: dict = {
+        "client_name": "OmniGrid",
+        "redirect_uris": [_effective_redirect_uri(request, provider)],
+        "post_logout_redirect_uris": [f"{o}/login" for o in known_origins(request, provider)],
+        "grant_types": ["authorization_code"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": "client_secret_post",
+        "scope": _pget(provider, "scopes") or provider.default_scopes,
+    }
+    app_url, app_url_lan = launch_urls(request, provider)
+    if app_url:
+        body["client_uri"] = app_url
+    if app_url_lan:
+        body["client_uri_lan"] = app_url_lan
+    logo = _logo_data_uri()
+    if logo:
+        body["logo_data"] = logo
+    return body
+
+
+async def update_registration(provider_id: str, request: Request) -> dict:
+    """Re-send OmniGrid's registration metadata to the provider (RFC 7592
+    ``PUT`` to the stored ``registration_client_uri`` with the stored
+    ``registration_access_token``), so a changed launch URL, callback or
+    logo reaches the provider without registering a new client. Returns
+    ``{"ok": True}``; raises ``HTTPException`` with a readable detail."""
+    provider = _providers.get(provider_id)
+    if provider is None or not provider.supports_registration:
+        raise HTTPException(status_code=404, detail=f"Unknown OIDC provider {provider_id!r}")
+    reg_uri = _pget_str(provider, "registration_client_uri").strip()
+    reg_token = _pget_str(provider, "registration_access_token").strip()
+    client_id = _pget_str(provider, "client_id").strip()
+    if not reg_uri or not reg_token or not client_id:
+        raise HTTPException(
+            status_code=400,
+            detail=("OmniGrid has no registration to update — it was set up by hand, or before "
+                    "OmniGrid kept its registration token. Register again with an initial "
+                    "access token, or edit the app in the provider's console."),
+        )
+    if not reg_uri.lower().startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="Stored registration URI is not an http(s) URL")
+    body = await asyncio.to_thread(registration_metadata, request, provider)
+    body["client_id"] = client_id
+    secret = _pget_str(provider, "client_secret")
+    if secret:
+        body["client_secret"] = secret
+    try:
+        async with httpx.AsyncClient(timeout=_http_timeout_seconds(),
+                                     verify=_verify_tls(provider)) as client:
+            r = await client.put(reg_uri, json=body, headers={
+                "Authorization": f"Bearer {reg_token}",
+                "Content-Type": "application/json", "Accept": "application/json",
+            })
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        raise
+    except Exception as e:  # noqa: BLE001
+        print(f"[oidc] error registration update PUT to {reg_uri!r} failed for "
+              f"provider {provider.id}: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=502, detail=f"Registration update error: {type(e).__name__}: {e}")
+    if r.status_code != 200:
+        print(f"[oidc] error registration update HTTP {r.status_code} for provider "
+              f"{provider.id} — body {r.text[:200]!r}")
+        raise HTTPException(
+            status_code=502,
+            detail=f"Registration update failed: HTTP {r.status_code} — {r.text[:300]}",
+        )
+    print(f"[oidc] {provider.id} registration updated (launch URLs, callback, logo)")
+    return {"ok": True}

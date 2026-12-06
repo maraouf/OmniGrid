@@ -53,6 +53,15 @@ class OidcProvider:
     supports_registration: bool = False   # RFC 7591 dynamic client registration
     admin_role_claim: str = "role"        # role-mode only
     admin_role_value: str = "ADMIN"       # role-mode only
+    # Default for the per-provider ``end_session`` setting: signing out of
+    # OmniGrid also ends the provider's own session (RP-initiated logout).
+    end_session_default: bool = False
+    # True when the provider owns the user's profile: email, display name and
+    # picture come from its claims at every sign-in and are read-only in
+    # OmniGrid, with ``account_path`` (joined to the issuer's origin) linked
+    # as the place to change them.
+    owns_profile: bool = False
+    account_path: str = ""
 
 
 # The registry. Order is the display order (login buttons, admin selector).
@@ -76,6 +85,9 @@ PROVIDERS: tuple[OidcProvider, ...] = (
         supports_registration=True,
         admin_role_claim="role",
         admin_role_value="ADMIN",
+        end_session_default=True,
+        owns_profile=True,
+        account_path="/account",
     ),
 )
 
@@ -129,18 +141,27 @@ def setting_key(provider: OidcProvider, name: str) -> str:
 # admin-mode-specific set is appended by :func:`provider_setting_names`.
 COMMON_KEYS: tuple[str, ...] = (
     "enabled", "issuer_url", "client_id", "client_secret",
-    "redirect_uri", "scopes", "verify_tls", "login_hosts",
+    "redirect_uri", "scopes", "verify_tls", "login_hosts", "end_session",
 )
 GROUP_MODE_KEYS: tuple[str, ...] = ("admin_group", "group_case_sensitive")
 ROLE_MODE_KEYS: tuple[str, ...] = ("admin_role_claim", "admin_role_value")
+# Providers that support RFC 7591 registration also keep OmniGrid's own
+# launch URLs (sent as ``client_uri`` / ``client_uri_lan``) and the RFC 7592
+# management credentials returned at registration, so OmniGrid can update its
+# own registration later. ``registration_access_token`` is a secret (the
+# ``_token`` suffix keeps it write-only on the settings API).
+REGISTRATION_KEYS: tuple[str, ...] = (
+    "app_url", "app_url_lan", "registration_access_token", "registration_client_uri",
+)
 # Leaf-names stored as booleans (coerced from their stringified form on read).
-BOOL_KEYS: frozenset[str] = frozenset({"enabled", "verify_tls", "group_case_sensitive"})
+BOOL_KEYS: frozenset[str] = frozenset({"enabled", "verify_tls", "group_case_sensitive", "end_session"})
 
 
 def provider_setting_names(provider: OidcProvider) -> tuple[str, ...]:
     """The leaf-names that make up ``provider``'s settings block."""
     extra = GROUP_MODE_KEYS if provider.admin_mode == "group" else ROLE_MODE_KEYS
-    return COMMON_KEYS + extra
+    reg = REGISTRATION_KEYS if provider.supports_registration else ()
+    return COMMON_KEYS + extra + reg
 
 
 def default_for(provider: OidcProvider, name: str) -> object:
@@ -150,6 +171,8 @@ def default_for(provider: OidcProvider, name: str) -> object:
         return False
     if name in ("verify_tls", "group_case_sensitive"):
         return True
+    if name == "end_session":
+        return provider.end_session_default
     if name == "scopes":
         return provider.default_scopes
     if name == "admin_group":
@@ -160,6 +183,28 @@ def default_for(provider: OidcProvider, name: str) -> object:
         return provider.admin_role_value
     # issuer_url / client_id / client_secret / redirect_uri
     return ""
+
+
+def login_path(provider: OidcProvider) -> str:
+    """The OmniGrid route that starts ``provider``'s sign-in. The legacy
+    default provider keeps its original un-namespaced route."""
+    if provider.id == DEFAULT_PROVIDER_ID:
+        return "/api/oidc/login"
+    return f"/api/oidc/{provider.id}/login"
+
+
+def account_url(provider: OidcProvider, issuer_url: object) -> str:
+    """The provider's own account page (where a user changes the name, email,
+    password and picture the provider owns), or ``""`` when the provider
+    doesn't own the profile or the issuer URL can't be parsed. Built from the
+    issuer's ORIGIN, since the issuer itself may carry a path (``…/oidc``)."""
+    from urllib.parse import urlparse
+    if not provider.owns_profile or not provider.account_path:
+        return ""
+    u = urlparse(str(issuer_url or "").strip())
+    if u.scheme not in ("http", "https") or not u.netloc:
+        return ""
+    return f"{u.scheme}://{u.netloc}{provider.account_path}"
 
 
 # ---------------------------------------------------------------------------

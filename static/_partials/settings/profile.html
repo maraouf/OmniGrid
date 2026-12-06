@@ -16,7 +16,10 @@
            so the upload affordance auto-flips to the visual-end
            (left) edge of the avatar in RTL locales — matches
            the rest of the SPA's RTL contract. -->
-      <label class="absolute bottom-1 end-1 w-8 h-8 rounded-full bg-[var(--surface-3)] border border-[var(--border-bright)] flex items-center justify-center cursor-pointer hover:bg-[var(--surface-2)]"
+      <!-- Hidden when an SSO provider owns the picture (it comes from the
+           provider at every sign-in; the server refuses an upload too). -->
+      <label x-show="!(me && me.profile_managed_by)"
+             class="absolute bottom-1 end-1 w-8 h-8 rounded-full bg-[var(--surface-3)] border border-[var(--border-bright)] flex items-center justify-center cursor-pointer hover:bg-[var(--surface-2)]"
              :class="avatarBusy && 'opacity-60'"
              :title="t('settings.profile.avatar_upload_title')">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -44,8 +47,17 @@
               <span x-text="me ? tOr('settings.profile.source_' + me.source, me.source) : ''"></span>
             </span>
     </div>
-    <button type="button" x-show="me && me.avatar_url" @click="clearAvatar()"
+    <button type="button" x-show="me && me.avatar_url && !me.profile_managed_by" @click="clearAvatar()"
             class="mt-4 fs-xs text-[var(--danger)] hover:underline" x-text="t('settings.profile.avatar_remove')"></button>
+    <!-- SSO-managed account: name, email and picture live at the provider. -->
+    <template x-if="me && me.profile_managed_by">
+      <div class="mt-4 fs-xs text-[var(--text-dim)] leading-snug">
+        <p x-text="t('settings.profile.managed_hint', {provider: me.profile_managed_by})"></p>
+        <a x-show="me.account_url" :href="me.account_url" target="_blank" rel="noopener noreferrer"
+           class="inline-block mt-1 text-[var(--primary)] hover:underline"
+           x-text="t('settings.profile.managed_link', {provider: me.profile_managed_by})"></a>
+      </div>
+    </template>
   </section>
 
   <!-- Identity + account info card -->
@@ -94,17 +106,25 @@
       <div>
         <label class="block fs-xs text-[var(--text-dim)] mb-1" x-text="t('settings.profile.display_name')"></label>
         <input aria-label="Display name" :aria-label="t('settings.profile.display_name')" x-model="profileForm.display_name" type="text" maxlength="80"
-               :placeholder="t('settings.profile.display_name_placeholder')" class="w-full fs-sm">
+               :placeholder="t('settings.profile.display_name_placeholder')"
+               :disabled="me && !!me.profile_managed_by"
+               class="w-full fs-sm">
+        <p x-show="me && me.profile_managed_by"
+           class="fs-3xs text-[var(--text-faint)] mt-1"
+           x-text="t('settings.profile.managed_field_hint', {provider: (me && me.profile_managed_by) || ''})"></p>
       </div>
       <div>
         <label class="block fs-xs text-[var(--text-dim)] mb-1" x-text="t('settings.profile.email')"></label>
         <input aria-label="Email" :aria-label="t('settings.profile.email')" x-model="profileForm.email" type="email" maxlength="200"
                :placeholder="t('settings.profile.email_placeholder')"
-               :disabled="me && me.source === 'authentik'"
+               :disabled="me && (me.source === 'authentik' || !!me.profile_managed_by)"
                class="w-full fs-sm">
         <p x-show="me && me.source === 'authentik'"
            class="fs-3xs text-[var(--text-faint)] mt-1"
            x-text="t('settings.profile.email_hint_authentik')"></p>
+        <p x-show="me && me.profile_managed_by"
+           class="fs-3xs text-[var(--text-faint)] mt-1"
+           x-text="t('settings.profile.managed_field_hint', {provider: (me && me.profile_managed_by) || ''})"></p>
       </div>
       <div>
         <label class="block fs-xs text-[var(--text-dim)] mb-1" x-text="t('settings.profile.bio')"></label>

@@ -17,7 +17,7 @@ walkthrough.
   | `POST` | `/api/local-auth/login`              | Step 1: username + password. Returns either `og_session` or `{totp_required, challenge_token}`. |
   | `POST` | `/api/local-auth/totp`               | Step 2: submit 6-digit code or 8-char backup code against the challenge. |
   | `POST` | `/api/local-auth/totp-setup-confirm` | First-login forced-enrol path (combined enrol + verify).             |
-  | `POST` | `/api/local-auth/logout`             | Clear cookie + revoke session.                                       |
+  | `POST` | `/api/local-auth/logout`             | Clear cookie + revoke session. Returns `{ok, end_session_url}` — non-empty when the provider's session should end too (RP-initiated logout). |
   | `POST` | `/api/local-auth/bootstrap`          | One-shot; works only when `users` is empty.                          |
   | `POST` | `/api/local-auth/change-password`    | Authed; rotates local password, keeps caller session.                |
   | `GET`  | `/api/me`                            | `{authenticated:false}` or `{username,role,source,...}`.             |
@@ -28,8 +28,9 @@ walkthrough.
   | `GET`  | `/api/oidc/{provider}/login`         | Begin OIDC flow for a named provider (e.g. `unifiedsso`).           |
   | `GET`  | `/api/oidc/{provider}/callback`      | Named-provider callback.                                             |
   | `POST` | `/api/oidc/{provider}/test`          | Admin-only; per-provider discovery probe.                           |
-  | `POST` | `/api/oidc/{provider}/register`      | Admin-only; RFC 7591 dynamic client registration (stores client_id / secret). |
-  | `GET`  | `/login`                             | Login HTML page (`static/login.html`).                               |
+  | `POST` | `/api/oidc/{provider}/register`      | Admin-only; RFC 7591 dynamic client registration (stores client_id / secret + the RFC 7592 management token). |
+  | `POST` | `/api/oidc/{provider}/registration/update` | Admin-only; RFC 7592 update — re-sends launch URLs, callback / post-logout URIs and logo. |
+  | `GET`  | `/login`                             | Login HTML page (`static/login.html`) — or, for a browser whose last sign-in was SSO and whose session has ended, a 302 back through that provider. `?local=1` always shows the form. |
 
 - **Admin routes** (all admin-only — step 5):
 
@@ -145,6 +146,46 @@ Test-connection'd, and Saved independently.
 `POST /api/oidc/<provider>/register` — OmniGrid registers itself and stores the returned
 `client_id` / `client_secret` automatically (save the issuer URL first). The secret is stored
 server-side and never echoed back to the browser.
+
+### UnifiedSSO integration — guide version implemented: 1.22
+
+UnifiedSSO publishes an integration guide with a version number and a change history, and asks
+every app to record which version it implemented. OmniGrid implements **version 1.22**; when the
+guide's version is higher, the change-history rows above 1.22 are what to check. What 1.22 asks
+for, and where OmniGrid does it:
+
+- **Accounts are matched on `sub`, never on email or username** (`users.oidc_sub`,
+  `auth.auto_provision_oidc`). An account created before the column existed is matched by email
+  once and stamped with its `sub`. This applies to every provider, Authentik included. The
+  OmniGrid *username* is not renamed to follow `preferred_username`: other state (Telegram links,
+  prayer reminders, the audit trail's actor) is keyed on it.
+- **The provider owns the profile** (`owns_profile` in the registry; UnifiedSSO only): email,
+  display name and picture are refreshed from the claims at every sign-in — the picture is
+  cleared when the provider sends none — and are read-only in OmniGrid, with a link to the
+  provider's account page (`<issuer origin>/account`). The bio stays editable. `/api/me` carries
+  `profile_managed_by` + `account_url`; the profile PATCH ignores display name / email for these
+  users and the avatar routes return 403.
+- **A session that ends goes back through the provider** (`oidc.reauth_redirect`, called by
+  `GET /login`). An SSO sign-in sets an identity-free `og_sso` cookie (the provider id, 30 days);
+  when the OmniGrid session ends for any reason other than signing out — the 8 h cap, an admin
+  revoking it — the SPA's 401 → `/login?next=…` redirect is answered with a 302 to the
+  provider's login route, which returns without a page while the user is still signed in there.
+  No `prompt` / `max_age` is sent. A loop guard (`og_sso_reauth`) stops after 2 automatic round
+  trips within 30 s and shows the form with the reason. Signing out or a local sign-in clears
+  the hint, so break-glass local accounts keep their form; `/login?local=1` forces it.
+- **Signing out ends the provider's session too** (per-provider `end_session`, default on for
+  UnifiedSSO, off for Authentik). The session row keeps the ID token from sign-in; logout
+  returns the provider's `end_session_endpoint` URL with `id_token_hint`, `client_id` and — when
+  that address is registered — `post_logout_redirect_uri=<origin>/login`. OmniGrid keeps no
+  access or refresh token after sign-in, so there is nothing to revoke.
+- **Self-registration** sends `client_uri` / `client_uri_lan` (the Admin → OIDC / SSO addresses,
+  or the address the page is open on), `post_logout_redirect_uris`, and the logo inline as
+  `logo_data`, and keeps the `registration_access_token` + `registration_client_uri`, so
+  **Update registration** can re-send them later (RFC 7592 `PUT`) without a new client. A client
+  set up by hand, or registered by an OmniGrid older than this, has no stored token: register
+  again to get the post-logout URI and launch URLs onto it.
+- **Not used on purpose:** `offline_access` / refresh tokens (OmniGrid mints its own session),
+  the `groups` scope (admin rights come from the `role` claim), SAML.
 
 Adding a third provider is a registry entry + its settings keys + i18n — no schema migration
 (the `users.auth_source` CHECK constraint was relaxed in migration 008 to drop the value
@@ -305,6 +346,9 @@ Every state change (`enable_start` / `enable_confirm` / `disable` / `verify_pass
   deletes the row. Admin revoke deletes by `user_id`.
 - **Lifetime**: 8h hard cap, sliding — reissued on any authed request when remaining life
   drops below 1h.
+- **SSO sessions** also record `sso_provider` + the provider's ID token (for the sign-out
+  `id_token_hint`), and set the `og_sso` hint cookie — see *UnifiedSSO integration* above for
+  what happens when such a session ends.
 - Rotating `SESSION_SECRET` invalidates every session on next request.
 
 ## How the SPA handles auth
@@ -320,7 +364,8 @@ Every state change (`enable_start` / `enable_confirm` / `disable` / `verify_pass
    gate snapshot).
 3. The header's top-right is a username pill (`username · role`) that opens a small
    dropdown — links to Settings + Admin (admin only) and Logout. Logout posts to
-   `/api/local-auth/logout` then navigates to `/login`. The old "profile modal" is gone;
+   `/api/local-auth/logout` then navigates to its `end_session_url` (the provider's sign-out,
+   which returns to `/login`) or straight to `/login`. The old "profile modal" is gone;
    identity / password / TOTP all live as Settings → Profile / Settings → Security cards.
 4. "Settings" and "Admin" are top-nav views (paths `/settings/<section>` and
    `/admin/<tab>`, persisted via Alpine state). Both render a sidebar (sub-tab list) and a

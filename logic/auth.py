@@ -428,11 +428,26 @@ def init_auth_schema(conn: sqlite3.Connection) -> None:
             # re-enrolment will see a no-op for the legacy rows; only NEW
             # registrations after this column lands carry the marker.
             "ALTER TABLE user_credentials ADD COLUMN rp_id TEXT NOT NULL DEFAULT ''",
+            # The SSO provider's permanent subject identifier (`sub`). SSO
+            # accounts are matched on (auth_source, oidc_sub), so an admin
+            # renaming someone's email or username at the provider never
+            # creates a second OmniGrid account. Rows from before this column
+            # are matched by email ONCE and stamped with their `sub`.
+            "ALTER TABLE users ADD COLUMN oidc_sub TEXT",
+            # Which SSO provider minted the session ('' for local sign-ins),
+            # and the ID token it issued — kept only to send as
+            # `id_token_hint` when signing out of the provider too
+            # (RP-initiated logout). Deleted with the session row.
+            "ALTER TABLE sessions ADD COLUMN sso_provider TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE sessions ADD COLUMN id_token TEXT",
     ):
         try:
             conn.execute(ddl)
         except sqlite3.OperationalError:
             pass
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_users_oidc_sub ON users(auth_source, oidc_sub)"
+    )
 
 
 # ----------------------------------------------------------------------------
@@ -1435,45 +1450,90 @@ def auto_provision_oidc(
     settings = get_auth_settings(conn)
     target_role = _oidc_target_role(settings, provider, claims)
     source = provider.id
-    # Only look up an existing user of THIS provider by email. A local account
-    # (or a different provider's account) sharing the same email MUST NOT be
-    # matched — otherwise we'd flip its auth_source and the login path that
-    # gates on it would start rejecting correct credentials. Email is not a
-    # unique column; a local + N SSO records can coexist cleanly.
-    row = conn.execute(
-        "SELECT * FROM users WHERE email=? AND auth_source=? LIMIT 1",
-        (email, source),
-    ).fetchone()
+    sub = str(claims.get("sub") or "").strip()
+    # Match on the provider's permanent `sub` — never on email or username,
+    # which an admin can rename at the provider (a rename keyed on email used
+    # to create a second account). Accounts are scoped to THIS provider: a
+    # local account (or another provider's) sharing an email is never matched,
+    # otherwise we'd flip its auth_source and break its own login path.
+    row = None
+    if sub:
+        row = conn.execute(
+            "SELECT * FROM users WHERE auth_source=? AND oidc_sub=? LIMIT 1",
+            (source, sub),
+        ).fetchone()
+    if row is None:
+        # An account created before `sub` was recorded: match it by email
+        # ONCE, then stamp the `sub` so later sign-ins match on that. An email
+        # row that already carries a DIFFERENT `sub` belongs to someone else.
+        row = conn.execute(
+            "SELECT * FROM users WHERE email=? AND auth_source=? "
+            "AND (oidc_sub IS NULL OR oidc_sub='' OR oidc_sub=?) LIMIT 1",
+            (email, source, sub),
+        ).fetchone()
+        if row is not None and sub:
+            conn.execute("UPDATE users SET oidc_sub=? WHERE id=?", (sub, row["id"]))
+            print(f"[auth] {source} account {row['username']!r} linked to its permanent sub")
     u = _row_to_user(row) if row else None
     if u is None:
-        # Username collisions with an existing user get a suffix so we never
-        # conflate identities. Email is the real key for SSO users. Check the
-        # bare username; on collision use a random 4-digit suffix rather than
-        # linear `#2`/`#3`/... probing (O(1) in expectation), falling back to
-        # the linear escape hatch on the ~1-in-9000 collision case.
-        uname = username or email
-        base = uname
-        if get_user_by_username(conn, uname) is not None:
-            import random
-            for _ in range(8):  # 8 random tries before falling back
-                candidate = f"{base}#{random.randint(1000, 9999)}"
-                if get_user_by_username(conn, candidate) is None:
-                    uname = candidate
-                    break
-            else:
-                n = 1
-                uname = f"{base}#{n}"
-                while get_user_by_username(conn, uname) is not None:
-                    n += 1
-                    uname = f"{base}#{n}"
-        return create_user(conn, uname, email, None, target_role, source)
-    if u.role != target_role:
-        conn.execute(
-            "UPDATE users SET role=? WHERE id=?",
-            (target_role, u.id),
-        )
-        u.role = target_role
+        u = create_user(conn, _free_username(conn, username or email), email, None,
+                        target_role, source)
+        if sub:
+            conn.execute("UPDATE users SET oidc_sub=? WHERE id=?", (sub, u.id))
+    else:
+        if u.role != target_role:
+            conn.execute(
+                "UPDATE users SET role=? WHERE id=?",
+                (target_role, u.id),
+            )
+            u.role = target_role
+        _refresh_sso_identity(conn, u, email)
+    if getattr(provider, "owns_profile", False):
+        # The provider owns the display name: refresh it from the `name` claim
+        # at every sign-in (blank when the provider sends none).
+        name = str(claims.get("name") or "").strip()[:80]
+        conn.execute("UPDATE users SET display_name=? WHERE id=?", (name or None, u.id))
+        invalidate_user_profile(u.id)
     return u
+
+
+def _free_username(conn: sqlite3.Connection, wanted: str) -> str:
+    """``wanted`` if no user has it, else ``wanted#NNNN``.
+
+    Username collisions with an existing user get a suffix so we never
+    conflate identities. Check the bare username; on collision use a random
+    4-digit suffix rather than linear `#2`/`#3`/... probing (O(1) in
+    expectation), falling back to the linear escape hatch on the ~1-in-9000
+    collision case.
+    """
+    if get_user_by_username(conn, wanted) is None:
+        return wanted
+    import random
+    for _ in range(8):  # 8 random tries before falling back
+        candidate = f"{wanted}#{random.randint(1000, 9999)}"
+        if get_user_by_username(conn, candidate) is None:
+            return candidate
+    n = 1
+    while get_user_by_username(conn, f"{wanted}#{n}") is not None:
+        n += 1
+    return f"{wanted}#{n}"
+
+
+def _refresh_sso_identity(conn: sqlite3.Connection, u: User, email: str) -> None:
+    """Bring an SSO account's email in line with the provider's claim at
+    sign-in.
+
+    The OmniGrid USERNAME is deliberately not renamed to follow the provider's
+    ``preferred_username``: it is the handle other state is keyed on (Telegram
+    links, prayer reminders, the audit trail's actor), so renaming it would
+    orphan those. What people see is the display name, which a provider that
+    owns the profile refreshes at every sign-in.
+    """
+    if email and email != (u.email or ""):
+        conn.execute("UPDATE users SET email=? WHERE id=?", (email, u.id))
+        print(f"[auth] {u.auth_source} account {u.username!r} email updated from the provider")
+        u.email = email
+        invalidate_user_profile(u.id)
 
 
 def auto_provision_authentik(
@@ -1542,6 +1602,8 @@ def create_session(
     ip: Optional[str],
     user_agent: Optional[str],
     auth_method: str = "password",
+    sso_provider: str = "",
+    id_token: Optional[str] = None,
 ) -> tuple[str, int]:
     """Create a new session row and return (cookie_value, expires_at).
 
@@ -1549,15 +1611,17 @@ def create_session(
     so Admin → Sessions can show "password" / "totp" / "passkey" /
     "oidc" / "bootstrap" per row. Default is "password" so
     callers that don't care (legacy paths) get the safe value without
-    needing to be touched.
+    needing to be touched. ``sso_provider`` / ``id_token`` are set by the
+    OIDC callback only — sign-out reads them to end the provider's session.
     """
     token_id = secrets.token_urlsafe(24)
     now = int(time.time())
     expires_at = now + SESSION_LIFETIME
     conn.execute(
-        "INSERT INTO sessions(token_id,user_id,issued_at,last_seen_at,expires_at,ip,user_agent,auth_method) "
-        "VALUES (?,?,?,?,?,?,?,?)",
-        (token_id, user_id, now, now, expires_at, ip, user_agent, auth_method),
+        "INSERT INTO sessions(token_id,user_id,issued_at,last_seen_at,expires_at,ip,user_agent,"
+        "auth_method,sso_provider,id_token) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (token_id, user_id, now, now, expires_at, ip, user_agent, auth_method,
+         sso_provider or "", id_token),
     )
     # Diagnostic line so the operator can verify auth_method propagation
     # in Admin → Logs without inspecting the SQLite directly. The
