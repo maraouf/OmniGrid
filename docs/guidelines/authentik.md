@@ -231,13 +231,28 @@ Pattern that works well for small teams:
 The issuer URL is wrong. In Authentik → Providers → your OIDC provider → Metadata tab → copy
 "OpenID Configuration Issuer" verbatim into the Settings form.
 
-### Clicking "Sign in with Authentik" works, consent granted, but the callback shows "OIDC token exchange failed: HTTP 401"
+### How a failed sign-in shows up
+
+The callback never shows a raw error page. When the return step fails, the browser lands back on
+`/login` with a readable message and, in brackets, the short reason; the full reason is the
+`[oidc]` line in Admin → Logs. The entries below quote that bracketed reason.
+
+### "That Authentik sign-in link has already been used or has expired"
+
+The return address loaded without the one-time cookie the sign-in started with. Usually harmless:
+a refresh, back / forward or a restored tab re-opened the callback after the sign-in had already
+finished — if you were signed in, OmniGrid takes you straight to the app instead. If it happens on
+a FIRST sign-in, the sign-in began on a different hostname than the Redirect URI points to (the
+cookie only exists on the host you clicked the button on), or took longer than 5 minutes. The
+`[oidc] warning callback … ignored` log line records the host the callback arrived on.
+
+### Clicking "Sign in with Authentik" works, consent granted, but sign-in fails with "OIDC token exchange failed: HTTP 401"
 
 - Wrong `client_secret`. Authentik regenerates it if you click the "Rotate Client Secret" button
   — copy the new value into Admin → Authentik OIDC → Client secret and Save.
 - Could also be a `client_id` mismatch — double-check both.
 
-### Callback 400s with "redirect_uri mismatch" (or Authentik shows its own error page before ever hitting OmniGrid)
+### Sign-in fails with "redirect_uri mismatch" (or Authentik shows its own error page before ever hitting OmniGrid)
 
 - The Redirect URI field in Authentik's provider MUST contain the **exact** URL shown in
   OmniGrid's Admin → Authentik OIDC → Redirect URI field, character-for-character. Hit the Copy button in
@@ -268,10 +283,11 @@ The issuer URL is wrong. In Authentik → Providers → your OIDC provider → M
 Enable toggle is off, OR one of the three required fields (issuer URL, client ID, client
 secret) is empty. Fill them and flip the toggle.
 
-### 5 failed OIDC attempts in a row → 429 Too many requests
+### 5 failed OIDC attempts in a row → "Too many failed logins"
 
 The OIDC callback shares the per-IP rate limiter with `/api/local-auth/login`. Wait 15 minutes
-or restart to clear. A flurry of callback failures almost always means a config mismatch worth
+or restart to clear. A callback that merely arrives without its flow cookie (a reloaded return
+address) is not counted. A flurry of callback failures almost always means a config mismatch worth
 fixing (see redirect_uri / client_secret above), not a valid user hitting a transient glitch.
 
 ## Rolling back

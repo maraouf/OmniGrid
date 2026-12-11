@@ -632,13 +632,96 @@ async def login(request: Request, provider_id: str = _providers.DEFAULT_PROVIDER
     return resp
 
 
+def _flow_clear_cookie_header(request: Request) -> str:
+    """Set-Cookie value that expires the flow cookie."""
+    return (f"{FLOW_COOKIE}=; Path=/api/oidc/; Max-Age=0; HttpOnly; SameSite=Lax"
+            + ("; Secure" if _is_https(request) else ""))
+
+
+def _has_live_session(request: Request) -> bool:
+    """True when the browser carries an OmniGrid session that is still active."""
+    raw = request.cookies.get(auth.COOKIE_NAME)
+    token_id = auth.parse_session_cookie(raw) if raw else None
+    if not token_id:
+        return False
+    with db_conn() as c:
+        return auth.get_active_session(c, token_id) is not None
+
+
+def _stale_callback(request: Request, provider, reason: str, ip: str, *,
+                    count_failure: bool) -> RedirectResponse:
+    """Answer a callback that does not belong to a sign-in this browser has in
+    progress: the flow cookie is gone, unreadable, or for another attempt.
+
+    The usual cause is harmless — the callback URL loaded a second time (a
+    refresh, back / forward, a restored tab, a second tab finishing first)
+    after the one-shot flow cookie was spent. A browser that is already signed
+    in goes to the app; one that is not goes to the sign-in page with a message
+    saying to start again. Never a bare JSON error page.
+    """
+    signed_in = _has_live_session(request)
+    print(f"[oidc] warning callback for provider {provider.id} ignored: {reason} "
+          f"(host={request.url.hostname!r}, "
+          f"{'already signed in — sending to the app' if signed_in else 'no session — back to sign-in'})")
+    if signed_in:
+        resp = RedirectResponse(url="/", status_code=302)
+    else:
+        if count_failure:
+            auth.rate_limit_record_failure(ip)
+        resp = RedirectResponse(
+            url="/login?" + urlencode({"sso_error": "flow_expired", "sso_provider": provider.label}),
+            status_code=302,
+        )
+    resp.headers.append("Set-Cookie", _flow_clear_cookie_header(request))
+    return resp
+
+
 async def callback(request: Request, provider_id: str = _providers.DEFAULT_PROVIDER_ID):
-    """Complete the OIDC flow and mint an og_session cookie."""
+    """Complete the OIDC flow and mint an og_session cookie.
+
+    The browser lands here from the provider, so a failure must come back as a
+    page the person can act on, not a JSON body: every refusal raised while
+    completing the flow is turned into a redirect to ``/login`` carrying a
+    readable reason (the full detail is in the ``[oidc]`` logs).
+    """
     provider = _providers.get(provider_id)
     if provider is None:
         raise HTTPException(status_code=404, detail=f"Unknown OIDC provider {provider_id!r}")
+    try:
+        return await _complete_callback(request, provider)
+    except HTTPException as he:
+        print(f"[oidc] error callback for provider {provider.id} failed: "
+              f"HTTP {he.status_code} {he.detail}")
+        resp = _sso_login_error_redirect(request, provider, "callback_failed", str(he.detail))
+        resp.headers.append("Set-Cookie", _flow_clear_cookie_header(request))
+        return resp
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        raise
+    except Exception as e:  # noqa: BLE001 — e.g. the provider unreachable mid-flow
+        print(f"[oidc] error callback for provider {provider.id} failed: "
+              f"{type(e).__name__}: {e}")
+        resp = _sso_login_error_redirect(request, provider, "callback_failed",
+                                         f"{type(e).__name__}: {e}")
+        resp.headers.append("Set-Cookie", _flow_clear_cookie_header(request))
+        return resp
+
+
+async def _complete_callback(request: Request, provider):
+    """Body of :func:`callback`: verify the flow, exchange the code, sign in."""
     if not is_configured(provider.id):
-        raise HTTPException(status_code=503, detail=f"{provider.label} SSO is not configured")
+        return _sso_login_error_redirect(request, provider, "not_configured")
+
+    # The provider sent the browser back with an error instead of a code —
+    # the user cancelled, or the provider refused the request.
+    idp_error = request.query_params.get("error")
+    if idp_error:
+        desc = request.query_params.get("error_description") or ""
+        print(f"[oidc] warning provider {provider.id} returned error={idp_error!r} "
+              f"description={desc!r}")
+        resp = _sso_login_error_redirect(request, provider, "provider_denied",
+                                         f"{idp_error}: {desc}" if desc else idp_error)
+        resp.headers.append("Set-Cookie", _flow_clear_cookie_header(request))
+        return resp
 
     # Rate-limit per IP the same way /api/local-auth/login does. Stops a
     # runaway loop from hammering the token endpoint on misconfigured
@@ -657,50 +740,39 @@ async def callback(request: Request, provider_id: str = _providers.DEFAULT_PROVI
     # default exception handler emit the Set-Cookie alongside the 4xx
     # response, so every error path now clears the cookie just like the
     # success path does.
-    _flow_clear_headers = {
-        "Set-Cookie": f"{FLOW_COOKIE}=; Path=/api/oidc/; Max-Age=0; HttpOnly; SameSite=Lax"
-                      + ("; Secure" if _is_https(request) else "")
-    }
+    _flow_clear_headers = {"Set-Cookie": _flow_clear_cookie_header(request)}
 
+    # A callback with no flow cookie, an unreadable one, or one for a
+    # different attempt does not belong to a sign-in in progress here. A
+    # missing cookie is the common, harmless case (the callback URL loaded a
+    # second time after the one-shot cookie was spent) and cannot be
+    # brute-forced, so it does not count against the rate limit; a cookie
+    # that IS present but doesn't match still does.
     flow_cookie = request.cookies.get(FLOW_COOKIE)
     if not flow_cookie:
-        auth.rate_limit_record_failure(ip)
-        raise HTTPException(
-            status_code=400,
-            detail="Missing OIDC flow cookie (did the flow time out?)",
-            headers=_flow_clear_headers,
-        )
+        return _stale_callback(request, provider, "no flow cookie (already used, expired, "
+                               "or the sign-in started on another hostname)", ip,
+                               count_failure=False)
     flow = _decode_flow(flow_cookie)
     if not flow:
-        auth.rate_limit_record_failure(ip)
-        raise HTTPException(
-            status_code=400, detail="Invalid OIDC flow cookie",
-            headers=_flow_clear_headers,
-        )
+        return _stale_callback(request, provider, "flow cookie unreadable or expired", ip,
+                               count_failure=True)
 
     code = request.query_params.get("code")
     state = request.query_params.get("state")
     if not code or not state:
-        auth.rate_limit_record_failure(ip)
-        raise HTTPException(
-            status_code=400, detail="Missing code/state in callback",
-            headers=_flow_clear_headers,
-        )
+        return _stale_callback(request, provider, "no code/state in the callback", ip,
+                               count_failure=True)
     if not hmac.compare_digest(state, flow["state"]):
-        auth.rate_limit_record_failure(ip)
-        raise HTTPException(
-            status_code=400, detail="OIDC state mismatch",
-            headers=_flow_clear_headers,
-        )
+        return _stale_callback(request, provider, "state belongs to a different sign-in attempt",
+                               ip, count_failure=True)
     # Defence-in-depth: the flow cookie records which provider started the
     # flow; it must match the callback route's provider so a cookie minted
     # for provider A can't be replayed against provider B's callback.
     if flow.get("provider", _providers.DEFAULT_PROVIDER_ID) != provider.id:
-        auth.rate_limit_record_failure(ip)
-        raise HTTPException(
-            status_code=400, detail="OIDC provider mismatch",
-            headers=_flow_clear_headers,
-        )
+        return _stale_callback(request, provider,
+                               f"flow was started for provider {flow.get('provider')!r}",
+                               ip, count_failure=True)
 
     issuer = _pget_str(provider, "issuer_url")
     client_id = _pget_str(provider, "client_id")
