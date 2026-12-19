@@ -1,0 +1,162 @@
+"""How long a host has been continuously reachable, from probe history.
+
+Routers, ONTs and other appliances that OmniGrid watches only with Ping and
+the HTTP probe never report an uptime of their own, so the Hosts view's
+uptime column stayed "—" for them. Their probe history still says something
+honest: "answering without a break since <ts>". This module derives that.
+
+It is NOT device uptime and is never presented as one — a reboot that fits
+between two probe ticks is invisible to it, and a probe blip (one tick with
+every ping lost) resets it. The SPA labels it "reachable for" and only
+falls back to it when no provider reported a real uptime.
+
+Sources, in order of preference per host:
+
+1. ``ping_samples`` — one row per tick, ``alive`` 0/1.
+2. ``host_http_samples`` — one row per URL per tick. A tick counts as
+   reachable when ANY URL got an HTTP response at all (``status_code`` set):
+   a 401 or 503 still proves the device is up; only a connect / DNS / TLS
+   failure does not.
+
+The streak ends at the newest failing tick OR at a gap in the history longer
+than ``_GAP_TICKS`` sample intervals (the probe was switched off, or OmniGrid
+itself was down long enough that "no failure seen" stops meaning "up"). When
+the walk runs out of history without meeting either, the result is flagged
+``capped`` — "at least this long" — because retention, not the host, ended
+the streak.
+
+The map is rebuilt at most once per ping interval (the data only changes when
+a probe ticks), so the per-row lookup in the Hosts API is a dict read.
+"""
+from __future__ import annotations
+
+import threading
+import time
+from typing import Iterable, Optional
+
+from logic import tuning
+from logic.db import db_conn
+from logic.tuning import Tunable
+
+# A gap longer than this many sample intervals breaks the streak. Three
+# tolerates a slow or skipped tick (a redeploy, a busy event loop) without
+# claiming continuity across a probe that was actually switched off.
+_GAP_TICKS = 3
+
+_lock = threading.Lock()
+_cache: dict = {"ts": 0.0, "map": {}}
+
+
+def streak_start(
+    samples_newest_first: Iterable[tuple[int, bool]],
+    *,
+    now: float,
+    max_gap_s: float,
+) -> Optional[tuple[int, bool]]:
+    """Return ``(since_ts, capped)`` for one host's samples, or ``None``.
+
+    ``None`` means "not currently reachable, or no recent evidence": the
+    newest sample failed, or it is older than ``max_gap_s`` (the probe
+    stopped). ``capped`` is True when the history ran out before any
+    failure or gap — the true streak may be longer.
+    """
+    it = iter(samples_newest_first)
+    first = next(it, None)
+    if first is None:
+        return None
+    newest_ts, newest_ok = first
+    if not newest_ok or (now - newest_ts) > max_gap_s:
+        return None
+    since: int = newest_ts
+    for ts, ok in it:
+        if not ok or (since - ts) > max_gap_s:
+            return since, False
+        since = ts
+    return since, True
+
+
+def _walk(rows, now: float, max_gap_s: float, source: str, out: dict) -> None:
+    """Group ``(host_id, ts, ok)`` rows (host-grouped, newest first) and
+    record each host's streak in ``out`` unless it is already there."""
+    cur: Optional[str] = None
+    buf: list[tuple[int, bool]] = []
+
+    def flush() -> None:
+        if cur is None or cur in out:
+            return
+        res = streak_start(buf, now=now, max_gap_s=max_gap_s)
+        if res is not None:
+            out[cur] = {"since_ts": res[0], "capped": res[1], "source": source}
+
+    for host_id, ts, ok in rows:
+        if host_id != cur:
+            flush()
+            cur, buf = host_id, []
+        buf.append((int(ts), bool(ok)))
+    flush()
+
+
+def _build(now: float) -> dict:
+    from logic.ping_sampler import sample_interval_seconds as _ping_iv
+    days = tuning.tuning_int(Tunable.STATS_HISTORY_DAYS)
+    cutoff = int(now - days * 86400)
+    out: dict = {}
+    with db_conn() as c:
+        ping_rows = c.execute(
+            "SELECT host_id, ts, alive FROM ping_samples "
+            "WHERE ts >= ? ORDER BY host_id, ts DESC",
+            (cutoff,),
+        ).fetchall()
+        _walk(((r[0], r[1], r[2]) for r in ping_rows),
+              now, _GAP_TICKS * _ping_iv(), "ping", out)
+        http_rows = c.execute(
+            "SELECT host_id, ts, MAX(status_code IS NOT NULL) "
+            "FROM host_http_samples WHERE ts >= ? "
+            "GROUP BY host_id, ts ORDER BY host_id, ts DESC",
+            (cutoff,),
+        ).fetchall()
+        http_iv = tuning.resolve_provider_interval(Tunable.HTTP_PROBE_SAMPLE_INTERVAL_SECONDS)
+        _walk(((r[0], r[1], r[2]) for r in http_rows),
+              now, _GAP_TICKS * http_iv, "http", out)
+    return out
+
+
+def reachable_map() -> dict:
+    """``{host_id: {since_ts, capped, source}}`` for every host that is
+    reachable right now by its probe history. Cached for one ping
+    interval; a failed rebuild keeps serving the previous map."""
+    now = time.time()
+    try:
+        from logic.ping_sampler import sample_interval_seconds as _ping_iv
+        ttl = _ping_iv()
+    except Exception:  # noqa: BLE001 — never let a tunable read break a row
+        ttl = 60
+    with _lock:
+        if now - _cache["ts"] < ttl:
+            return _cache["map"]
+    try:
+        fresh = _build(now)
+    except Exception as e:  # noqa: BLE001 — a display aid must not fail the Hosts API
+        print(f"[reachability] rebuild failed: {type(e).__name__}: {e}")
+        with _lock:
+            _cache["ts"] = now
+            return _cache["map"]
+    with _lock:
+        _cache["ts"] = now
+        _cache["map"] = fresh
+    return fresh
+
+
+def for_host(host_id: str, now: Optional[float] = None) -> dict:
+    """Row fields for one host: ``reachable_for_s`` (seconds, server
+    clock), ``reachable_capped`` and ``reachable_source``. All empty when
+    the host has no current streak."""
+    entry = reachable_map().get(host_id) if host_id else None
+    if not entry:
+        return {"reachable_for_s": 0, "reachable_capped": False, "reachable_source": ""}
+    t = time.time() if now is None else now
+    return {
+        "reachable_for_s": max(0, int(t - entry["since_ts"])),
+        "reachable_capped": bool(entry["capped"]),
+        "reachable_source": entry["source"],
+    }

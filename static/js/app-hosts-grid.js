@@ -318,6 +318,42 @@ export default {
     }
     return !!this.assetForHost({custom_number: row.custom_number});
   },
+  // Seconds to show in the uptime column. A provider-reported uptime
+  // always wins; a host with none (routers / ONTs watched only by Ping
+  // and the HTTP probe) falls back to how long its probes have answered
+  // without a break — see logic/reachability.py.
+  hostUptimeSeconds(h) {
+    if (!h) {
+      return 0;
+    }
+    if (h.uptime_s > 0) {
+      return h.uptime_s;
+    }
+    return h.reachable_for_s > 0 ? h.reachable_for_s : 0;
+  },
+  hostUptimeIsReachability(h) {
+    return !!h && !(h.uptime_s > 0) && h.reachable_for_s > 0;
+  },
+  // Cell text: real uptime as before; the reachability fallback marked
+  // "≥" when probe history ran out before the streak did.
+  hostUptimeText(h) {
+    const s = this.hostUptimeSeconds(h);
+    if (!this.hostUptimeIsReachability(h)) {
+      return this.fmtUptimeShort(s);
+    }
+    const txt = this.fmtUptimeShort(s);
+    return h.reachable_capped ? this.t('hosts_extra.reachable_at_least', {value: txt}) : txt;
+  },
+  hostUptimeTitle(h) {
+    if (!this.hostUptimeIsReachability(h)) {
+      return '';
+    }
+    const source = this.t('hosts_extra.reachable_source_' + (h.reachable_source || 'ping'));
+    return this.t(h.reachable_capped ? 'hosts_extra.reachable_title_capped' : 'hosts_extra.reachable_title', {
+      value: this.fmtUptimeShort(h.reachable_for_s),
+      source,
+    });
+  },
   groupedHosts() {
     const hosts = this.filteredHosts();
     const groups = this.hostGroups || [];
@@ -1672,7 +1708,7 @@ export default {
         cmp = (a, b) => num(b.disk_percent) - num(a.disk_percent) || tieBreak(a, b);
         break;
       case 'uptime':
-        cmp = (a, b) => num(b.uptime_s) - num(a.uptime_s) || tieBreak(a, b);
+        cmp = (a, b) => num(this.hostUptimeSeconds(b)) - num(this.hostUptimeSeconds(a)) || tieBreak(a, b);
         break;
       case 'status':
       default:

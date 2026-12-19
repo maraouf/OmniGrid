@@ -9917,7 +9917,11 @@ select.field-invalid {
   line-height: 1.5;
   background: var(--surface-3);
   color: var(--text-dim);
-  white-space: nowrap;
+  /* Wraps: a refused-login reason is a full sentence, and on one line it
+     ran under the Reconnect / close buttons and off the modal edge. */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 
 .ssh-term-status--ok {

@@ -46,13 +46,19 @@ export const KNOWN_DARK_ICONS = new Set([
   // dark UI; `github-dark.svg` carries the white mark (upstream
   // `github-light.svg`), so dark theme auto-swaps to it.
   'github',
+  // Alienware and Bose — single-colour marks with no fill, so they draw
+  // in default black and vanish on a dark UI. The `-dark.svg` files are
+  // the same official marks recoloured white (the reversed form both
+  // brands use on dark backgrounds) — no upstream light variant exists.
+  'alienware',
+  'bose',
 ]);
 
 export const KNOWN_ICONS = new Set([
-  '5g', 'adguard-home', 'adguard-home-sync', 'alexa', 'alienware', 'amazon', 'amazon-dark', 'ansible',
+  '5g', 'adguard-home', 'adguard-home-sync', 'alexa', 'alienware', 'alienware-dark', 'amazon', 'amazon-dark', 'ansible',
   'apache', 'apc', 'apc-ups', 'apple', 'apple-dark', 'apple-light', 'apple-tv-plus',
   'apple-tv-plus-dark', 'apple-tv-plus-light', 'apprise', 'aqara', 'asus', 'authentik', 'bazarr',
-  'beszel', 'bose', 'caddy', 'chromecast', 'cisco', 'cloudflare', 'cloudflared', 'database',
+  'beszel', 'bose', 'bose-dark', 'caddy', 'chromecast', 'cisco', 'cloudflare', 'cloudflared', 'database',
   'ddns-updater', 'debian', 'dell', 'dell-dark', 'deluge', 'docker', 'dovecot',
   'dockge', 'dozzle', 'emby', 'esxi', 'etisalat', 'fing', 'firetv', 'flaresolverr', 'forgejo',
   'freenas', 'ftth', 'gcsr', 'gigabyte', 'github', 'github-dark', 'gitsync', 'glinet', 'glinet-dark', 'google', 'google-cloud',

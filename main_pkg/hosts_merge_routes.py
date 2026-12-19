@@ -2438,6 +2438,17 @@ def _shape_host_apps(h: dict, *,
     return out
 
 
+def _reachability_fields(host_id: str) -> dict:
+    """Probe-derived reachability streak for one API row. Never raises:
+    it is a display aid, and the row must ship without it."""
+    try:
+        from logic import reachability as _reach
+        return _reach.for_host(host_id)
+    except Exception as e:  # noqa: BLE001
+        print(f"[hosts] reachability lookup failed for {host_id!r}: {e}")
+        return {"reachable_for_s": 0, "reachable_capped": False, "reachable_source": ""}
+
+
 # noinspection PyTypeChecker,PyUnresolvedReferences
 def _shape_host_api_row(
     h: dict,
@@ -2652,6 +2663,12 @@ def _shape_host_api_row(
         "bandwidth": s.get("host_bandwidth") or 0,
         "containers": s.get("host_containers") or 0,
         "uptime_s": s.get("host_uptime_s") or 0,
+        # Probe-derived "answering without a break for N seconds"
+        # (`reachable_for_s` / `reachable_capped` / `reachable_source`) —
+        # the SPA's uptime fallback for hosts with no provider that
+        # reports a real uptime (routers / ONTs watched by Ping + HTTP
+        # only). Never a substitute for `uptime_s`; see logic/reachability.py.
+        **_reachability_fields(h["id"]),
         "boot_ts": s.get("host_boot_ts"),
         "beszel_id": s.get("beszel_id") or "",
         "beszel_updated": s.get("beszel_updated") or "",

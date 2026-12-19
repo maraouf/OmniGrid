@@ -283,6 +283,12 @@ def _resolve_ping_interval() -> int:
     return max(10, global_iv or 300)
 
 
+def sample_interval_seconds() -> int:
+    """Public read of the effective tick cadence (for readers of
+    ``ping_samples`` that need to tell a missed tick from a gap)."""
+    return _resolve_ping_interval()
+
+
 async def _ping_tick(tick: int) -> None:
     """Per-tick body — gate on the ``ping`` active-source check, fan
     out probes across curated hosts, run the hourly retention prune.

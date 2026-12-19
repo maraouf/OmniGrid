@@ -3382,9 +3382,14 @@
                         </div>
                       </template>
                     </div>
-                    <!-- Uptime -->
+                    <!-- Uptime. Falls back to the probe-derived
+                         "reachable for" streak when no provider reports a
+                         real uptime; dimmed + tooltipped so it never reads
+                         as the device's own uptime. -->
                     <div class="text-center fs-sm mono"
-                         x-text="h.status === 'up' ? fmtUptimeShort(h.uptime_s) : ''"></div>
+                         :class="hostUptimeIsReachability(h) ? 'text-dim' : ''"
+                         :title="hostUptimeTitle(h)"
+                         x-text="h.status === 'up' ? hostUptimeText(h) : ''"></div>
                     <!-- Core count -->
                     <div class="text-center fs-xs mono"
                          x-text="h.status === 'up' ? (h.cores || '—') : ''"></div>
@@ -5615,6 +5620,15 @@
                                 x-text="t('host_drawer.system.reboot_badge', { ago: fmtUptimeShort(snmpRebootInfo(h).age_s) })"></span>
                     </template>
                   </dd>
+                </template>
+                <!-- No provider reports uptime (Ping / HTTP-only hosts):
+                     show the probe-derived streak under its own label so it
+                     is never mistaken for device uptime. -->
+                <template x-if="hostUptimeIsReachability(h)">
+                  <dt class="text-[var(--text-dim)]" x-text="t('host_drawer.system.reachable_for')"></dt>
+                </template>
+                <template x-if="hostUptimeIsReachability(h)">
+                  <dd class="mono text-end" :title="hostUptimeTitle(h)" x-text="hostUptimeText(h)"></dd>
                 </template>
                 <template x-if="h.docker_node">
                   <dt class="text-[var(--text-dim)]" x-text="t('host_drawer.system.docker_node')"></dt>
@@ -13083,8 +13097,8 @@
       <div class="bg-[var(--surface)] border border-[var(--border)] rounded-md max-w-5xl w-full flex flex-col modal-panel--default-height"
            role="dialog" aria-modal="true" :aria-label="t('hosts_extra_ssh.terminal.modal_title', { host: terminalHost && (terminalHost.label || terminalHost.id) || '' })"
            @keydown="_focusTrapKeydown($event, $el)">
-        <header class="p-3 border-b border-[var(--border)] flex justify-between items-center bg-[var(--surface)] z-10 flex-shrink-0">
-          <div class="flex items-center gap-3 min-w-0">
+        <header class="p-3 border-b border-[var(--border)] flex justify-between items-center gap-3 bg-[var(--surface)] z-10 flex-shrink-0">
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 flex-1 min-w-0">
             <h2 class="fs-lg font-semibold truncate"
                 x-text="t('hosts_extra_ssh.terminal.modal_title', { host: terminalHost && (terminalHost.label || terminalHost.id) || '' })"></h2>
             <span class="ssh-term-status mono fs-xs"
@@ -13108,7 +13122,7 @@
                   class="host-debug-tag mono fs-2xs"
                   x-text="terminalResolved ? ((terminalResolved.user || '?') + '@' + (terminalResolved.host || '') + ':' + (terminalResolved.port || 22)) : ''"></span>
           </div>
-          <div class="flex items-center gap-2">
+          <div class="flex items-center gap-2 flex-shrink-0">
             <button type="button" class="btn btn-ghost fs-xs"
                     x-show="terminalState === 'disconnected' || terminalState === 'error'"
                     @click="reconnectHostTerminal()"
