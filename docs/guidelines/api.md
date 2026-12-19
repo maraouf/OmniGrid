@@ -421,6 +421,8 @@ Concurrent fan-out from a SPA / dashboard tile is single-flight on the server: t
 
 The legacy `/api/hosts` endpoint composes `/list` + `/one` per-row and shares the same single-flight + Webmin success/fail caches. It's the lowest-friction shape for one-call dashboard scrapers (Homarr widget, Grafana JSON-API panel) that want one round-trip for the whole fleet — but at the cost of waiting for every per-host probe before returning. Prefer the split endpoints for SPA-style UIs.
 
+`POST /api/hosts/test` (admin) validates one host row from the Admin → Hosts editor before it is saved, using the same probe code as the live path, so a pass here is a pass in the Hosts view. Body: the row's provider fields (`host_id`, `beszel_name`, `pulse_name`, `ne_url`, `webmin_url`, `address`, …) plus an optional `snmp_enabled` boolean — when present it decides whether SNMP is walked, so an unsaved row with SNMP unticked is not probed; without it the saved row's SNMP setting applies. Answers one `{ok, skipped, detail}` object per provider.
+
 For time-series charts (1 / 6 / 24 / 168 hour windows):
 
 ```bash

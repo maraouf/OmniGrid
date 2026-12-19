@@ -2459,8 +2459,13 @@ def _shape_host_api_row(
     *,
     _apps_latest_map: Optional[dict] = None,
     _apps_per_port_map: Optional[dict] = None,
+    _failure_states: Optional[dict] = None,
 ) -> dict:
     """Shape a (curated_host, merged_stats) pair into the wire format.
+
+    ``_failure_states`` — whole-host failure rows pre-read in ONE query by
+    a bulk caller (`/api/hosts/list`), keyed by host_id; when omitted the
+    row reads its own (one DB connection per host).
 
     ``any_provider_enabled`` — false when NO provider is enabled
     globally (``state.active`` is empty). In that case a host with
@@ -2885,7 +2890,8 @@ def _shape_host_api_row(
         # failures for this host. `sampling_paused: true` triggers the
         # frontend banner + table icon; the operator clears via POST
         # /api/hosts/{id}/resume-sampling.
-        **_failure_state_for_host(h["id"]),
+        **(_shape_failure_state(_failure_states.get(h["id"]))
+           if _failure_states is not None else _failure_state_for_host(h["id"])),
         # Per-provider auto-pause state. Populated only when one
         # or more providers (currently SNMP + Webmin) have a failure-
         # state row keyed `<provider>:<host_id>`. Empty dict for healthy

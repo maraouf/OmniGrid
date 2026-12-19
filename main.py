@@ -2224,7 +2224,7 @@ def _wire_cross_module_underscore_globals() -> None:
             ("main", ["_actor_from", "_ops_mod"]),
             ("main_pkg.apps_routes", ["_load_hosts_config"]),
             ("main_pkg.hosts_routes", ["_clean_vendors_input", "_clean_host_services",
-                                       "_failure_state_for_host",
+                                       "_failure_state_for_host", "_shape_failure_state",
                                        "_is_provider_paused", "_provider_pause_state_for_host"]),
         ],
         "main_pkg.hosts_ssh_routes": [

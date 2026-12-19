@@ -936,6 +936,11 @@ export default {
           snmp_wall_clock_budget: snmp.wall_clock_budget || 0,
           snmp_vendors: Array.isArray(snmp.vendors) ? snmp.vendors : [],
           ping_enabled: !!(row.ping && row.ping.enabled),
+          // The row's SNMP opt-in, as currently ticked. Without it the
+          // backend could only check the SAVED row, so a new (unsaved)
+          // host with an address but SNMP unticked ran a full SNMP walk
+          // against that address — "Testing…" for up to 50 s.
+          snmp_enabled: !!(row.snmp && row.snmp.enabled === true),
           // HTTP probe — same per-row opt-in shape as ping/snmp.
           // Backend resolves the URL list server-side (operator
           // override → top-level url + services[].url fallback)

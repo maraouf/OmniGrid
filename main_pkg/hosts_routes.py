@@ -130,6 +130,30 @@ def _failure_state_for_host(host_id: str) -> dict:
         # paused row's marker on the wire. Empty dict means "no info,
         # frontend keep what you had". See.
         return {}
+    return _shape_failure_state(row)
+
+
+def _bulk_failure_states() -> Optional[dict]:
+    """Every whole-host `host_failure_state` row, keyed by host_id, in ONE
+    query — for `/api/hosts/list`, which used to call
+    `_failure_state_for_host` once per host (a db_conn connect + pragmas +
+    close each; ~200 of them per list request). Returns None on a DB error
+    so the caller falls back to the per-host reads."""
+    try:
+        with db_conn() as c:
+            rows = c.execute(
+                "SELECT host_id, first_failure_ts, consecutive_failures, paused, "
+                "last_error, last_failure_ts, paused_at "
+                "FROM host_failure_state WHERE provider = ''"
+            ).fetchall()
+    except (sqlite3.Error, OSError):
+        return None
+    return {r[0]: tuple(r[1:]) for r in rows}
+
+
+def _shape_failure_state(row) -> dict:
+    """API fields for one whole-host failure-state row (None = never
+    failed). Shared by the per-host and bulk readers."""
     if row is None:
         # Row genuinely absent — host has never failed.
         return {
@@ -548,14 +572,26 @@ async def api_hosts_list(force: bool = False):
     _bulk_http_latest: dict = {}
     _bulk_apps_latest: dict = {}
     _bulk_apps_per_port: dict = {}
+    # Whether each bulk read SUCCEEDED — distinct from "returned nothing for
+    # this host". The loop used to fall back to the per-host helper whenever
+    # a host was missing from a bulk map, i.e. for every host never port-
+    # scanned / HTTP-probed: one DB connection each, ~200 per request (with
+    # the per-row failure-state read below, ~600 connects: ~2-3 s per list).
+    _bulk_ports_ok = False
+    _bulk_http_ok = False
+    # Whole-host failure state for every host in one query; None → the row
+    # builder reads per host.
+    _bulk_failures = _bulk_failure_states()
     if _bulk_ids:
         try:
             _bulk_ports = bulk_detected_ports(_bulk_ids)
+            _bulk_ports_ok = True
         except Exception as e:  # noqa: BLE001
             print(f"[hosts/list] bulk_detected_ports failed: {e}")
         try:
             from logic.host_http_sampler import bulk_latest_for_hosts as _http_bulk
             _bulk_http_latest = _http_bulk(_bulk_ids)
+            _bulk_http_ok = True
         except Exception as e:  # noqa: BLE001
             print(f"[hosts/list] bulk http latest failed: {e}")
         try:
@@ -596,14 +632,16 @@ async def api_hosts_list(force: bool = False):
         # scan rows were sitting in the DB. The /api/hosts/one/{id}
         # path eventually populated detected_ports via _merge_one_host
         # but the list endpoint is the SPA's primary skeleton paint.
-        # Detected ports — bulk map lookup first; fall back to the per-host
-        # helper if the bulk fetch was empty (e.g. it threw) so behaviour
-        # degrades to the pre-bulk shape rather than dropping data.
-        _bulk_pp = _bulk_ports.get(h["id"]) if _bulk_ports else None
-        if _bulk_pp is not None:
-            _ports_list, _ports_ts = _bulk_pp
-            merged["detected_ports"] = _ports_list
-            merged["last_port_scan_ts"] = _ports_ts
+        # Detected ports — from the bulk map when that read succeeded (a host
+        # absent from it has never been scanned: nothing to add, exactly
+        # what the per-host helper does); the per-host helper only when the
+        # bulk read itself failed.
+        if _bulk_ports_ok:
+            _bulk_pp = _bulk_ports.get(h["id"])
+            if _bulk_pp is not None:
+                _ports_list, _ports_ts = _bulk_pp
+                merged["detected_ports"] = _ports_list
+                merged["last_port_scan_ts"] = _ports_ts
         else:
             _populate_detected_ports(h["id"], merged)
         # HTTP probe — populate the merged dict from `host_http_samples`
@@ -615,7 +653,10 @@ async def api_hosts_list(force: bool = False):
         # latest dict via `_latest=` so the helper skips its own DB read.
         try:
             from logic.host_http_sampler import populate_host_http_merge as _http_populate
-            _http_populate(h["id"], merged, _latest=_bulk_http_latest.get(h["id"]))
+            # `{}` (not None) for a host with no samples: the helper treats
+            # None as "not pre-fetched" and would query per host.
+            _http_populate(h["id"], merged,
+                           _latest=(_bulk_http_latest.get(h["id"]) or {}) if _bulk_http_ok else None)
         except Exception as e:  # noqa: BLE001
             print(f"[hosts/list] http_probe populate failed for {h.get('id')!r}: {e}")
         # Per-service `last_probe` is delivered by `_shape_host_apps(h)`
@@ -664,6 +705,7 @@ async def api_hosts_list(force: bool = False):
             active=state["active"],
             _apps_latest_map=_bulk_apps_latest,
             _apps_per_port_map=_bulk_apps_per_port,
+            _failure_states=_bulk_failures,
         ))
     agg_error = "; ".join(f"{k}: {v}" for k, v in state["errors"].items()) or None
     return {
@@ -2717,7 +2759,16 @@ async def api_hosts_test(
     # SNMP disabled fires a real SNMP probe (50s walk budget) and
     # returns a timeout that misleads the operator into thinking the
     # row is mis-configured.
-    if snmp_target and row_id:
+    # The editor sends the row's CURRENT `snmp_enabled` — that wins. Only a
+    # caller that omits it falls back to the saved row. Reading only the
+    # saved row let a new, not-yet-saved host with an address but SNMP
+    # unticked run a full SNMP walk against that address (the Test button
+    # spun for up to 50 s).
+    if snmp_target and "snmp_enabled" in body:
+        if body.get("snmp_enabled") is not True:
+            out["snmp"] = {"ok": False, "skipped": True, "detail": "per-host SNMP disabled"}
+            snmp_target = ""
+    elif snmp_target and row_id:
         try:
             curated = _load_hosts_config()
             row = next((r for r in curated if r.get("id") == row_id), None)

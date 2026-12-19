@@ -61,7 +61,7 @@ export const KNOWN_DARK_ICONS = new Set([
 export const KNOWN_ICONS = new Set([
   '5g', 'adguard-home', 'adguard-home-sync', 'alexa', 'alienware', 'alienware-dark', 'amazon', 'amazon-dark', 'ansible',
   'apache', 'apc', 'apc-ups', 'apple', 'apple-dark', 'apple-light', 'apple-tv-plus',
-  'apple-tv-plus-dark', 'apple-tv-plus-light', 'apprise', 'aqara', 'asus', 'authentik', 'bazarr',
+  'apple-tv-plus-dark', 'apple-tv-plus-light', 'apprise', 'aqara', 'armbian', 'asus', 'authentik', 'bazarr',
   'beszel', 'bose', 'bose-dark', 'caddy', 'chromecast', 'cisco', 'cloudflare', 'cloudflared', 'database',
   'ddns-updater', 'debian', 'dell', 'dell-dark', 'deluge', 'docker', 'dovecot',
   'dockge', 'dozzle', 'emby', 'esxi', 'etisalat', 'fing', 'firetv', 'flaresolverr', 'forgejo',

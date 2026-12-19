@@ -999,6 +999,9 @@ export default {
       // before `linux mint`. The whitespace-padded ` mint ` short
       // form (added below) protects against substring false-matches
       // inside hostnames like `webmint`, `intermint`, etc.
+      // Armbian is Debian/Ubuntu-based — listed FIRST so "Armbian (Debian
+      // 12)" shows Armbian, not the Debian swirl.
+      ['armbian', 'armbian'],
       ['debian', 'debian'],
       ['ubuntu', 'ubuntu'],
       ['linux mint', 'linuxmint'],
