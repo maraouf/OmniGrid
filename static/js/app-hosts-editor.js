@@ -408,6 +408,11 @@ export default {
     this.hostsConfigQuick = (this.hostsConfigQuick === kind) ? '' : kind;
     this.hostsConfigPage = 1;
   },
+  // Same Webmin alias map? Order-insensitive; a missing map equals {}.
+  _sameWebminAliases(a, b) {
+    const norm = (m) => JSON.stringify(Object.keys(m || {}).sort().map(k => [k, m[k]]));
+    return norm(a) === norm(b);
+  },
   // Ctrl/Cmd+S saves the Hosts editor while it is open, instead of the
   // browser's "Save page as…".
   onHostsEditorKeydown(e) {
@@ -1660,13 +1665,19 @@ export default {
       this.rebuildHostsConfigOrder();
       this._revealHostsConfigRow(followUid);
       // Persist the derived webmin_aliases in settings so the probe
-      // pipeline can read it next gather.
-      await fetch('/api/settings', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({webmin_aliases: webminAliases}),
-      }).catch(() => {
-      });
+      // pipeline can read it next gather — ONLY when they changed. This
+      // POST used to run on every Save: a second full settings write
+      // inside the Save spinner, server-side cache resets, and a
+      // settings reload in every other open tab, for a map that almost
+      // never changes.
+      if (!this._sameWebminAliases(webminAliases, this.settings && this.settings.webmin_aliases)) {
+        await fetch('/api/settings', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({webmin_aliases: webminAliases}),
+        }).catch(() => {
+        });
+      }
       if (this.settings) {
         this.settings.webmin_aliases = webminAliases;
       }
@@ -1685,10 +1696,14 @@ export default {
       // "Hide hosts without agents" hid the row until the next 15s
       // polling tick reconciled). The fetch is cheap; running it
       // regardless of current view keeps the per-host provider /
-      // ping_enabled state consistent across the whole SPA. ``force=true``
-      // busts the backend's 10s provider-state cache so the new
-      // aliases / SSH config produce a fresh probe immediately.
-      this.loadHosts(true);
+      // ping_enabled state consistent across the whole SPA. NOT forced:
+      // the save route already dropped the backend's provider-state
+      // caches (`invalidate_host_provider_cache` +
+      // `_invalidate_provider_state_cache` in api_hosts_config_set, and
+      // api_set_settings when the aliases changed), so a plain refresh
+      // already sees the new config. `force=true` additionally made the
+      // server re-probe every provider hub after every single Save.
+      this.loadHosts();
     } catch (e) {
       this.showToast(this.t('admin_hosts.save_failed', {error: e.message}), 'error');
     } finally {

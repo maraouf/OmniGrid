@@ -381,9 +381,6 @@
                 <div x-show="hasFieldError('host_' + idx + '_cn')"
                      class="field-error-msg"
                      x-text="fieldError('host_' + idx + '_cn')"></div>
-                <div x-show="row._cnDirty && !hasFieldError('host_' + idx + '_cn')"
-                     class="fs-3xs text-[var(--text-faint)] mt-1"
-                     x-text="t('admin_hosts.row.cn_moves_on_save')"></div>
               </div>
               <div>
                 <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1" x-text="t('admin_hosts.row.id_label')"></label>
@@ -395,11 +392,6 @@
                 <div x-show="hasFieldError('host_' + idx + '_id')"
                      class="field-error-msg"
                      x-text="fieldError('host_' + idx + '_id')"></div>
-                <!-- An id saved before spaces were refused: still works,
-                     but ping / SSH can't use it as a hostname. -->
-                <div x-show="!hasFieldError('host_' + idx + '_id') && /\s/.test((row.id || '').trim())"
-                     class="fs-3xs text-[var(--warning)] mt-1"
-                     x-text="t('admin_hosts.row.id_has_spaces_hint', { suggest: hostIdSlug(row.id) })"></div>
               </div>
               <div>
                 <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1"
@@ -416,6 +408,21 @@
                 <span x-text="t('admin_hosts.row.enabled')"></span>
               </label>
             </div>
+            <!-- Row-level hints, full width under the fields. Inside a
+                 field's cell they pushed the neighbouring fields out of
+                 line (the grid aligns cells to their bottom edge). -->
+            <div x-show="row._cnDirty && !hasFieldError('host_' + idx + '_cn')"
+                 class="fs-3xs text-[var(--text-faint)]"
+                 x-text="t('admin_hosts.row.cn_moves_on_save')"></div>
+            <!-- Spaces in the id. An id typed or filled just now gets the
+                 "will be refused, try X" note before Save; one already
+                 stored that way (saved before spaces were refused) keeps
+                 working and gets the rename hint instead. -->
+            <div x-show="!hasFieldError('host_' + idx + '_id') && /\s/.test((row.id || '').trim())"
+                 class="fs-3xs text-[var(--warning)]"
+                 x-text="(row._origId && row._origId === (row.id || '').trim())
+                   ? t('admin_hosts.row.id_has_spaces_hint', { suggest: hostIdSlug(row.id) })
+                   : t('admin_hosts.row.id_has_spaces', { suggest: hostIdSlug(row.id) })"></div>
             <!-- Row 1a — optional external URL + icon override. -->
             <div class="grid grid-cols-1 md:grid-cols-[2fr_1fr] gap-3">
               <div>

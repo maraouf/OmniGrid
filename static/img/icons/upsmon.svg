@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="upsmon">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#101a30"/>
+      <stop offset="1" stop-color="#0a0f1c"/>
+    </linearGradient>
+    <linearGradient id="bolt" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7df9c8"/>
+      <stop offset="1" stop-color="#22d3ee"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#bg)" stroke="#1e2f4f" stroke-width="2"/>
+  <path d="M36 8 L17 37 H29.5 L25 56 L47 27 H34 Z"
+        fill="url(#bolt)" stroke="#0a0f1c" stroke-width="1.5" stroke-linejoin="round"/>
+  <path d="M10 50 h8 M46 14 h8" stroke="#22d3ee" stroke-width="2.5" stroke-linecap="round" opacity=".55"/>
+</svg>

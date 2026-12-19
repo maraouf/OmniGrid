@@ -1617,11 +1617,14 @@ def _save_hosts_config(hosts: list[dict]) -> list[dict]:
     # stored that way, which keeps saving (renaming it would detach its
     # history; the editor shows a rename hint instead). Leading / trailing
     # whitespace is simply stripped below.
+    # The stored list is read ONCE per save and shared with the api_key
+    # carry-forward below (each used to re-read and re-parse it).
     try:
-        stored_ids = {str(x.get("id") or "") for x in _load_hosts_config()}
+        prior = _load_hosts_config()
     except Exception as e:  # noqa: BLE001 — fall back to "nothing stored", i.e. strict
-        print(f"[hosts] stored-id read for the whitespace check failed: {e}")
-        stored_ids = set()
+        print(f"[hosts] stored-config read for the save failed: {e}")
+        prior = []
+    stored_ids = {str(x.get("id") or "") for x in prior if isinstance(x, dict)}
     spaced = sorted({
         (h.get("id") or h.get("name") or "").strip()
         for h in hosts if isinstance(h, dict)
@@ -1710,7 +1713,7 @@ def _save_hosts_config(hosts: list[dict]) -> list[dict]:
     # service_idx) with a (host_id, catalog_id) fallback so a reorder
     # within a host still re-homes the secret to the right chip.
     try:
-        _preserve_chip_api_keys(ordered)
+        _preserve_chip_api_keys(ordered, prior)
     except Exception as e:  # noqa: BLE001 — never let secret-merge break the save
         print(f"[hosts] api_key preserve-on-save skipped: {e}")
     set_setting(Settings.HOSTS_CONFIG, json.dumps(ordered))
@@ -1725,7 +1728,7 @@ def _save_hosts_config(hosts: list[dict]) -> list[dict]:
 _SECRET_CHIP_FIELDS: tuple[str, ...] = ("api_key", "tmdb_api_key", "totp_secret")
 
 
-def _preserve_chip_api_keys(ordered: list[dict]) -> None:
+def _preserve_chip_api_keys(ordered: list[dict], prior: Optional[list[dict]] = None) -> None:
     """Carry forward each chip's stored secret fields (``api_key`` +
     ``tmdb_api_key``) when the incoming save dropped them (blank/absent) —
     the keep-current-if-blank contract for per-instance app secrets,
@@ -1735,8 +1738,10 @@ def _preserve_chip_api_keys(ordered: list[dict]) -> None:
     ``(host_id, service_idx)`` first, then ``(host_id, catalog_id)`` so a
     chip that moved position within its host still recovers its secrets. A
     chip that genuinely has a fresh non-blank value keeps it (no overwrite).
+    ``prior`` is the stored list when the caller already loaded it.
     """
-    prior = _load_hosts_config()
+    if prior is None:
+        prior = _load_hosts_config()
     # Build per-secret-field: host_id -> {idx: value} + host_id -> {cat: value}.
     by_idx: dict[str, dict[str, dict[int, str]]] = {}
     by_cat: dict[str, dict[str, dict[int, str]]] = {}
@@ -1813,7 +1818,7 @@ async def api_hosts_config_set(
     # Best-effort — a sweep failure must not roll back the operator's
     # save; just log and move on.
     try:
-        _sweep_orphan_provider_state_rows({h.get("id") for h in saved if h.get("id")})
+        _sweep_orphan_provider_state_rows({h.get("id") for h in saved if h.get("id")}, curated=saved)
     except Exception as e:  # noqa: BLE001
         print(f"[hosts] orphan sweep failed: {e}")
     _invalidate_provider_state_cache()  # next /api/hosts/list rebuilds from clean state
@@ -2118,7 +2123,7 @@ async def api_docker_nodes_fix_socket(node_id: str, request: Request, _u: AdminU
     return result
 
 
-def _sweep_orphan_provider_state_rows(live_ids: set) -> int:
+def _sweep_orphan_provider_state_rows(live_ids: set, curated: Optional[list[dict]] = None) -> int:
     """Delete `<provider>:<host_id>` rows in `host_failure_state` and
     `host_provider_last_ok` whose suffix isn't in ``live_ids``. Also
     deletes BARE host_id rows whose value isn't in ``live_ids`` (these
@@ -2140,8 +2145,10 @@ def _sweep_orphan_provider_state_rows(live_ids: set) -> int:
     # Build a per-host "providers configured" map so we can spot orphan
     # provider-prefixed rows. Mirror the same check
     # `_merge_one_host` uses post-fix to decide whether to probe each
-    # provider for a given host.
-    curated = _load_hosts_config()
+    # provider for a given host. ``curated`` is the just-saved list when
+    # the caller has it (the Save route), saving a re-read + re-parse.
+    if curated is None:
+        curated = _load_hosts_config()
     host_providers: dict[str, set] = {}
     for h in curated:
         hid = h.get("id") or ""

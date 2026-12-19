@@ -267,6 +267,9 @@ export default {
       // `unifiedsso_auth-service`) all carry the app's own mark — the
       // stack is one product, so a per-service brand would be noise.
       ['unifiedsso-', 'unifiedsso'],
+      // Operator's custom UPS monitor app (upsmon). Its services
+      // (`upsmon_hub`, …) carry the app's own mark, like UnifiedSSO's.
+      ['upsmon-', 'upsmon'],
     ];
     const raw = String(name).toLowerCase().trim();
     const natural = raw.replace(/[\s_]+/g, '-').replace(/[^a-z0-9-]/g, '');

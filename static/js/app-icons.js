@@ -52,6 +52,10 @@ export const KNOWN_DARK_ICONS = new Set([
   // brands use on dark backgrounds) — no upstream light variant exists.
   'alienware',
   'bose',
+  // Motorola — black wordmark beside a black batwing badge (white "M").
+  // `motorola-dark.svg` swaps the two: white wordmark, white badge with a
+  // black "M" — the reversed form for dark backgrounds.
+  'motorola',
 ]);
 
 export const KNOWN_ICONS = new Set([
@@ -66,7 +70,7 @@ export const KNOWN_ICONS = new Set([
   'hdhomerun', 'homepage', 'hp', 'huawei', 'humax', 'idrac', 'ikea', 'ilo',
   'influxdb', 'jellyfin', 'jellyseerr', 'seerr', 'jtech', 'kali', 'kaonmedia', 'kavita', 'keycloak',
   'komodo', 'kubernetes', 'lenovo', 'lidarr', 'linuxmint', 'lubelogger', 'mail',
-  'mailcow', 'manageengine', 'mariadb', 'meta', 'microsoft', 'mikrotik', 'mongodb', 'motorola', 'mysql',
+  'mailcow', 'manageengine', 'mariadb', 'meta', 'microsoft', 'mikrotik', 'mongodb', 'motorola', 'motorola-dark', 'mysql',
   'myspeed', 'n8n', 'nest', 'netboot-xyz', 'netdata', 'nextcloud', 'nginx', 'nixplay',
   'nginx-proxy-manager', 'nintendo-switch', 'node-exporter', 'nzbget', 'oculus', 'omnigrid', 'openvpn', 'opnsense', 'orange',
   'pfsense', 'pi-hole', 'pihole', 'pivpn', 'playstation', 'plex',
@@ -76,7 +80,7 @@ export const KNOWN_ICONS = new Set([
   'samsung', 'samsung-electronics', 'sandisk', 'seeedstudio', 'sensibo', 'smtp', 'somfy', 'sonarr',
   'speedtest-tracker', 'splunk', 'squid', 'stalwart', 'syncthing', 'synology', 'synology-dark', 'tailscale', 'tautulli', 'tdarr', 'telegram', 'telegram-web',
   'tracearr', 'traefik', 'transmission', 'truenas', 'truenas-core', 'truenas-scale',
-  'ubiquiti', 'ubuntu', 'ui', 'unifi', 'unifiedsso', 'ups', 'uptime-kuma',
+  'ubiquiti', 'ubuntu', 'ui', 'unifi', 'unifiedsso', 'ups', 'upsmon', 'uptime-kuma',
   'vcenter', 'vdsl', 'veeam', 'vmware', 'vodafone', 'vsphere', 'wd', 'we',
   'webmin', 'whisparr', 'windows', 'windows-10', 'windows-server', 'wireguard', 'xiaomi',
   'zabbix',

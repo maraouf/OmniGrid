@@ -236,6 +236,43 @@ def test_the_editor_refuses_a_new_id_with_spaces_and_keeps_a_stored_one(tmp_path
     assert res["posted"] is False, "a refused save must not reach the server"
 
 
+SAVE_REQUESTS_DRIVER = r"""
+import mod from './mod.mjs';
+async function run(aliasesBefore, webminUrl) {
+  const calls = [];
+  // webmin_name too: a Webmin URL without one is refused before saving.
+  const app = editorApp(mod, [{id: 'h1', custom_number: 1, _uid: 'h1', _origId: 'h1', webmin_name: 'h1', webmin_url: webminUrl}], '');
+  Object.assign(app, {
+    settings: {webmin_aliases: aliasesBefore},
+    clearFieldErrorsByPrefix() {}, setFieldError() {}, focusFirstFieldError() {},
+    t(k) { return k; }, showToast() {}, _captureHostsConfigBaseline() {}, _revealHostsConfigRow() {},
+    hostIdSlug(s) { return s; }, snmpVendorKeys() { return []; },
+    loadHosts(force) { calls.push('loadHosts:' + (force ? 'force' : 'plain')); },
+  });
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    return {ok: true, json: async () => ({hosts: [{id: 'h1', custom_number: 1}], count: 1})};
+  };
+  await app.saveHostsConfig();
+  return calls;
+}
+const unchanged = await run({h1: 'https://wm:10000'}, 'https://wm:10000/');
+const changed = await run({}, 'https://wm:10000');
+console.log(JSON.stringify({unchanged, changed}));
+"""
+
+
+@needs_node
+def test_save_skips_the_settings_write_when_webmin_aliases_are_unchanged(tmp_path):
+    """Every Save used to make a second full settings write (and a settings
+    reload in every other open tab) for a map that rarely changes, then a
+    FORCED Hosts refresh that re-probed every provider hub."""
+    src = (JS / "app-hosts-editor.js").read_text(encoding="utf-8")
+    res = _run_node(tmp_path, src, SAVE_REQUESTS_DRIVER)
+    assert res["unchanged"] == ["/api/hosts/config", "loadHosts:plain"]
+    assert res["changed"] == ["/api/hosts/config", "/api/settings", "loadHosts:plain"]
+
+
 def test_a_row_with_only_an_address_is_not_dropped_silently():
     src = (JS / "app-hosts-editor.js").read_text(encoding="utf-8")
     block = src.split("const hasOtherData = (", 1)[1].split(");", 1)[0]
@@ -254,8 +291,11 @@ const a = mk({name: 'Aqara Camera G100 (Office Room)', hostnames: [], primary_ip
 a.autofillHostRowFromAsset(0);
 const b = mk({name: 'x', hostnames: ['cam01.home.lan'], primary_ip: ''});
 b.autofillHostRowFromAsset(0);
+// The asset "Hostname" field is free text: a room name, no dot.
+const c = mk({name: 'Apple TV 4K', hostnames: ['Master Bedroom'], primary_ip: ''});
+c.autofillHostRowFromAsset(0);
 console.log(JSON.stringify({nameId: a.hostsConfig[0].id, address: a.hostsConfig[0].address,
-  ip: a.hostsConfig[0].ip || null, hostId: b.hostsConfig[0].id}));
+  ip: a.hostsConfig[0].ip || null, hostId: b.hostsConfig[0].id, freeTextHostId: c.hostsConfig[0].id}));
 """
 
 
@@ -267,6 +307,7 @@ def test_fill_from_asset_puts_the_ip_where_it_is_saved_and_slugs_a_name_id(tmp_p
     assert res["ip"] is None, "row.ip is never saved; filling it loses the value"
     assert res["nameId"] == "aqara-camera-g100-office-room"
     assert res["hostId"] == "cam01", "a real hostname still wins, domain stripped"
+    assert res["freeTextHostId"] == "master-bedroom", "a free-text hostname is slugged too"
 
 
 SORT_DRIVER = r"""

@@ -1826,7 +1826,11 @@ export default {
       // hostname-shaped slug. The raw name ("Aqara Camera G100 (Office
       // Room)") made an id with spaces and brackets — and the id is the
       // last-resort ping / SSH target and a URL path segment.
-      const primary = hostname ? _stripDomain(hostname) : this.hostIdSlug(asset.name);
+      // The hostname gets the same slug pass as the name: the asset's
+      // "Hostname" field is free text, and "Master Bedroom" (no dot, so
+      // _stripDomain left it alone) went straight into the id. A real
+      // hostname is unchanged by the slug ("apple-tv-01").
+      const primary = this.hostIdSlug(hostname ? _stripDomain(hostname) : asset.name);
       if (primary) {
         row.id = primary;
         filled.push('id');

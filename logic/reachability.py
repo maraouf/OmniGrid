@@ -26,7 +26,8 @@ the walk runs out of history without meeting either, the result is flagged
 the streak.
 
 The map is rebuilt at most once per ping interval (the data only changes when
-a probe ticks), so the per-row lookup in the Hosts API is a dict read.
+a probe ticks), on a background thread, so the per-row lookup in the Hosts API
+is a dict read and never a query on the request path.
 """
 from __future__ import annotations
 
@@ -44,7 +45,7 @@ from logic.tuning import Tunable
 _GAP_TICKS = 3
 
 _lock = threading.Lock()
-_cache: dict = {"ts": 0.0, "map": {}}
+_cache: dict = {"ts": 0.0, "map": {}, "building": False}
 
 
 def streak_start(
@@ -121,10 +122,34 @@ def _build(now: float) -> dict:
     return out
 
 
+def _rebuild() -> None:
+    """Background rebuild of the map (runs on a worker thread)."""
+    now = time.time()
+    try:
+        fresh = _build(now)
+    except Exception as e:  # noqa: BLE001 — a display aid must not fail anything
+        print(f"[reachability] rebuild failed: {type(e).__name__}: {e}")
+        fresh = None
+    with _lock:
+        _cache["ts"] = now
+        if fresh is not None:
+            _cache["map"] = fresh
+        _cache["building"] = False
+
+
 def reachable_map() -> dict:
     """``{host_id: {since_ts, capped, source}}`` for every host that is
-    reachable right now by its probe history. Cached for one ping
-    interval; a failed rebuild keeps serving the previous map."""
+    reachable right now by its probe history.
+
+    NEVER queries on the caller's thread. This is read from
+    ``_shape_host_api_row`` inside async request handlers, and the rebuild
+    is a 150–190 ms scan of a week of samples — done inline it stalled the
+    whole event loop (every other request) once per ping interval. When
+    the map is older than one ping interval, a single background thread
+    rebuilds it and this call returns the current map at once; the new
+    values show on the next poll. Until the first build completes the map
+    is empty, which reads as "no streak" — the same as no data.
+    """
     now = time.time()
     try:
         from logic.ping_sampler import sample_interval_seconds as _ping_iv
@@ -132,19 +157,12 @@ def reachable_map() -> dict:
     except Exception:  # noqa: BLE001 — never let a tunable read break a row
         ttl = 60
     with _lock:
-        if now - _cache["ts"] < ttl:
-            return _cache["map"]
-    try:
-        fresh = _build(now)
-    except Exception as e:  # noqa: BLE001 — a display aid must not fail the Hosts API
-        print(f"[reachability] rebuild failed: {type(e).__name__}: {e}")
-        with _lock:
-            _cache["ts"] = now
-            return _cache["map"]
-    with _lock:
-        _cache["ts"] = now
-        _cache["map"] = fresh
-    return fresh
+        current = _cache["map"]
+        if now - _cache["ts"] < ttl or _cache.get("building"):
+            return current
+        _cache["building"] = True
+    threading.Thread(target=_rebuild, name="reachability-rebuild", daemon=True).start()
+    return current
 
 
 def for_host(host_id: str, now: Optional[float] = None) -> dict:

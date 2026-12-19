@@ -101,6 +101,44 @@ def test_build_reads_ping_then_http(mem_db):
     assert "down" not in out
 
 
+def test_the_rebuild_never_runs_on_the_callers_thread(monkeypatch):
+    """The map is read inside async request handlers; a 150–190 ms rebuild
+    run inline stalled every other request. A stale map must be rebuilt on a
+    background thread while the caller gets the current map immediately —
+    and only one rebuild may run at a time."""
+    import threading
+    import time as _t
+
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def slow_build(now):
+        calls.append(threading.current_thread().name)
+        started.set()
+        release.wait(5)
+        return {"h": {"since_ts": 1, "capped": False, "source": "ping"}}
+
+    import logic.ping_sampler as ps
+    monkeypatch.setattr(ps, "sample_interval_seconds", lambda: 60)
+    monkeypatch.setattr(r, "_build", slow_build)
+    monkeypatch.setattr(r, "_cache", {"ts": 0.0, "map": {"old": {}}, "building": False})
+
+    t0 = _t.perf_counter()
+    first = r.reachable_map()
+    assert _t.perf_counter() - t0 < 0.1, "the caller waited for the rebuild"
+    assert first == {"old": {}}, "the current map is served while rebuilding"
+    assert started.wait(2)
+    r.reachable_map()                       # a second caller during the build
+    release.set()
+    for _ in range(50):
+        if not r._cache["building"]:
+            break
+        _t.sleep(0.02)
+    assert calls == ["reachability-rebuild"], "one background rebuild, never inline"
+    assert r.reachable_map() == {"h": {"since_ts": 1, "capped": False, "source": "ping"}}
+
+
 def test_every_host_api_row_carries_the_fields():
     """The row shaper serves the list, the per-host and the legacy endpoints;
     the fields must come from it rather than from one endpoint."""
