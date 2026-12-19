@@ -62,6 +62,10 @@ let _parsedLogFileCache = {key: null, value: []};
 // calls become O(1) Set.has lookups. (ADMIN-PERF-06.)
 let _hostStatsSourceCache = {key: null, set: new Set()};
 
+// In-flight `openAdminTab` load, `{tab, promise}` — module scope, not
+// component state, so Alpine never wraps the promise in a proxy.
+let _adminTabInflight = null;
+
 // JSON responses create fresh array identities even when the payload is
 // unchanged. Keep nested x-for sources stable when their serialized content is
 // identical; otherwise Alpine rebuilds placement / port / history child trees
@@ -532,7 +536,25 @@ export default {
     }
   },
 
-  async openAdminTab(tab) {
+  // Single-flight: a second call for a tab that is already loading joins
+  // that load. Entering Admin fires this from the menu click AND from the
+  // `view` watcher in app.js (which fired twice), so Admin → Hosts pulled
+  // its 100 KB host list and the settings three times each on every open.
+  openAdminTab(tab) {
+    if (_adminTabInflight && _adminTabInflight.tab === tab) {
+      return _adminTabInflight.promise;
+    }
+    const entry = {tab, promise: null};
+    entry.promise = this._openAdminTabImpl(tab).finally(() => {
+      if (_adminTabInflight === entry) {
+        _adminTabInflight = null;
+      }
+    });
+    _adminTabInflight = entry;
+    return entry.promise;
+  },
+
+  async _openAdminTabImpl(tab) {
     // Stop the logs poller when leaving the Logs tab; it restarts
     // when the tab is opened again. Keeps network traffic silent
     // while the operator is elsewhere.
@@ -600,10 +622,13 @@ export default {
                   });
                 }
               } else if (tab === 'hosts') {
-                await this.loadHostsConfig();
                 // Host groups live in /api/settings; load it alongside so the
                 // groups editor at the bottom of this tab has current data.
-                await this.loadSettings();
+                // In PARALLEL with the host list (they used to run one after
+                // the other); the host list's per-row webmin_url comes from
+                // settings.webmin_aliases, so it is re-stamped once both land.
+                await Promise.all([this.loadHostsConfig(), this.loadSettings()]);
+                this._stampWebminUrls();
               } else if (tab === 'docker_nodes') {
                 // Direct-Docker node list (Portainer-less, over SSH). Loads the
                 // per-node editor; also primes the tuning state for the

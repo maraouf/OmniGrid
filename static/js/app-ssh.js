@@ -708,8 +708,26 @@ export default {
     // / WebKit / Firefox all within ±0.2px). Slight over-estimation
     // is fine — xterm tolerates one-cell rounding error and the
     // first WS resize callback will correct it.
+    // Last-resort cell metrics, used only before xterm has drawn anything.
+    // The real size is read from xterm itself (see cellSize below): these
+    // guesses ran ~10% wide and ~17% tall on a Mac (real cell 7.15 × 15),
+    // so the terminal asked for too few rows and the bottom of the box
+    // showed the black viewport.
     const _MANUAL_CELL_W = 7.85;
     const _MANUAL_CELL_H = 17.5;
+    // Real cell size: xterm sizes .xterm-screen to exactly cols × rows
+    // cells, so dividing its box by the current grid gives what this
+    // browser actually renders the font at.
+    const cellSize = () => {
+      const screen = container.querySelector('.xterm-screen');
+      if (screen && term.cols > 0 && term.rows > 0) {
+        const sr = screen.getBoundingClientRect();
+        if (sr.width > 0 && sr.height > 0) {
+          return {w: sr.width / term.cols, h: sr.height / term.rows};
+        }
+      }
+      return {w: _MANUAL_CELL_W, h: _MANUAL_CELL_H};
+    };
     // Reserve room for xterm's vertical scrollbar so the rightmost
     // glyph cell never tucks behind the scrollbar gutter when the
     // pty has filled past the visible rows. 18px is generous enough
@@ -743,8 +761,9 @@ export default {
         + (parseFloat(cs.paddingBottom) || 0);
       const usableW = rect.width - padX - _MANUAL_SCROLLBAR_RESERVE;
       const usableH = rect.height - padY;
-      const cols = Math.max(20, Math.floor(usableW / _MANUAL_CELL_W));
-      const rows = Math.max(5, Math.floor(usableH / _MANUAL_CELL_H));
+      const cell = cellSize();
+      const cols = Math.max(20, Math.floor(usableW / cell.w));
+      const rows = Math.max(5, Math.floor(usableH / cell.h));
       if (cols !== term.cols || rows !== term.rows) {
         try {
           term.resize(cols, rows);

@@ -123,21 +123,40 @@
        Only appears when there are enough rows to make scanning
        visually tedious. Empty input = show all. -->
   <div x-show="!hostsConfigLoading && hostsConfig.length > 3"
-       class="flex items-center gap-2 mb-3">
+       class="flex items-center gap-2 mb-3 flex-wrap"
+       @keydown.window="onHostsEditorKeydown($event)">
     <svg width="14" height="14" class="text-[var(--text-faint)]" aria-hidden="true">
       <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-search"/>
     </svg>
     <input aria-label="Filter hosts by id, label, provider name, URL…" :aria-label="t('admin_hosts.filter_placeholder')" type="search" x-model.debounce.150ms="hostsConfigFilter"
-           class="flex-1 fs-sm py-1.5"
+           class="flex-1 min-w-[200px] fs-sm py-1.5"
            :placeholder="t('admin_hosts.filter_placeholder')">
+    <!-- Quick filters — find the rows that need attention without
+         paging through every host. A disabled host never shows in the
+         Hosts view, which is easy to forget once it is set. -->
+    <div class="flex items-center gap-1" role="group" :aria-label="t('admin_hosts.quick.label')">
+      <template x-for="kind in ['disabled', 'unmapped']" :key="kind">
+        <button type="button" class="chip fs-2xs cursor-pointer"
+                :class="hostsConfigQuick === kind ? 'pill-info' : 'pill-muted'"
+                :aria-pressed="hostsConfigQuick === kind ? 'true' : 'false'"
+                :title="t('admin_hosts.quick.' + kind + '_title')"
+                @click="setHostsConfigQuick(kind)"
+                x-text="t('admin_hosts.quick.' + kind, { n: hostsConfigQuickCount(kind) })"></button>
+      </template>
+    </div>
     <span class="fs-2xs text-[var(--text-faint)]"
-          x-show="hostsConfigFilter"
+          x-show="hostsConfigFilter || hostsConfigQuick"
           x-text="t('admin_hosts.filter_count', { shown: filteredHostsConfig().length, total: hostsConfig.length })"></span>
-    <button type="button" x-show="hostsConfigFilter" @click="hostsConfigFilter=''"
+    <button type="button" x-show="hostsConfigFilter || hostsConfigQuick" @click="hostsConfigFilter=''; hostsConfigQuick=''"
             class="btn btn-ghost fs-xs"
             :title="t('hosts_extra.empty.clear_filter')"
             :aria-label="t('hosts_extra.empty.clear_filter') || 'Clear filter'">✕
     </button>
+    <button type="button" x-show="!isReadonly()"
+            class="btn btn-ghost fs-xs"
+            :aria-expanded="hostsConfigBulkOpen ? 'true' : 'false'"
+            @click="hostsConfigBulkOpen = !hostsConfigBulkOpen"
+            x-text="t('admin_hosts.bulk_toggle')"></button>
   </div>
 
   <!-- Bulk vendor MIB applicator. Operator picks a vendor + clicks
@@ -146,7 +165,7 @@
        the apply set). Saves clicking the same vendor checkbox on
        20+ iDRAC rows individually. Skips rows with snmp.enabled
        unset — same gate the per-row checkboxes use. -->
-  <div x-show="!hostsConfigLoading && hostsConfig.length > 3"
+  <div x-show="!hostsConfigLoading && hostsConfig.length > 3 && hostsConfigBulkOpen"
        class="flex items-center gap-2 mb-3 flex-wrap fs-xs">
           <span class="text-[var(--text-faint)]"
                 x-text="t('admin_hosts.snmp_vendors_bulk_label')"></span>
@@ -178,34 +197,24 @@
   <div x-show="!hostsConfigLoading" class="space-y-3 hosts-config-page-bottom-pad">
     <template x-for="{ row, idx } in pagedHostsConfig()" :key="row._uid || ('r-' + idx)">
       <div class="border border-[var(--border)] rounded-md bg-[var(--surface-2)] p-3" data-host-card
-           :data-host-row-id="row.id"
-           @focusout="onHostCardFocusOut(idx, $event, $el)">
+           :data-host-row-id="row.id">
         <!-- One-line collapsed summary. Click the header to
              toggle the full field grid. Empty-id rows (fresh
              +Add) always stay expanded so the operator can
              fill them in without hunting for a chevron. -->
         <!-- flex-wrap so the row collapses cleanly on phone widths
              instead of truncating the id to "f..." / "rout..." /
-             "o." while the chip strip steals the space. The "Click
-             to edit" hint is hidden below sm: — the chevron + the
-             tappable row already convey the affordance. -->
+             "o." while the chip strip steals the space. The chevron
+             and the clickable row say "this opens"; the per-row
+             "Click to edit" text was dropped as noise (and two live
+             bindings per row). The title keeps the hint on hover. -->
         <div class="flex items-center gap-2 cursor-pointer select-none flex-wrap"
              :class="isHostConfigExpanded(row) ? 'mb-3' : ''"
+             :title="isHostConfigExpanded(row) ? '' : t('admin_hosts.click_to_edit')"
              @click="toggleHostConfigRow(row)">
           <svg width="12" height="12" aria-hidden="true" class="text-[var(--text-dim)] transition-transform flip-rtl" :style="isHostConfigExpanded(row) ? 'transform: rotate(90deg)' : ''">
             <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-right"/>
           </svg>
-          <!-- "Click to edit" hint + SSH state dot — bound to
-               the LEFT of the row (right after the chevron) so
-               they stay visible regardless of how long the host
-               name + chips get. Pre-fix, both items lived at
-               the right with `ms-auto` and wrapped to a second
-               line on long-name rows; the wrap put them on the
-               left already, so "always on the left" is now the
-               consistent design -->
-          <span class="fs-2xs text-[var(--text-faint)] hidden sm:inline"
-                x-show="!isHostConfigExpanded(row)"
-                x-text="t('admin_hosts.click_to_edit')"></span>
           <!-- Brand icon — only on the collapsed-row header so
                operators can scan the list visually before
                opening anything. Hidden when the row is expanded
@@ -360,13 +369,10 @@
                 <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1"
                        :title="t('hosts_extra.custom_number_title')"
                        x-text="t('hosts_extra.custom_number_label')"></label>
-                <!-- DON'T rebuild the sort on cn blur. Tabbing
-                     out of cn used to instantly re-sort the row into
-                     its numeric position, which on a paged editor
-                      could move the row to a DIFFERENT page
-                     mid-edit. Instead, mark the row dirty here and
-                     let the parent card's @focusout fire the sort
-                     only when focus actually leaves the entire row. -->
+                <!-- Changing the number never re-sorts the list while
+                     editing (the row used to jump, often to another
+                     page). The list re-sorts on Save and follows the
+                     row there; the hint below says so. -->
                 <input aria-label="Custom #" :aria-label="t('hosts_extra.custom_number_label')" type="number" x-model.number="row.custom_number" :disabled="isReadonly()"
                        @input="markHostRowDirty(idx); clearFieldError('host_' + idx + '_cn'); row._cnDirty = true"
                        class="w-full mono fs-md py-1.5"
@@ -375,9 +381,12 @@
                 <div x-show="hasFieldError('host_' + idx + '_cn')"
                      class="field-error-msg"
                      x-text="fieldError('host_' + idx + '_cn')"></div>
+                <div x-show="row._cnDirty && !hasFieldError('host_' + idx + '_cn')"
+                     class="fs-3xs text-[var(--text-faint)] mt-1"
+                     x-text="t('admin_hosts.row.cn_moves_on_save')"></div>
               </div>
               <div>
-                <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1">ID · Docker hostname</label>
+                <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1" x-text="t('admin_hosts.row.id_label')"></label>
                 <input aria-label="e.g. host01" :aria-label="t('admin_hosts.row.id_placeholder')" type="text" x-model="row.id" :disabled="isReadonly()"
                        @input="onHostRowEdit(idx, 'id', $event.target.value); clearFieldError('host_' + idx + '_id')"
                        class="w-full mono fs-md py-1.5"
@@ -386,6 +395,11 @@
                 <div x-show="hasFieldError('host_' + idx + '_id')"
                      class="field-error-msg"
                      x-text="fieldError('host_' + idx + '_id')"></div>
+                <!-- An id saved before spaces were refused: still works,
+                     but ping / SSH can't use it as a hostname. -->
+                <div x-show="!hasFieldError('host_' + idx + '_id') && /\s/.test((row.id || '').trim())"
+                     class="fs-3xs text-[var(--warning)] mt-1"
+                     x-text="t('admin_hosts.row.id_has_spaces_hint', { suggest: hostIdSlug(row.id) })"></div>
               </div>
               <div>
                 <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1"

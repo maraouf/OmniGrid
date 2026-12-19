@@ -5058,6 +5058,14 @@
     "snmp_vendors_bulk_noop": "Nothing changed for {vendor} across {count} filtered row(s) — every row either already matched the target state OR has SNMP disabled (the bulk-apply skips SNMP-disabled rows by design).",
     "label_source_asset": "{name} — from Asset Inventory (no operator label set)",
     "click_to_edit": "Click to edit",
+    "bulk_toggle": "Bulk SNMP vendors…",
+    "quick": {
+      "label": "Quick filters",
+      "disabled": "Disabled ({n})",
+      "disabled_title": "Hosts switched off — they don't appear in the Hosts view.",
+      "unmapped": "No providers ({n})",
+      "unmapped_title": "Hosts with no monitoring provider set up, so nothing is collected for them."
+    },
     "discover_button": "Discover from providers",
     "discover_busy": "Fetching…",
     "discover_title": "Fetch the list of names known to every enabled provider so you can autocomplete the fields below",
@@ -5123,6 +5131,10 @@
       "disabled": "SSH disabled (operator override on this row)"
     },
     "row": {
+      "id_label": "ID · Docker hostname",
+      "cn_moves_on_save": "Moves to its place in the list when you save.",
+      "id_has_spaces": "A host id can't contain spaces — try \"{suggest}\".",
+      "id_has_spaces_hint": "This id has spaces, so ping and SSH can't use it as a hostname. Renaming it (e.g. \"{suggest}\") starts its history afresh.",
       "id_placeholder": "e.g. host01",
       "url_placeholder": "https://app.example.com",
       "ip_placeholder": "192.X.X.X",

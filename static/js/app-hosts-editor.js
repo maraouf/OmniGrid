@@ -102,6 +102,12 @@ export default {
   // "Apply vendor MIB to all visible rows" picker. Empty = "no
   // vendor chosen, both Apply / Clear disabled".
   hostsConfigBulkVendor: '',
+  // Bulk SNMP-vendor tools are folded away until asked for — they took a
+  // full toolbar line on every visit and are rarely needed.
+  hostsConfigBulkOpen: false,
+  // Quick-filter chip beside the search: '' (all) | 'disabled' |
+  // 'unmapped' (no provider configured).
+  hostsConfigQuick: '',
 
   // --- Admin → Hosts: curated host list editor ---
   async loadHostsConfig() {
@@ -141,19 +147,17 @@ export default {
         return;
       }
       const d = await r.json();
-      this.hostsConfig = Array.isArray(d.hosts) ? d.hosts : [];
-      // Invalidate filtered-list cache — see saveHostsConfig
-      // for the full rationale. Cache key doesn't notice an array
-      // identity swap, so without this `pagedHostsConfig()` would
-      // keep returning pre-load row references on the next render.
-      this._filteredHostsConfigCache.key = '';
-      this._filteredHostsConfigCache.value = null;
+      // Hydrate the PLAIN rows first and hand the finished array to
+      // Alpine once. Assigning first and then patching ~10 fields on each
+      // of ~200 now-reactive rows fired a change notification per write —
+      // a ~400 ms stall on every open of Admin → Hosts.
+      const rows = Array.isArray(d.hosts) ? d.hosts : [];
       // Hydrate each row's webmin_url from settings.webmin_aliases —
       // the hosts_config endpoint doesn't carry the URL, the settings
       // table does. Keeps the editor's per-row field in sync with
       // what the probe pipeline actually reads.
       const aliases = (this.settings && this.settings.webmin_aliases) || {};
-      for (const row of this.hostsConfig) {
+      for (const row of rows) {
         if (row && row.id && !row.webmin_url) {
           row.webmin_url = aliases[row.id] || '';
         }
@@ -253,7 +257,18 @@ export default {
         if (!row._uid) {
           row._uid = this._mintRowUid();
         }
+        // The id as saved — lets the save tell an id the operator just
+        // typed from one that was already stored (see the whitespace rule
+        // in saveHostsConfig). Client-only, like every `_` field.
+        row._origId = row.id;
       }
+      this.hostsConfig = rows;
+      // Invalidate filtered-list cache — see saveHostsConfig
+      // for the full rationale. Cache key doesn't notice an array
+      // identity swap, so without this `pagedHostsConfig()` would
+      // keep returning pre-load row references on the next render.
+      this._filteredHostsConfigCache.key = '';
+      this._filteredHostsConfigCache.value = null;
       this.hostsConfigDirty = false;
       // Snapshot baseline AFTER the array + per-row uid stamping is
       // settled so any subsequent mutation diffs cleanly against
@@ -278,6 +293,24 @@ export default {
         clearTimeout(_wd);
       } catch (_) {
       }
+    }
+  },
+  // Fill each row's editor-only `webmin_url` from settings.webmin_aliases.
+  // Used after the host list and the settings load in parallel: rows
+  // hydrated before the settings landed have no URL yet. When the editor
+  // was clean, re-capture the baseline so this fill-in isn't reported as
+  // an unsaved change.
+  _stampWebminUrls() {
+    const aliases = (this.settings && this.settings.webmin_aliases) || {};
+    let changed = false;
+    for (const row of (this.hostsConfig || [])) {
+      if (row && row.id && !row.webmin_url && aliases[row.id]) {
+        row.webmin_url = aliases[row.id];
+        changed = true;
+      }
+    }
+    if (changed && !this.hostsConfigDirty) {
+      this._captureHostsConfigBaseline();
     }
   },
   async discoverHosts() {
@@ -347,6 +380,48 @@ export default {
   // when ANY of those inputs changes (add / remove / sort-rebuild /
   // typed filter character) so it's always fresh.
   _filteredHostsConfigCache: {key: '', value: null},
+  // Does `row` belong under quick-filter chip `kind`?
+  hostsConfigQuickMatch(row, kind) {
+    if (!row) {
+      return false;
+    }
+    if (kind === 'disabled') {
+      return row.enabled === false;
+    }
+    if (kind === 'unmapped') {
+      return typeof this.curatedHostProviderChips === 'function'
+        && this.curatedHostProviderChips(row).length === 0;
+    }
+    return true;
+  },
+  // Row count per quick-filter chip, for the chip labels.
+  hostsConfigQuickCount(kind) {
+    let n = 0;
+    for (const row of (this.hostsConfig || [])) {
+      if (this.hostsConfigQuickMatch(row, kind)) {
+        n++;
+      }
+    }
+    return n;
+  },
+  setHostsConfigQuick(kind) {
+    this.hostsConfigQuick = (this.hostsConfigQuick === kind) ? '' : kind;
+    this.hostsConfigPage = 1;
+  },
+  // Ctrl/Cmd+S saves the Hosts editor while it is open, instead of the
+  // browser's "Save page as…".
+  onHostsEditorKeydown(e) {
+    if (!e || !(e.ctrlKey || e.metaKey) || String(e.key).toLowerCase() !== 's') {
+      return;
+    }
+    if (this.view !== 'admin' || this.adminTab !== 'hosts' || this.isReadonly()) {
+      return;
+    }
+    e.preventDefault();
+    if (!this.hostsConfigSaving) {
+      this.saveHostsConfig();
+    }
+  },
   filteredHostsConfig() {
     const q = (this.hostsConfigFilter || '').trim().toLowerCase();
     const order = (this.hostsConfigSortedOrder || []);
@@ -358,7 +433,8 @@ export default {
     // curated config).
     const assetCount = (this.assetCache && Array.isArray(this.assetCache.assets))
       ? this.assetCache.assets.length : 0;
-    const cacheKey = q + '|' + cfg.length + '|' + order.length + '|' + assetCount;
+    const cacheKey = q + '|' + cfg.length + '|' + order.length + '|' + assetCount
+      + '|' + (this.hostsConfigQuick || '');
     const cached = this._filteredHostsConfigCache;
     if (cached.key === cacheKey && cached.value) {
       return cached.value;
@@ -385,9 +461,15 @@ export default {
         all.push({row: cfg[idx], idx});
       }
     }
+    // Quick-filter chip (Disabled / No providers). A new, unsaved row is
+    // always kept — same reason as the search below.
+    const quick = this.hostsConfigQuick || '';
+    const base = quick
+      ? all.filter(({row}) => row._new || this.hostsConfigQuickMatch(row, quick))
+      : all;
     let value;
     if (!q) {
-      value = all;
+      value = base;
     } else {
       // Operator-flagged: search must also match asset-related fields
       // (vendor / model / serial / location / type / hostnames /
@@ -396,7 +478,15 @@ export default {
       // to null cleanly for rows without an asset record so the existing
       // curated-field haystack still works.
       const hasAssetLookup = typeof this.assetForHost === 'function';
-      value = all.filter(({row}) => {
+      value = base.filter(({row}) => {
+        // A row added (or duplicated) since the last save is always
+        // shown. A blank new row matches no search, so with a filter
+        // typed the "+ Add host" row never appeared, couldn't be filled,
+        // and Save then dropped it as empty — "I add it, save, and it's
+        // not there".
+        if (row._new) {
+          return true;
+        }
         const parts = [
           row.id, row.label, row.ne_url,
           row.beszel_name, row.pulse_name,
@@ -942,6 +1032,11 @@ export default {
       // Stable identity for x-for keying (matches the loadHostsConfig
       // hydration path).
       _uid: newUid,
+      // Client-only "not saved yet" marker: keeps the row visible
+      // through an active search filter (see filteredHostsConfig).
+      // Never sent — the save builds each row field by field — and gone
+      // after Save, which replaces the list with the server's rows.
+      _new: true,
     });
     this.hostsConfigDirty = true;
     this.rebuildHostsConfigOrder();
@@ -980,7 +1075,10 @@ export default {
   removeHostRow(idx) {
     this.hostsConfig.splice(idx, 1);
     this.rebuildHostsConfigOrder();
-    this.hostsConfigDirty = true;
+    // Recompute against the saved baseline rather than latching `true`:
+    // removing a row that was only just added (and never saved) leaves
+    // nothing to save, and the "Unsaved changes" marker used to stick.
+    this.markHostRowDirty(idx);
     // Clamp page after delete — removing the last row on page N
     // would otherwise leave the operator on an empty page.
     this.hostsConfigPage = Math.min(this.hostsConfigPage, this.hostsConfigTotalPages());
@@ -1020,6 +1118,7 @@ export default {
       // rows sharing one x-for key render as one. Opened like a new row
       // so renaming the id doesn't collapse it mid-typing.
       _uid: this._mintRowUid(),
+      _new: true,
     };
     this.hostsConfigExpanded = {...this.hostsConfigExpanded, [copy._uid]: true};
     this.hostsConfig.splice(idx + 1, 0, copy);
@@ -1078,11 +1177,32 @@ export default {
         (h.webmin_name || '').trim() ||
         (h.webmin_url || '').trim() ||
         (h.url || '').trim() ||
-        (h.icon || '').trim()
+        (h.icon || '').trim() ||
+        // An address or SNMP target is real input too — without these a
+        // row holding only them was dropped on Save with no message.
+        (h.address || '').trim() ||
+        (h.snmp_name || '').trim()
       );
       if (hasOtherData) {
         this.setFieldError('host_' + i + '_id',
           this.t('toasts_extra.id_required_inline'));
+        hadError = true;
+      }
+    }
+    // A host id is the last-resort ping / SSH hostname and a URL path
+    // segment, so a NEW or EDITED id may not contain spaces. Leading /
+    // trailing spaces are trimmed on save anyway; this is about spaces
+    // INSIDE the id ("Aqara Hub M3 (Ziad Room)"). An id already saved with
+    // spaces is left alone — renaming it would detach its history — and
+    // gets a "rename this" hint under the field instead.
+    // Same rule as the server: allowed if that exact id is already stored.
+    const storedIds = new Set((this.hostsConfig || []).map(r => r && r._origId).filter(Boolean));
+    for (let i = 0; i < (this.hostsConfig || []).length; i++) {
+      const h = this.hostsConfig[i] || {};
+      const id = (h.id || '').trim();
+      if (id && /\s/.test(id) && !storedIds.has(id)) {
+        this.setFieldError('host_' + i + '_id',
+          this.t('admin_hosts.row.id_has_spaces', {suggest: this.hostIdSlug(id)}));
         hadError = true;
       }
     }
@@ -1399,7 +1519,8 @@ export default {
         // with id here, because that would PIN the id forever and
         // the operator's intent to "use the asset's name" would be
         // silently dropped on every save.
-        label: (h.label || '').trim(),
+        // Trimmed, and runs of spaces collapsed ("Aqara  Hub" → "Aqara Hub").
+        label: (h.label || '').trim().replace(/\s+/g, ' '),
         custom_number: num,
         ne_url: (h.ne_url || '').trim(),
         beszel_name: (h.beszel_name || '').trim(),
@@ -1467,30 +1588,27 @@ export default {
       // minted in `addHostRow`) from being clobbered the moment
       // the operator hits Save.
       const oldUidById = {};
+      // The row whose number was changed (or that was added) — the save
+      // re-sorts the list and then follows it there, rather than leaving
+      // the operator on a page it has just left.
+      let followUid = null;
       for (const r of (this.hostsConfig || [])) {
         if (r && r.id && r._uid) {
           oldUidById[r.id] = r._uid;
+          if (r._cnDirty || r._new) {
+            followUid = r._uid;
+          }
         }
       }
-      this.hostsConfig = d.hosts || [];
-      // Invalidate the filtered-list cache: the
-      // cache key is `filter + length + order.length`, which DOESN'T
-      // change when the array elements are replaced via `=`. Without
-      // the explicit reset, `pagedHostsConfig()` keeps returning the
-      // pre-save `{row, idx}` objects whose `row` references point
-      // at the OLD array's elements — bindings like the SSH icon's
-      // `row.ssh && row.ssh.enabled` read STALE state until a hard
-      // refresh rebuilds the cache. Mutate the cache field in place
-      // (don't reassign — Alpine's reactivity tracks the existing
-      // proxy slot) so the next `filteredHostsConfig()` call sees
-      // the empty key and rebuilds against the fresh array.
-      this._filteredHostsConfigCache.key = '';
-      this._filteredHostsConfigCache.value = null;
+      // Hydrate the server's PLAIN rows, then hand the finished array to
+      // Alpine once — patching rows after assigning them fired a change
+      // notification per field write (same fix as loadHostsConfig).
+      const savedRows = d.hosts || [];
       // Re-stamp each row with its webmin_url (the hosts_config
       // endpoint doesn't know about aliases, so the field is
       // load-bearing for the editor UI only) AND its _uid (re-use
       // the previous one when the id matches; mint fresh otherwise).
-      for (const row of this.hostsConfig) {
+      for (const row of savedRows) {
         row.webmin_url = webminAliases[row.id] || '';
         if (!row.ssh || typeof row.ssh !== 'object') {
           row.ssh = {};
@@ -1523,8 +1641,24 @@ export default {
           ? row.snmp.exclude_mounts.join('\n')
           : (typeof row.snmp.exclude_mounts_text === 'string' ? row.snmp.exclude_mounts_text : '');
         row._uid = oldUidById[row.id] || this._mintRowUid();
+        row._origId = row.id;
       }
+      this.hostsConfig = savedRows;
+      // Invalidate the filtered-list cache: the
+      // cache key is `filter + length + order.length`, which DOESN'T
+      // change when the array elements are replaced via `=`. Without
+      // the explicit reset, `pagedHostsConfig()` keeps returning the
+      // pre-save `{row, idx}` objects whose `row` references point
+      // at the OLD array's elements — bindings like the SSH icon's
+      // `row.ssh && row.ssh.enabled` read STALE state until a hard
+      // refresh rebuilds the cache. Mutate the cache field in place
+      // (don't reassign — Alpine's reactivity tracks the existing
+      // proxy slot) so the next `filteredHostsConfig()` call sees
+      // the empty key and rebuilds against the fresh array.
+      this._filteredHostsConfigCache.key = '';
+      this._filteredHostsConfigCache.value = null;
       this.rebuildHostsConfigOrder();
+      this._revealHostsConfigRow(followUid);
       // Persist the derived webmin_aliases in settings so the probe
       // pipeline can read it next gather.
       await fetch('/api/settings', {

@@ -42,6 +42,13 @@
 let _nodeItemsIndexCache = null;
 let _nodeItemsIndexScheduled = false;
 
+// Resolved `--provider-default-<name>` token values, keyed by
+// `<data-theme>|<name>`. `providerColor` used to call getComputedStyle
+// once per chip per render; mid-render that forces a style recalculation
+// each time — the costliest call on an Admin → Hosts page flip (54 chips).
+// The tokens only change with the theme, and the theme is in the key.
+const _providerTokenCache = new Map();
+
 function _clearNodeItemsIndexCache() {
   _nodeItemsIndexCache = null;
   _nodeItemsIndexScheduled = false;
@@ -1770,9 +1777,18 @@ export default {
     // for the active theme. Hyphenated form per CSS naming convention
     // (matches the `--provider-default-node-exporter` etc. tokens).
     try {
-      const tokenName = '--provider-default-' + String(name).replace(/_/g, '-');
-      const resolved = getComputedStyle(document.documentElement)
-        .getPropertyValue(tokenName).trim();
+      const root = document.documentElement;
+      const key = (root.getAttribute('data-theme') || '') + '|' + name;
+      let resolved = _providerTokenCache.get(key);
+      if (resolved === undefined) {
+        const tokenName = '--provider-default-' + String(name).replace(/_/g, '-');
+        resolved = getComputedStyle(root).getPropertyValue(tokenName).trim();
+        // Only cache a real value: an empty read before the stylesheet
+        // lands must not pin the fallback for the whole session.
+        if (resolved) {
+          _providerTokenCache.set(key, resolved);
+        }
+      }
       if (resolved) {
         return resolved;
       }

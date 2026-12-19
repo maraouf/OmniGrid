@@ -1497,43 +1497,33 @@ export default {
     target.click();
   },
 
-  // fired on `@focusout` of the host-card wrapper. Defers
-  // the cn-driven sort/page-jump until the operator has fully left
-  // the row card (not just blurred the cn input mid-edit).
+  // Changing a row's custom number does NOT re-sort the editor while the
+  // operator is working. It used to — first on every keystroke, then on
+  // leaving the row card — and either way the row was yanked out from
+  // under the pointer, often onto another page (operator-flagged: "the
+  // jumping when changing custom number"). Rows now stay put; the list
+  // re-sorts on Save, and the save follows the renumbered row to its new
+  // place through this helper. `row._cnDirty` drives the "moves on save"
+  // hint under the number field.
   //
-  // Without this, the previous behaviour was: type a new cn, tab to
-  // the next field → the row immediately re-sorts into its numeric
-  // position → on a paged editor the row may have moved to a
-  // DIFFERENT page → operator has to find it again to keep editing
-  // label / ne_url / beszel_name. Now: cn `@input` sets
-  // `row._cnDirty = true`; the rebuild + page-jump happens here
-  // ONLY when focus genuinely leaves the entire card.
-  onHostCardFocusOut(idx, event, cardEl) {
-    const newFocus = event && event.relatedTarget;
-    // Focus moved within the same card → still editing → no-op.
-    if (newFocus && cardEl && cardEl.contains(newFocus)) {
+  // Page to, expand and scroll to the row with this `_uid`.
+  _revealHostsConfigRow(uid) {
+    if (!uid) {
       return;
     }
-    const row = (this.hostsConfig || [])[idx];
-    if (!row || !row._cnDirty) {
+    const all = this.filteredHostsConfig();
+    const pos = all.findIndex(({row: r}) => r && r._uid === uid);
+    if (pos < 0) {
       return;
     }
-    row._cnDirty = false;
-    const uid = row._uid;
-    this.rebuildHostsConfigOrder();
-    // Keep the row visible after the sort lands. Without this, a
-    // cn that pushed the row to another page would silently move it
-    // off-screen — exactly the bug we're fixing for the inline-cn
-    // case, but for the post-edit case too.
+    const per = this.hostsConfigPerPage || 50;
+    this.hostsConfigGoToPage(Math.floor(pos / per) + 1);
+    this.hostsConfigExpanded = {...this.hostsConfigExpanded, [uid]: true};
     this.$nextTick(() => {
-      const all = this.filteredHostsConfig();
-      const pos = all.findIndex(({row: r}) => r._uid === uid);
-      if (pos >= 0) {
-        const per = this.hostsConfigPerPage || 50;
-        const targetPage = Math.floor(pos / per) + 1;
-        if (targetPage !== this.hostsConfigPage) {
-          this.hostsConfigGoToPage(targetPage);
-        }
+      const row = all[pos].row;
+      const el = row && row.id ? document.querySelector(`[data-host-row-id="${CSS.escape(row.id)}"]`) : null;
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({behavior: 'smooth', block: 'center'});
       }
     });
   },
@@ -1781,6 +1771,13 @@ export default {
   // Never overwrites a value the operator already typed — blank
   // fields only. Toast reports what was filled (or why nothing was).
   // Returns an array of field names that were filled, for the UI.
+  // Hostname-shaped host id from free text: "Aqara Hub M3 (Ziad Room)" →
+  // "aqara-hub-m3-ziad-room". Used by fill-from-asset and as the suggested
+  // fix when an id with spaces is refused on save.
+  hostIdSlug(text) {
+    return String(text || '').toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 63);
+  },
   autofillHostRowFromAsset(idx) {
     const row = (this.hostsConfig || [])[idx];
     if (!row) {
@@ -1824,10 +1821,14 @@ export default {
     // setting remains the single source of truth for what gets
     // appended at resolution time.
     if (!(row.id || '').trim()) {
-      const primary = (Array.isArray(asset.hostnames) && asset.hostnames[0])
-        || asset.name || '';
+      const hostname = Array.isArray(asset.hostnames) && asset.hostnames[0];
+      // No hostname on the asset: derive the id from its NAME, but as a
+      // hostname-shaped slug. The raw name ("Aqara Camera G100 (Office
+      // Room)") made an id with spaces and brackets — and the id is the
+      // last-resort ping / SSH target and a URL path segment.
+      const primary = hostname ? _stripDomain(hostname) : this.hostIdSlug(asset.name);
       if (primary) {
-        row.id = _stripDomain(primary);
+        row.id = primary;
         filled.push('id');
       }
     }
@@ -1854,11 +1855,13 @@ export default {
         }
       }
     }
-    // IP — primary IP from the asset's interfaces. Helpful for
-    // hosts where node-exporter scrape templates reference {ip}.
-    if (!(row.ip || '').trim() && asset.primary_ip) {
-      row.ip = asset.primary_ip;
-      filled.push('ip');
+    // Probe target — the asset's primary IP goes into `address`, the
+    // field the editor shows and the one ping / port-scan / SNMP / SSH
+    // fall back to. It used to go into `row.ip`, which the editor has no
+    // input for and the save never sends, so the filled IP vanished.
+    if (!(row.address || '').trim() && asset.primary_ip) {
+      row.address = asset.primary_ip;
+      filled.push('address');
     }
     if (!filled.length) {
       this.showToast(this.t('admin_hosts.autofill.nothing_to_fill'), 'info');
@@ -1970,7 +1973,12 @@ export default {
   // should be added to the strip list here so it doesn't pollute
   // the dirty comparison).
   _hostsConfigSnapshot() {
-    const list = Array.isArray(this.hostsConfig) ? this.hostsConfig : [];
+    // Serialise the RAW rows, not the reactive proxies: walking ~200 rows
+    // through Alpine's proxies costs every key read a tracking hop, and
+    // this runs once per keystroke. Same data either way.
+    const src = (typeof Alpine !== 'undefined' && typeof Alpine.raw === 'function')
+      ? Alpine.raw(this.hostsConfig) : this.hostsConfig;
+    const list = Array.isArray(src) ? src : [];
     const stripped = list.map((row) => {
       const out = {};
       for (const k of Object.keys(row || {})) {

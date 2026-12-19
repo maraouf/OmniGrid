@@ -1612,6 +1612,28 @@ def _save_hosts_config(hosts: list[dict]) -> list[dict]:
                                                      "and try Save again.",
         )
 
+    # A host id is the last-resort ping / SSH hostname and a URL path
+    # segment, so an id may not contain whitespace — except one ALREADY
+    # stored that way, which keeps saving (renaming it would detach its
+    # history; the editor shows a rename hint instead). Leading / trailing
+    # whitespace is simply stripped below.
+    try:
+        stored_ids = {str(x.get("id") or "") for x in _load_hosts_config()}
+    except Exception as e:  # noqa: BLE001 — fall back to "nothing stored", i.e. strict
+        print(f"[hosts] stored-id read for the whitespace check failed: {e}")
+        stored_ids = set()
+    spaced = sorted({
+        (h.get("id") or h.get("name") or "").strip()
+        for h in hosts if isinstance(h, dict)
+    } - stored_ids)
+    spaced = [hid for hid in spaced if any(ch.isspace() for ch in hid)]
+    if spaced:
+        raise HTTPException(
+            400,
+            "A host id can't contain spaces: " + ", ".join(repr(x) for x in spaced)
+            + ". Use letters, digits and hyphens instead.",
+        )
+
     seen: dict[str, dict] = {}
     for h in hosts:
         if not isinstance(h, dict):
@@ -1627,7 +1649,8 @@ def _save_hosts_config(hosts: list[dict]) -> list[dict]:
             # with `hid` here: that would silently overwrite an empty
             # operator intent with the host id, defeating the
             # "inherit from asset" feature on every save.
-            "label": (h.get("label") or "").strip(),
+            # Trimmed with runs of whitespace collapsed to one space.
+            "label": " ".join((h.get("label") or "").split()),
             "ne_url": (h.get("ne_url") or "").strip(),
             "beszel_name": (h.get("beszel_name") or "").strip(),
             "pulse_name": (h.get("pulse_name") or "").strip(),

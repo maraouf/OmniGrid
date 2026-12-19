@@ -74,11 +74,11 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_history_op_type ON history(op_type);
         CREATE INDEX IF NOT EXISTS idx_history_target_name ON history(target_name);
         CREATE INDEX IF NOT EXISTS idx_history_status ON history(status);
-        -- Composite (actor, ts DESC): serves both the actor-filtered COUNT(*)
-        -- AND the `WHERE actor=? ORDER BY ts DESC` page in the schedule-queue /
-        -- audit views. Without it, COUNT(*) WHERE actor=? full-scans history
-        -- (a ~290ms slow query on a large audit trail).
-        CREATE INDEX IF NOT EXISTS idx_history_actor_ts ON history(actor, ts DESC);
+        -- idx_history_actor_ts is created AFTER the ADD COLUMN block below:
+        -- `actor` is not in this CREATE TABLE, so indexing it here failed
+        -- the whole script on a brand-new database ("no such column:
+        -- actor") — a fresh install booted straight into the config-error
+        -- page. Same trap as target_kind:
         -- idx_history_target_kind is created by migration — keep it
         -- there so legacy DBs (where the table exists without the
         -- column at init_db time) don't fail the executescript before
@@ -1842,6 +1842,15 @@ def init_db():
             "CREATE INDEX IF NOT EXISTS idx_history_target_stack "
             "ON history(target_stack)"
         )
+        # Composite (actor, ts DESC): serves both the actor-filtered COUNT(*)
+        # AND the `WHERE actor=? ORDER BY ts DESC` page in the schedule-queue /
+        # audit views. Without it, COUNT(*) WHERE actor=? full-scans history
+        # (a ~290ms slow query on a large audit trail). Must follow the
+        # `ADD COLUMN actor` above — see the note in the CREATE TABLE script.
+        c.execute(
+            "CREATE INDEX IF NOT EXISTS idx_history_actor_ts "
+            "ON history(actor, ts DESC)"
+        )
         # Auth schema — users / sessions / api_tokens. Owned by auth.py but
         # created here so there's a single init_db() entry point.
         auth.init_auth_schema(c)
@@ -1888,6 +1897,12 @@ def init_db():
         # appears automatically on the next deploy, while builtins the
         # operator deleted on purpose stay gone. Operator edits to a
         # builtin already in the table are never overwritten.
+        # Commit THIS connection's writes first. `seed_builtins` opens its
+        # own connection, and while this one still held an open write
+        # transaction (the ADD COLUMNs + the ai_memory seed above) the seed
+        # waited out busy_timeout and gave up with "database is locked" — on
+        # a brand-new install the Apps catalog came up with zero templates.
+        c.commit()
         try:
             from logic.service_catalog import seed_builtins as _seed_catalog
             # noinspection PyArgumentEqualDefault

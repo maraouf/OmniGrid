@@ -4538,33 +4538,43 @@
           </template>
         </aside>
         <div class="page-content">
+          <!-- Only the ACTIVE admin tab is mounted. Each partial used to be
+               an always-present `x-show` block, so entering Admin built
+               all ~26 tabs (≈10k elements — the Asset Inventory table
+               alone is 7.5k once the asset list has loaded) and every one
+               kept its bindings live while hidden. `x-if` mounts a tab on
+               open and drops it on leave; each partial keeps its own
+               `x-show` root, which is now redundant but harmless.
+               notifications.html and tokens.html stay as they were: each
+               has two root elements (x-if takes one) and both are small.
+               A partial added here must have exactly ONE root element. -->
           <!-- USERS TAB -->
-          <!-- INCLUDE: admin/users.html -->
-          <!-- INCLUDE: admin/sessions.html -->
+          <template x-if="adminTab==='users'"><!-- INCLUDE: admin/users.html --></template>
+          <template x-if="adminTab==='sessions'"><!-- INCLUDE: admin/sessions.html --></template>
           <!-- INCLUDE: admin/tokens.html -->
           <!-- INCLUDE: admin/notifications.html -->
-          <!-- INCLUDE: admin/weather.html -->
-          <!-- INCLUDE: admin/prayer_times.html -->
-          <!-- INCLUDE: admin/portainer.html -->
-          <!-- INCLUDE: admin/registries.html -->
-          <!-- INCLUDE: admin/docker_nodes.html -->
-          <!-- INCLUDE: admin/oidc.html -->
-          <!-- INCLUDE: admin/providers.html -->
-          <!-- INCLUDE: admin/hosts.html -->
-          <!-- INCLUDE: admin/host_groups.html -->
-          <!-- INCLUDE: admin/apps.html -->
-          <!-- INCLUDE: admin/assets.html -->
-          <!-- INCLUDE: admin/ai.html -->
-          <!-- INCLUDE: admin/ssh.html -->
-          <!-- INCLUDE: admin/public_ip.html -->
-          <!-- INCLUDE: admin/port_scan.html -->
-          <!-- INCLUDE: admin/schedules.html -->
-          <!-- INCLUDE: admin/backups.html -->
-          <!-- INCLUDE: admin/config_backup.html -->
-          <!-- INCLUDE: admin/logs.html -->
-          <!-- INCLUDE: admin/config.html -->
-          <!-- INCLUDE: admin/authentication.html -->
-          <!-- INCLUDE: admin/debug.html -->
+          <template x-if="adminTab==='weather'"><!-- INCLUDE: admin/weather.html --></template>
+          <template x-if="adminTab==='prayer_times'"><!-- INCLUDE: admin/prayer_times.html --></template>
+          <template x-if="adminTab==='portainer'"><!-- INCLUDE: admin/portainer.html --></template>
+          <template x-if="adminTab==='registries'"><!-- INCLUDE: admin/registries.html --></template>
+          <template x-if="adminTab==='docker_nodes'"><!-- INCLUDE: admin/docker_nodes.html --></template>
+          <template x-if="adminTab==='oidc'"><!-- INCLUDE: admin/oidc.html --></template>
+          <template x-if="adminTab==='providers'"><!-- INCLUDE: admin/providers.html --></template>
+          <template x-if="adminTab==='hosts'"><!-- INCLUDE: admin/hosts.html --></template>
+          <template x-if="adminTab==='host_groups'"><!-- INCLUDE: admin/host_groups.html --></template>
+          <template x-if="adminTab==='apps'"><!-- INCLUDE: admin/apps.html --></template>
+          <template x-if="adminTab==='assets'"><!-- INCLUDE: admin/assets.html --></template>
+          <template x-if="adminTab==='ai'"><!-- INCLUDE: admin/ai.html --></template>
+          <template x-if="adminTab==='ssh'"><!-- INCLUDE: admin/ssh.html --></template>
+          <template x-if="adminTab==='public_ip'"><!-- INCLUDE: admin/public_ip.html --></template>
+          <template x-if="adminTab==='port_scan'"><!-- INCLUDE: admin/port_scan.html --></template>
+          <template x-if="adminTab==='schedules'"><!-- INCLUDE: admin/schedules.html --></template>
+          <template x-if="adminTab==='backups'"><!-- INCLUDE: admin/backups.html --></template>
+          <template x-if="adminTab==='config_backup'"><!-- INCLUDE: admin/config_backup.html --></template>
+          <template x-if="adminTab==='logs'"><!-- INCLUDE: admin/logs.html --></template>
+          <template x-if="adminTab==='config'"><!-- INCLUDE: admin/config.html --></template>
+          <template x-if="adminTab==='authentication'"><!-- INCLUDE: admin/authentication.html --></template>
+          <template x-if="adminTab==='debug'"><!-- INCLUDE: admin/debug.html --></template>
         </div>
       </div>
     </template>

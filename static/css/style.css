@@ -9898,13 +9898,27 @@ select.field-invalid {
   border: 1px solid var(--border);
 }
 
-/* xterm.js inserts its own .xterm wrapper — make sure it fills the host
-   div so the FitAddon's proposed size matches reality. */
-.terminal-host .xterm,
-.terminal-host .xterm-viewport,
-.terminal-host .xterm-screen {
-  width: 100% !important;
-  height: 100% !important;
+/* xterm.js inserts its own .xterm wrapper — it fills the host div so the
+   size measurement matches the box. Only the WRAPPER: xterm sizes
+   .xterm-screen to exactly cols × rows cells itself, and that size is what
+   the resize code reads the real cell metrics from. Forcing the screen and
+   viewport to 100% (as this rule used to) hid the cell size and stretched
+   xterm 6's viewport — whose own stylesheet paints it #000 — under the
+   drawn rows: a black block below the prompt. */
+.terminal-host .xterm {
+  width: 100%;
+  height: 100%;
+}
+
+/* The viewport fills the wrapper behind the rows; give it the terminal
+   background. Its NATIVE scrollbar is hidden: xterm 6 draws its own
+   overlay scrollbar (.xterm-scrollable-element) for scrolling, and the
+   native one showed through as a light strip (and, once dark, as a stray
+   arrow glyph in the bottom-right corner). Wheel / keyboard scrolling are
+   unaffected — the viewport still scrolls; only its chrome is hidden. */
+.terminal-host .xterm .xterm-viewport {
+  background-color: var(--terminal-bg);
+  scrollbar-width: none;
 }
 
 .ssh-term-status {
