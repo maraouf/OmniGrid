@@ -604,6 +604,11 @@ export default {
       ['esxi', 'esxi'],
       ['esx', 'esxi'],
       ['vmware', 'vmware'],
+      // Armbian BEFORE the UPS tokens: single-board computers running
+      // Armbian are typically named for their job ("Orange Pi Zero …
+      // Armbian Roof UPS", id "ups-pi-02"), and "Armbian" names the
+      // machine itself while " ups" names what it watches.
+      ['armbian', 'armbian'],
       // power / UPS
       ['apc ups', 'apc-ups'],
       ['apc-ups', 'apc-ups'],
@@ -999,9 +1004,8 @@ export default {
       // before `linux mint`. The whitespace-padded ` mint ` short
       // form (added below) protects against substring false-matches
       // inside hostnames like `webmint`, `intermint`, etc.
-      // Armbian is Debian/Ubuntu-based — listed FIRST so "Armbian (Debian
-      // 12)" shows Armbian, not the Debian swirl.
-      ['armbian', 'armbian'],
+      // (Armbian, Debian/Ubuntu-based, is matched further up — before
+      // the UPS tokens — so "Armbian (Debian 12)" never reaches here.)
       ['debian', 'debian'],
       ['ubuntu', 'ubuntu'],
       ['linux mint', 'linuxmint'],

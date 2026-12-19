@@ -436,7 +436,8 @@ def _shape_prayer_ctx(p: dict) -> dict:
 async def resolve_host_status_rows() -> "tuple[dict, list]":
     """Curated host rows with their EFFECTIVE status — the SAME view the
     SPA Hosts page shows, now SHARED by the /hosts slash command + the AI
-    context so all three surfaces agree. Calls api_hosts_list() for the
+    context so all three surfaces agree. Calls hosts_list_payload() (the
+    dict behind /api/hosts/list — the route itself returns a Response) for the
     snapshot status, reconciles a stale down/unknown to up when a
     provider's latest probe succeeded, then RE-PROBES any still-flagged
     host via the per-host path the SPA fans out. Returns (list_resp,
@@ -444,8 +445,8 @@ async def resolve_host_status_rows() -> "tuple[dict, list]":
     """
     # noinspection PyBroadException
     try:
-        from main_pkg.hosts_routes import api_hosts_list
-        list_resp = await api_hosts_list()
+        from main_pkg.hosts_routes import hosts_list_payload
+        list_resp = await hosts_list_payload()
         if not isinstance(list_resp, dict):
             list_resp = {}
         api_hosts = list_resp.get("hosts") or []

@@ -420,9 +420,18 @@ def _is_provider_paused(host_id: str, provider: str) -> bool:
 is_provider_paused = _is_provider_paused
 
 
-# noinspection PyTypeChecker,PyUnresolvedReferences
 @app.get("/api/hosts/list")
 async def api_hosts_list(force: bool = False):
+    """`/api/hosts/list` — the payload from `hosts_list_payload`, serialised
+    by `fast_json_response`: FastAPI's own per-value encoding of this
+    ~85,000-value body was most of the request on the deployed Pi. In-process
+    callers (the Telegram AI) call `hosts_list_payload` for the dict."""
+    from logic.json_response import fast_json_response
+    return fast_json_response(await hosts_list_payload(force))
+
+
+# noinspection PyTypeChecker,PyUnresolvedReferences
+async def hosts_list_payload(force: bool = False) -> dict:
     """Skeleton endpoint — curated host list + global state, NO
     per-host probes. Paired with /api/hosts/one/{id} for progressive
     loading: the SPA paints rows immediately from this response, then
