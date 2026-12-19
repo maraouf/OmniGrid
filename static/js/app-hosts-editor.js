@@ -561,6 +561,11 @@ export default {
       return String(cfg[a].id || '').localeCompare(String(cfg[b].id || ''));
     });
     this.hostsConfigSortedOrder = idxs;
+    // The filtered-list memo is keyed on lengths, which a re-sort does
+    // not change — so after a custom number was edited the old order
+    // kept rendering and the row stayed where it was. Drop it.
+    this._filteredHostsConfigCache.key = '';
+    this._filteredHostsConfigCache.value = null;
   },
   // Bulk "test every host" — fires testHostRow for each enabled
   // row in parallel. Skips rows without any provider mapping
@@ -897,6 +902,13 @@ export default {
       .map(r => parseInt(r.custom_number, 10))
       .filter(n => Number.isFinite(n) && n > 0);
     const nextNum = existing.length ? Math.max(...existing) + 1 : 1;
+    const newUid = this._mintRowUid();
+    // Open the new row EXPLICITLY. `isHostConfigExpanded` only treats a
+    // row as open by default while its id is empty, so without this the
+    // first character typed into the id collapsed the form, dropped
+    // focus, and lost every keystroke after it — a new host came out
+    // with a one-letter id, or looked like it had never been added.
+    this.hostsConfigExpanded = {...this.hostsConfigExpanded, [newUid]: true};
     this.hostsConfig.push({
       id: '',
       label: '',
@@ -929,7 +941,7 @@ export default {
       enabled: true,
       // Stable identity for x-for keying (matches the loadHostsConfig
       // hydration path).
-      _uid: this._mintRowUid(),
+      _uid: newUid,
     });
     this.hostsConfigDirty = true;
     this.rebuildHostsConfigOrder();
@@ -1004,8 +1016,14 @@ export default {
       id: (src.id ? 'copy-of-' + src.id : ''),
       label: (src.label ? src.label + ' (copy)' : ''),
       enabled: false,
+      // Own identity: the spread copied the source's `_uid`, and two
+      // rows sharing one x-for key render as one. Opened like a new row
+      // so renaming the id doesn't collapse it mid-typing.
+      _uid: this._mintRowUid(),
     };
+    this.hostsConfigExpanded = {...this.hostsConfigExpanded, [copy._uid]: true};
     this.hostsConfig.splice(idx + 1, 0, copy);
+    this.rebuildHostsConfigOrder();
     this.hostsTestResults = {};
     this.hostsConfigDirty = true;
   },

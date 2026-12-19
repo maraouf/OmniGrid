@@ -514,6 +514,18 @@ The interactive xterm terminal (`/api/hosts/{id}/ssh/terminal`) is a WebSocket
 endpoint, not a plain `/api` route — same auth (cookie session for browser
 clients only; bearer doesn't work over WebSockets in stock browser APIs).
 
+When the server knows why a session can't start, it first sends a JSON
+`{"type": "error", "code": "...", "message": "..."}` frame. The `message` is
+the diagnosis, so show it before falling back to the close code. Close codes:
+
+| Code   | Meaning                                                                    |
+|--------|----------------------------------------------------------------------------|
+| `4400` | SSH not usable for this host: not configured, disabled, no credentials, untrusted host key, or a retry pause after a refused login |
+| `4401` | No valid OmniGrid session — sign in again                                   |
+| `4403` | Not an admin, or the browser's `Origin` doesn't match the server            |
+| `4410` | The target host refused the SSH login (wrong password / key, or the host doesn't allow that user over SSH) |
+| `4500` | Connection timed out or failed                                              |
+
 ### Asset inventory
 
 OmniGrid joins host rows against an external asset API (model / serial / location). The

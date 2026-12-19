@@ -1601,12 +1601,24 @@ export default {
     }
 
     const sortKey = (this.hostsSort || 'status');
-    // Every branch breaks ties via (status → name) so the result is
-    // deterministic regardless of the array's incoming order.
+    // Custom number as a sort key: a host without one sorts after every
+    // numbered host.
+    const cnOf = (h) => ((h.custom_number == null || h.custom_number === '')
+      ? Number.POSITIVE_INFINITY : num(h.custom_number));
+    // Every branch breaks ties via (status → custom number → name) so the
+    // result is deterministic regardless of the array's incoming order.
+    // The custom number sits before the name because groups are built
+    // from custom-number ranges: sorting a group's healthy hosts by
+    // display name put "#2 Fiberhome …" above "#1 Huawei …".
     const tieBreak = (a, b) => {
       const sw = statusWeight(a.status) - statusWeight(b.status);
       if (sw !== 0) {
         return sw;
+      }
+      const ca = cnOf(a);
+      const cb = cnOf(b);
+      if (ca !== cb) {
+        return ca < cb ? -1 : 1;
       }
       return nameOf(a).localeCompare(nameOf(b));
     };
@@ -1630,10 +1642,10 @@ export default {
         // (null / blank) sort LAST so unnumbered machines cluster at
         // the bottom and don't compete with ordered entries.
         cmp = (a, b) => {
-          const ax = (a.custom_number == null || a.custom_number === '') ? Number.POSITIVE_INFINITY : num(a.custom_number);
-          const bx = (b.custom_number == null || b.custom_number === '') ? Number.POSITIVE_INFINITY : num(b.custom_number);
+          const ax = cnOf(a);
+          const bx = cnOf(b);
           if (ax !== bx) {
-            return ax - bx;
+            return ax < bx ? -1 : 1;
           }
           return nameOf(a).localeCompare(nameOf(b));
         };

@@ -785,6 +785,8 @@ export default {
     }
     ws.binaryType = 'arraybuffer';
     this.terminalSocket = ws;
+    // Set when the server sent an `error` control frame — see 'close'.
+    let serverErrorShown = false;
 
     ws.addEventListener('open', () => {
       // Send an explicit resize so the backend's PTY matches the
@@ -824,6 +826,7 @@ export default {
         } else if (ctl.type === 'error') {
           this.terminalState = 'error';
           this.terminalCloseReason = ctl.message || ctl.code || 'error';
+          serverErrorShown = true;
         } else if (ctl.type === 'exit') {
           this.terminalCloseReason = this.t('hosts_extra_ssh.terminal.exit_code', {
             code: (ctl.code == null ? '?' : ctl.code),
@@ -848,6 +851,13 @@ export default {
       // operators behind a misconfigured NPM see "X-Forwarded-Host
       // mismatch" instead of just "connection closed".
       const reasonText = (ev.reason || '').toLowerCase();
+      // The server sends an `error` frame BEFORE closing whenever it
+      // knows what went wrong (bad credentials, cool-down, no host
+      // key, ...). That text is the diagnosis; a generic close-code
+      // label must not replace it.
+      if (serverErrorShown) {
+        return;
+      }
       if (ev.code === 4400) {
         this.terminalCloseReason = this.t('hosts_extra_ssh.terminal.bad_request');
       } else if (ev.code === 4401) {

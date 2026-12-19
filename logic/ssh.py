@@ -2616,8 +2616,19 @@ async def open_shell(
     except asyncssh.PermissionDenied as e:
         _arm_cooldown(host_id, resolved["user"])
         print(f"[ssh] terminal ERROR PermissionDenied host={resolved.get('host')!r}: {e} — cool-down armed")
+        # Name the credential that was offered: "permission denied" alone
+        # leaves the operator guessing whether the per-host, group or
+        # global password was the one tried.
+        offered = []
+        if resolved.get("key_set"):
+            offered.append("key")
+        if resolved.get("password_set"):
+            offered.append(f"{resolved.get('password_source') or 'configured'} password")
         raise TerminalAuthError(
-            f"permission denied: {e}",
+            f"{resolved.get('host')} refused the SSH login for "
+            f"{resolved.get('user')!r} (tried: {', '.join(offered) or 'no credential'}). "
+            f"Check the credential, and that the host allows this user to log "
+            f"in over SSH. Retries are paused for a few minutes.",
             code="permission_denied",
             cooldown_armed=True,
         )

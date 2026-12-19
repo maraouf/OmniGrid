@@ -1704,6 +1704,7 @@ async def ws_ssh_terminal(websocket: WebSocket, host_id: str):
                 term_cols=init_cols, term_rows=init_rows,
             )
         except _ssh.TerminalConfigError as e:
+            final_status, final_error = "failed", str(e)
             await websocket.send_json({
                 "type": "error",
                 "code": getattr(e, "code", "config"),
@@ -1712,14 +1713,19 @@ async def ws_ssh_terminal(websocket: WebSocket, host_id: str):
             await websocket.close(code=4400, reason=getattr(e, "code", "config"))
             return
         except _ssh.TerminalAuthError as e:
+            final_status, final_error = "failed", str(e)
             await websocket.send_json({
                 "type": "error",
                 "code": getattr(e, "code", "auth_failed"),
                 "message": str(e),
             })
-            await websocket.close(code=4401, reason="auth_failed")
+            # 4410, NOT 4401: 4401 means "your OmniGrid session is gone" and
+            # the SPA tells the operator to sign in again. Here the TARGET
+            # host refused the SSH login — a different fix entirely.
+            await websocket.close(code=4410, reason="ssh_auth_failed")
             return
         except (asyncio.TimeoutError, TimeoutError):
+            final_status, final_error = "failed", "SSH connection timed out"
             await websocket.send_json({
                 "type": "error", "code": "timeout",
                 "message": "SSH connection timed out",
@@ -1729,6 +1735,7 @@ async def ws_ssh_terminal(websocket: WebSocket, host_id: str):
         except (asyncio.CancelledError, KeyboardInterrupt):
             raise
         except Exception as e: # noqa: BLE001
+            final_status, final_error = "failed", f"{type(e).__name__}: {e}"
             await websocket.send_json({
                 "type": "error",
                 "code": "connect_failed",
