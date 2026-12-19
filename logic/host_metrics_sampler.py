@@ -65,7 +65,7 @@ def _coerce_counter_pair(a_raw: Any, b_raw: Any) -> Optional[tuple[int, int]]:
 from logic import node_exporter as _ne  # noqa: E402
 from logic import tuning  # noqa: E402
 from logic.tuning import Tunable  # noqa: E402
-from logic.db import db_conn  # noqa: E402
+from logic.db import WriteBatch, db_conn  # noqa: E402
 
 # Sanity bounds — same values, same rationale as host_net_sampler.
 _MIN_DELTA_SECONDS = 60
@@ -608,6 +608,128 @@ async def _record_failure(
         window = 60
     err_short = (error or "").strip()[:500]
     bare_host = host_id
+    # The streak bookkeeping (a read and a write per failing host, per
+    # provider, per tick — on a fleet with many unreachable hosts the
+    # common case) runs in a worker thread: on the event loop every commit
+    # stalled every request in flight. The pause announcement — a spawned
+    # notification task and an SSE publish — needs the loop, so it stays here.
+    paused_info = await asyncio.to_thread(
+        _record_failure_db, host_id, now, err_short, round_threshold, window, provider,
+    )
+    if paused_info is None:
+        return
+    new_fails, paused_minutes = paused_info
+    # fire-and-forget Apprise notification on the pause transition.
+    # Best-effort: a notify failure logs and moves on — the pause itself
+    # (already committed) is the load-bearing side effect.
+    #
+    # emit-once-with-one-retry. If the first `notify()` raises (Apprise URL
+    # down, network blip, apprise-api 5xx), wait 60s and try again ONCE. We
+    # deliberately don't loop forever (would spam if Apprise stays down) and
+    # we deliberately don't persist the retry across process restarts (the
+    # pause itself is durable in `host_failure_state`; the notification is
+    # best-effort cake on top).
+    try:
+        from logic.ops import notify_with_retry as _notify_with_retry
+        # Resolve the host's operator-facing target (FQDN / IP) so the
+        # notification surfaces what was actually being probed. The curated
+        # `id` is often a short alias (e.g. `wdmycloud`) while the resolved
+        # target is the real reachable address (e.g. `wdmycloud.example.com`)
+        # — both are needed at a glance in the email title + body. Resolution
+        # chain mirrors `_resolve_ping_target` / ping_sampler / SNMP / SSH per
+        # the canonical contract: address → ssh.fqdn → ssh.host → id.
+        target_fqdn = ""
+        try:
+            for _h in iter_curated_hosts():
+                if (_h.get("id") or "").strip() != bare_host:
+                    continue
+                _ssh = as_dict(_h.get("ssh"))
+                target_fqdn = (
+                    (_h.get("address") or "").strip()
+                    or (_ssh.get("fqdn") or "").strip()
+                    or (_ssh.get("host") or "").strip()
+                    or ""
+                )
+                break
+        except (sqlite3.Error, OSError, RuntimeError,
+                AttributeError, KeyError, TypeError, ValueError):
+            # Curated-host lookup failure is non-fatal — we fall back to the
+            # bare id only in the title.
+            target_fqdn = ""
+        # Title surfaces the bare id (operator-recognisable short name) PLUS
+        # the resolved target in parens when distinct.
+        title_target = (
+            f"{bare_host} ({target_fqdn})"
+            if target_fqdn and target_fqdn != bare_host
+            else bare_host
+        )
+        if provider:
+            title = f"⚠️ Provider paused: {title_target} ({provider})"
+            body = (
+                f"{provider} probes for {title_target} have failed "
+                f"{new_fails} consecutive rounds (~{paused_minutes} min). "
+                f"Last error: {err_short or '—'}. "
+                f"Resume manually from the {provider} chip in the host drawer."
+            )
+        else:
+            title = f"⚠️ Host sampling paused: {title_target}"
+            body = (
+                f"{title_target} has been unreachable for {paused_minutes} min "
+                f"after {new_fails} consecutive probe failures. "
+                f"Last error: {err_short or '—'}. "
+                f"Resume manually from the host drawer's banner."
+            )
+        # Shared retry helper in logic.ops; `label` distinguishes this chain
+        # in Admin → Logs. Lazy main import — avoids a circular dependency at
+        # module load. Routes through `spawn_background_task` so the
+        # strong-ref + done-callback contract ("Background-task lifecycle")
+        # is honoured.
+        import main as _main
+        _main.spawn_background_task(
+            _notify_with_retry(
+                title, body, "error",
+                event="host_paused",
+                target_kind="host", target_id=str(bare_host),
+                metadata={
+                    "provider": provider or "",
+                    "consecutive_failures": int(new_fails),
+                    "paused_minutes": int(paused_minutes),
+                },
+                label=f"host_metrics_sampler {host_id!r}",
+            ),
+            label=f"host_paused_notify {host_id!r}",
+        )
+    # noinspection PyBroadException
+    except Exception as e: # noqa: BLE001
+        print(f"[host_metrics_sampler] {host_id!r} notify dispatch failed: {e}")
+    # SSE — paused transition. SPA reacts by re-fetching the one host
+    # (banner appears in the drawer immediately instead of waiting for the
+    # next 15s host poll). Always publish the BARE host_id so
+    # `refreshHostRow(id)` works; surface the provider name separately.
+    try:
+        from logic import events as _events
+        payload = {
+            "host_id": bare_host,
+            "paused": True,
+            "consecutive_failures": new_fails,
+            "last_error": err_short,
+        }
+        if provider:
+            payload["provider"] = provider
+        _events.publish("host:failure_state_changed", payload)
+    # noinspection PyBroadException
+    except Exception as ee: # noqa: BLE001
+        print(f"[events] host:failure_state_changed publish failed: {ee}")
+
+
+def _record_failure_db(
+    host_id: str, now: float, err_short: str,
+    round_threshold: Optional[int], window: int, provider: str,
+) -> Optional[tuple[int, int]]:
+    """Database half of `_record_failure`. Returns ``(consecutive_failures,
+    paused_minutes)`` when THIS call auto-paused the (provider, host) — the
+    caller announces it — else None. Logs and returns None on a DB error."""
+    bare_host = host_id
     log_label = f"{provider}:{host_id}" if provider else host_id
     try:
         with db_conn() as c:
@@ -672,122 +794,9 @@ async def _record_failure(
                       f"/api/hosts/{bare_host}"
                       f"{('/provider/' + provider + '/resume') if provider else '/resume-sampling'}"
                       f" to resume")
-                # fire-and-forget Apprise notification on the
-                # pause transition. ``asyncio.create_task`` is the
-                # supported API since 3.7; it requires a running loop
-                # in scope which we're guaranteed inside this async
-                # function. Best-effort: a notify failure logs and
-                # moves on — the pause itself is the load-bearing
-                # side effect.
-                #
-                # emit-once-with-one-retry. If the first
-                # `notify()` raises (Apprise URL down, network blip,
-                # apprise-api 5xx), wait 60s and try again ONCE. We
-                # deliberately don't loop forever (would spam if
-                # Apprise stays down) and we deliberately don't
-                # persist the retry across process restarts (the
-                # pause itself is durable in `host_failure_state`;
-                # the notification is best-effort cake on top).
-                try:
-                    from logic.ops import notify_with_retry as _notify_with_retry
-                    # Resolve the host's operator-facing target (FQDN /
-                    # IP) so the notification surfaces what was actually
-                    # being probed. The curated `id` is often a short
-                    # alias (e.g. `wdmycloud`) while the resolved
-                    # target is the real reachable address (e.g.
-                    # `wdmycloud.example.com`) — both are needed at
-                    # a glance in the email title + body. Resolution
-                    # chain mirrors `_resolve_ping_target` /
-                    # ping_sampler / SNMP / SSH per the canonical
-                    # contract: address → ssh.fqdn → ssh.host → id.
-                    target_fqdn = ""
-                    try:
-                        for _h in iter_curated_hosts():
-                            if (_h.get("id") or "").strip() != bare_host:
-                                continue
-                            _ssh = as_dict(_h.get("ssh"))
-                            target_fqdn = (
-                                (_h.get("address") or "").strip()
-                                or (_ssh.get("fqdn") or "").strip()
-                                or (_ssh.get("host") or "").strip()
-                                or ""
-                            )
-                            break
-                    except (sqlite3.Error, OSError, RuntimeError,
-                            AttributeError, KeyError, TypeError, ValueError):
-                        # Curated-host lookup failure is non-fatal — we
-                        # fall back to the bare id only in the title.
-                        target_fqdn = ""
-                    # Title surfaces the bare id (operator-recognisable
-                    # short name) PLUS the resolved target in parens
-                    # when distinct — gives both the alias and the
-                    # actual probed address at a glance.
-                    title_target = (
-                        f"{bare_host} ({target_fqdn})"
-                        if target_fqdn and target_fqdn != bare_host
-                        else bare_host
-                    )
-                    if provider:
-                        title = f"⚠️ Provider paused: {title_target} ({provider})"
-                        body = (
-                            f"{provider} probes for {title_target} have failed "
-                            f"{new_fails} consecutive rounds (~{paused_minutes} min). "
-                            f"Last error: {err_short or '—'}. "
-                            f"Resume manually from the {provider} chip in the host drawer."
-                        )
-                    else:
-                        title = f"⚠️ Host sampling paused: {title_target}"
-                        body = (
-                            f"{title_target} has been unreachable for {paused_minutes} min "
-                            f"after {new_fails} consecutive probe failures. "
-                            f"Last error: {err_short or '—'}. "
-                            f"Resume manually from the host drawer's banner."
-                        )
-                    # uses the shared retry helper in
-                    # logic.ops so login-event / scheduler / anomaly-watcher
-                    # paths get the same semantics. `label` distinguishes
-                    # this chain in Admin → Logs.
-                    # Lazy main import — avoids circular dependency at module
-                    # load. Routes through `spawn_background_task` so the
-                    # strong-ref + done-callback contract (see the project conventions
-                    # "Background-task lifecycle") is honoured.
-                    import main as _main
-                    _main.spawn_background_task(
-                        _notify_with_retry(
-                            title, body, "error",
-                            event="host_paused",
-                            target_kind="host", target_id=str(bare_host),
-                            metadata={
-                                "provider": provider or "",
-                                "consecutive_failures": int(new_fails),
-                                "paused_minutes": int(paused_minutes),
-                            },
-                            label=f"host_metrics_sampler {host_id!r}",
-                        ),
-                        label=f"host_paused_notify {host_id!r}",
-                    )
-                # noinspection PyBroadException
-                except Exception as e: # noqa: BLE001
-                    print(f"[host_metrics_sampler] {host_id!r} notify dispatch failed: {e}")
-                # SSE — paused transition. SPA reacts by re-fetching the
-                # one host (banner appears in the drawer immediately
-                # instead of waiting for the next 15s host poll). Always
-                # publish the BARE host_id so `refreshHostRow(id)` works;
-                # surface the provider name as a separate optional field.
-                try:
-                    from logic import events as _events
-                    payload = {
-                        "host_id": bare_host,
-                        "paused": True,
-                        "consecutive_failures": new_fails,
-                        "last_error": err_short,
-                    }
-                    if provider:
-                        payload["provider"] = provider
-                    _events.publish("host:failure_state_changed", payload)
-                # noinspection PyBroadException
-                except Exception as ee: # noqa: BLE001
-                    print(f"[events] host:failure_state_changed publish failed: {ee}")
+                # The caller (`_record_failure`, on the event loop) sends
+                # the notification and the SSE for this transition.
+                return new_fails, paused_minutes
             else:
                 c.execute(
                     "UPDATE host_failure_state SET consecutive_failures = ?, "
@@ -798,6 +807,7 @@ async def _record_failure(
     # noinspection PyBroadException
     except Exception as e: # noqa: BLE001
         print(f"[host_metrics_sampler] {_log_label_with_target(bare_host, provider)!r} failure-state write error: {e}")
+    return None
 
 
 # Per-host record_provider_outcome opens its own db_conn per call.
@@ -920,23 +930,10 @@ async def record_provider_outcome(
                     )
                 return
     if ok:
-        _clear_failure(host_id, provider=provider)  # audit: bare-failure-ok
-        # Stamp the last-ok timestamp. Best-effort — a DB blip here
-        # doesn't break the probe flow. Whole-host shape (provider="")
-        # has no per-(provider, host) chip subtitle to drive — skip
-        # the upsert so the whole-host write stays one-table.
-        if provider:
-            try:
-                now_ts = int(time.time())
-                with db_conn() as c:
-                    c.execute(
-                        "INSERT OR REPLACE INTO host_provider_last_ok "
-                        "(host_id, provider, last_ok_ts) VALUES (?, ?, ?)",
-                        (host_id, provider, now_ts),
-                    )
-            # noinspection PyBroadException
-            except Exception as e: # noqa: BLE001
-                print(f"[host_metrics_sampler] {_log_label_with_target(host_id, provider)} last_ok upsert failed: {e}")
+        # Clear + last-ok stamp off the event loop (best-effort — a DB blip
+        # doesn't break the probe flow); the SSE stays on the loop.
+        if await asyncio.to_thread(_record_ok_db, host_id, provider):
+            _publish_failure_cleared(host_id, provider)
     else:
         await _record_failure(  # audit: bare-failure-ok
             host_id, time.time(), error,
@@ -949,14 +946,19 @@ def _clear_failure(
     host_id: str, *,
     actor: str = "sampler",
     provider: str = "",
-) -> None:
+) -> bool:
     """Clear the failure tracking row on a successful probe. No-op
-    when there's no row to clear (the common case).
+    when there's no row to clear (the common case). Returns True when a
+    row WAS cleared — the caller then publishes
+    `_publish_failure_cleared` from the event loop.
+
+    Database only, so it can run in a worker thread: publishing touches
+    the SSE subscribers' asyncio queues, which only the loop thread may do.
 
     ``provider=''`` clears the whole-host row; ``provider='<name>'``
     clears the per-(provider, host) row. ``actor`` distinguishes
     auto-recovery ("sampler" — default) from manual resume
-    ("admin:<user>" — passed by the API endpoints).
+    ("admin:<user>").
     """
     had_row = False
     log_label = f"{provider}:{host_id}" if provider else host_id
@@ -997,22 +999,52 @@ def _clear_failure(
     # noinspection PyBroadException
     except Exception as e: # noqa: BLE001
         print(f"[host_metrics_sampler] {_log_label_with_target(host_id, provider)!r} failure-state clear error: {e}")
-        return
-    if had_row:
-        # SSE — only publish when something actually cleared. Most ticks
-        # are no-ops (no failure row in the first place) so this avoids
-        # one event per host per tick on a healthy fleet. Always emit
-        # the BARE host_id so the SPA's `refreshHostRow(id)` works;
-        # surface provider as a separate field.
+        return False
+    return had_row
+
+
+def _publish_failure_cleared(host_id: str, provider: str = "") -> None:
+    """SSE for a cleared failure row — call on the event loop, and only when
+    `_clear_failure` reported a row cleared. Most ticks clear nothing, so
+    this avoids one event per host per tick on a healthy fleet. Always
+    emits the BARE host_id so the SPA's `refreshHostRow(id)` works;
+    provider travels as a separate field."""
+    try:
+        from logic import events as _events
+        payload = {"host_id": host_id, "paused": False, "cleared": True}
+        if provider:
+            payload["provider"] = provider
+        _events.publish("host:failure_state_changed", payload)
+    # noinspection PyBroadException
+    except Exception as e: # noqa: BLE001
+        print(f"[events] host:failure_state_changed clear publish failed: {e}")
+
+
+def _record_ok_db(host_id: str, provider: str) -> bool:
+    """The database half of a SUCCESSFUL `record_provider_outcome`: clear
+    the failure row, then stamp ``host_provider_last_ok`` (per-provider
+    shape only — the whole-host row has no chip subtitle to drive).
+    Returns whether a failure row was cleared.
+
+    Runs in a worker thread. It used to run on the event loop: every
+    successful probe — per host, per provider, per tick — opened two
+    connections and committed twice there, hundreds of commits a tick on a
+    ~180-host fleet, each one stalling every request in flight for as long
+    as the VM's disk took to commit it.
+    """
+    had_row = _clear_failure(host_id, provider=provider)  # audit: bare-failure-ok
+    if provider:
         try:
-            from logic import events as _events
-            payload = {"host_id": host_id, "paused": False, "cleared": True}
-            if provider:
-                payload["provider"] = provider
-            _events.publish("host:failure_state_changed", payload)
+            with db_conn() as c:
+                c.execute(
+                    "INSERT OR REPLACE INTO host_provider_last_ok "
+                    "(host_id, provider, last_ok_ts) VALUES (?, ?, ?)",
+                    (host_id, provider, int(time.time())),
+                )
         # noinspection PyBroadException
         except Exception as e: # noqa: BLE001
-            print(f"[events] host:failure_state_changed clear publish failed: {e}")
+            print(f"[host_metrics_sampler] {_log_label_with_target(host_id, provider)} last_ok upsert failed: {e}")
+    return had_row
 
 
 async def _probe_one(
@@ -1135,6 +1167,19 @@ async def _probe_one(
         return row
 
 
+def _insert_ne_rows(payload: list[tuple]) -> None:
+    """The INSERT of `_persist_ne_tick`; raises on failure (the caller logs)."""
+    with db_conn() as c:
+        c.executemany(
+            "INSERT OR REPLACE INTO host_metrics_samples "
+            "(ts, host_id, cpu_percent, mem_used, mem_total, "
+            "disk_used, disk_total, net_rx_bps, net_tx_bps, "
+            "disk_read_bps, disk_write_bps) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            payload,
+        )
+
+
 async def _persist_ne_tick(rows: list[dict]) -> None:
     """Bulk INSERT for the NE leg of one tick. Replaces the per-host
     `with db_conn() as c: c.execute(...)` inside :func:`_probe_one`
@@ -1160,15 +1205,8 @@ async def _persist_ne_tick(rows: list[dict]) -> None:
             )
             for r in rows
         ]
-        with db_conn() as c:
-            c.executemany(
-                "INSERT OR REPLACE INTO host_metrics_samples "
-                "(ts, host_id, cpu_percent, mem_used, mem_total, "
-                "disk_used, disk_total, net_rx_bps, net_tx_bps, "
-                "disk_read_bps, disk_write_bps) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                payload,
-            )
+        # Worker thread — a commit on the event loop stalls every request.
+        await asyncio.to_thread(_insert_ne_rows, payload)
     except Exception as e:  # noqa: BLE001
         print(f"[host_metrics_sampler] NE bulk insert failed for "
               f"{len(rows)} rows: {e}")
@@ -1458,7 +1496,12 @@ async def _probe_one_snmp(host: dict, sem: asyncio.Semaphore) -> None:
                     # avoid fixed-precision drift across rows.
                     disk_total_b = _int_or_none(stats.get("host_disk_total"))
                     disk_used_b = _int_or_none(stats.get("host_disk_used"))
-                    with db_conn() as c:
+                    # Rows are built here; the three inserts are recorded
+                    # and applied in ONE transaction in a worker thread
+                    # below — on the event loop, a commit per SNMP host
+                    # per tick stalled every request in flight.
+                    _snmp_batch = WriteBatch()
+                    with _snmp_batch as c:
                         c.execute(
                             "INSERT OR REPLACE INTO host_snmp_samples "
                             "(ts, host_id, cpu_per_core, cpu_used_pct, "
@@ -1586,6 +1629,9 @@ async def _probe_one_snmp(host: dict, sem: asyncio.Semaphore) -> None:
                                     "VALUES (?, ?, ?, ?, ?)",
                                     temp_rows,
                                 )
+                    await asyncio.to_thread(_snmp_batch.apply)
+        except asyncio.CancelledError:
+            raise
         # noinspection PyBroadException
         except Exception as e:  # noqa: BLE001
             print(f"[host_metrics_sampler] {snmp_key} target={snmp_target} snmp_sample insert failed: {e}")

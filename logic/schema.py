@@ -1414,7 +1414,8 @@ def init_db():
         -- Partition-matching index for the Apps "latest per (host, chip,
         -- port)" + "rollup history per (host, chip)" window queries in
         -- logic/service_sampler.py (latest_per_port_all_for_hosts /
-        -- history_rollup_all_for_hosts / bulk_latest_per_port_for_hosts).
+        -- history_rollup_all_for_hosts / bulk_latest_for_chips /
+        -- bulk_latest_per_port_for_chips).
         -- Those PARTITION BY (host_id, service_idx, port) ORDER BY ts DESC
         -- (or the MAX(ts) GROUP BY equivalent). None of the indexes above
         -- match that key order, so each ran ROW_NUMBER()/GROUP BY over a

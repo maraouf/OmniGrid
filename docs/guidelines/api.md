@@ -378,6 +378,19 @@ snapshot table fall through to the legacy skeleton shape. Bearer-token
 clients see the same stale markers and can decide whether to trust them
 or force-fetch via `?force=true`.
 
+The response carries a standard `Server-Timing` header with the time each
+phase took inside the server, in milliseconds — `state`, `snapshots`,
+`failures`, `ports`, `http`, `apps`, `rows`, `encode`, and `total`.
+Browsers show it in the network panel's Timing tab; from a shell:
+
+```bash
+curl -sS -o /dev/null -D - -H "Authorization: Bearer $TOKEN" \
+  https://omnigrid.example.com/api/hosts/list | grep -i server-timing
+```
+
+If the client waited much longer than `total`, the extra time was spent
+queued behind other work in the server, not in this endpoint.
+
 **Background-refresh contract.** Both `/api/items` and `/api/hosts/list`
 serve cached / snapshot data IMMEDIATELY when warm and kick the live
 refresh into a background `asyncio.create_task` (Fix A from the

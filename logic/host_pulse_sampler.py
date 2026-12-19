@@ -195,9 +195,13 @@ def _shape_row_for_db(host_id: str, stats: dict, now: float) -> Optional[tuple]:
 
 
 async def _persist_tick(rows: list[tuple]) -> None:
-    """Bulk-insert this tick's Pulse sample rows (no-op on an empty batch)."""
-    if not rows:
-        return
+    """Bulk-insert this tick's Pulse sample rows (no-op on an empty batch),
+    in a worker thread — a commit on the event loop stalls every request."""
+    if rows:
+        await asyncio.to_thread(_persist_tick_sync, rows)
+
+
+def _persist_tick_sync(rows: list[tuple]) -> None:
     try:
         with db_conn() as c:
             c.executemany(

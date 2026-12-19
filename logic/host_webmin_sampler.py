@@ -187,9 +187,13 @@ async def _probe_one_host(client_url: str, user: str, password: str,
 
 
 async def _persist_tick(rows: list[tuple]) -> None:
-    """Bulk-insert this tick's Webmin sample rows (no-op on an empty batch)."""
-    if not rows:
-        return
+    """Bulk-insert this tick's Webmin sample rows (no-op on an empty batch),
+    in a worker thread — a commit on the event loop stalls every request."""
+    if rows:
+        await asyncio.to_thread(_persist_tick_sync, rows)
+
+
+def _persist_tick_sync(rows: list[tuple]) -> None:
     try:
         with db_conn() as c:
             c.executemany(

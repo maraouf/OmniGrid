@@ -26,6 +26,7 @@ host's other probes.
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 import time
 from typing import Optional
@@ -454,7 +455,9 @@ async def host_http_sampler_loop() -> None:
                             continue
                         results = outcome.get("results") or []
                         any_ok = bool(outcome.get("any_ok"))
-                        n_persisted += _persist_rows(host_id, results, ts)
+                        # Worker thread: a commit per host on the event loop
+                        # stalled every request for as long as the disk took.
+                        n_persisted += await asyncio.to_thread(_persist_rows, host_id, results, ts)
                         if any_ok:
                             n_ok += 1
                             # Per-(http_probe, host) recovery — any URL
@@ -540,8 +543,16 @@ def bulk_latest_for_hosts(host_ids: list) -> dict:
     """bulk version of :func:`latest_for_host` for many hosts.
 
     Returns ``{host_id: latest_dict}`` (same dict shape as `latest_for_host`).
-    Hosts with no samples are absent. ONE SQL query independent of fleet size
-    (capped by SQLite's parameter limit; chunk past ~500 hosts).
+    Hosts with no samples are absent. ONE SQL query; the ids travel as one
+    JSON parameter, so there is no parameter-count limit.
+
+    **Cost is per HOST, not per stored row.** Each host's newest ``ts`` is a
+    correlated ``MAX(ts) … WHERE host_id = ?`` — SQLite answers that from
+    the ``(host_id, ts DESC)`` index in one seek — and the tick's rows are
+    then fetched by the primary key. The earlier ``GROUP BY host_id`` over
+    an ``IN (...)`` list walked every sample in the retention window
+    (~144k rows for 43 URLs over 7 days: ~27 ms on a desktop, several times
+    that on the production VM, growing with retention).
 
     Used by ``/api/hosts/list``'s bulk loop to replace N per-host queries with
     a single bulk read; passed through to ``populate_host_http_merge`` via the
@@ -553,16 +564,14 @@ def bulk_latest_for_hosts(host_ids: list) -> dict:
         return {}
     try:
         with db_conn() as c:
-            placeholders = ",".join(["?"] * len(ids))
             rows = c.execute(
-                f"SELECT s.host_id, s.ts, s.url, s.status_code, s.status_ok, "
-                f"       s.content_match_ok, s.tls_expires_in_days, s.tls_subject, "
-                f"       s.tls_issuer, s.tls_error, s.dns_resolved, s.latency_ms, s.error "
-                f"FROM host_http_samples s "
-                f"INNER JOIN (SELECT host_id, MAX(ts) AS mts FROM host_http_samples "
-                f"            WHERE host_id IN ({placeholders}) GROUP BY host_id) m "
-                f"ON s.host_id = m.host_id AND s.ts = m.mts",
-                ids,
+                "SELECT s.host_id, s.ts, s.url, s.status_code, s.status_ok, "
+                "       s.content_match_ok, s.tls_expires_in_days, s.tls_subject, "
+                "       s.tls_issuer, s.tls_error, s.dns_resolved, s.latency_ms, s.error "
+                "FROM json_each(?) j "
+                "JOIN host_http_samples s ON s.host_id = j.value "
+                " AND s.ts = (SELECT MAX(ts) FROM host_http_samples WHERE host_id = j.value)",
+                (json.dumps(ids),),
             ).fetchall()
     except (sqlite3.Error, OSError) as e:
         print(f"[http_probe_sampler] bulk_latest_for_hosts skipped: {e}")
@@ -655,7 +664,7 @@ async def probe_and_persist_host(host_id: str) -> dict:
         if outcome.get("skipped_paused"):
             return {"ok": False, "skipped": True, "error": "provider paused"}
         results = outcome.get("results") or []
-        persisted = _persist_rows(hid, results, int(time.time()))
+        persisted = await asyncio.to_thread(_persist_rows, hid, results, int(time.time()))
         return {"ok": True, "probed": len(results), "persisted": persisted, "skipped": False}
     except asyncio.CancelledError:
         raise

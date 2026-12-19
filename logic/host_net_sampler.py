@@ -46,7 +46,7 @@ import httpx
 from logic import node_exporter as _ne
 from logic import tuning
 from logic.tuning import Tunable
-from logic.db import db_conn, prune_rows_older_than
+from logic.db import WriteBatch, db_conn, prune_rows_older_than
 from logic.sampler_loop import lifespan_sampler_loop
 
 # Sanity bounds for accepting a counter delta as a valid rate.
@@ -345,13 +345,17 @@ async def _probe_one(client: httpx.AsyncClient, host: dict) -> None:
     rx_rate = delta_rx / delta_s
     tx_rate = delta_tx / delta_s
     try:
-        with db_conn() as c:
-            c.execute(
-                "INSERT OR REPLACE INTO host_net_samples "
-                "(ts, host_id, rx_bytes_per_s, tx_bytes_per_s) "
-                "VALUES (?, ?, ?, ?)",
-                (int(now), hid, float(rx_rate), float(tx_rate)),
-            )
+        # Worker thread — a commit on the event loop stalls every request.
+        _batch = WriteBatch()
+        _batch.execute(
+            "INSERT OR REPLACE INTO host_net_samples "
+            "(ts, host_id, rx_bytes_per_s, tx_bytes_per_s) "
+            "VALUES (?, ?, ?, ?)",
+            (int(now), hid, float(rx_rate), float(tx_rate)),
+        )
+        await asyncio.to_thread(_batch.apply)
+    except asyncio.CancelledError:
+        raise
     except Exception as e: # noqa: BLE001
         print(f"[host_net_sampler] {hid!r} target={ne_url} DB insert failed: {e}")
         return

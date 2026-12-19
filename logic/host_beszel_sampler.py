@@ -214,9 +214,13 @@ def _shape_row_for_db(host_id: str, stats: dict, now: float) -> Optional[tuple]:
 
 
 async def _persist_tick(rows: list[tuple]) -> None:
-    """Bulk-insert this tick's Beszel sample rows (no-op on an empty batch)."""
-    if not rows:
-        return
+    """Bulk-insert this tick's Beszel sample rows (no-op on an empty batch),
+    in a worker thread — a commit on the event loop stalls every request."""
+    if rows:
+        await asyncio.to_thread(_persist_tick_sync, rows)
+
+
+def _persist_tick_sync(rows: list[tuple]) -> None:
     try:
         with db_conn() as c:
             c.executemany(
@@ -253,9 +257,16 @@ async def _persist_services(host_id: str, services_raw: list, now: float) -> Non
     no longer in `services_raw`) are NOT deleted here — the SPA
     gates on `last_seen_ts` to fade them. A retention sweep prunes
     rows that haven't been seen in `tuning_stats_history_days` days.
+
+    The read + upsert run in a worker thread (one per host per tick; on the
+    event loop each commit stalled every request in flight).
     """
     if not host_id or not isinstance(services_raw, list) or not services_raw:
         return
+    await asyncio.to_thread(_persist_services_sync, host_id, services_raw, now)
+
+
+def _persist_services_sync(host_id: str, services_raw: list, now: float) -> None:
     try:
         with db_conn() as c:
             # Pre-fetch existing state for this host so we know which

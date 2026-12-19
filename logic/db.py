@@ -202,6 +202,50 @@ def db_conn():
         conn.close()
 
 
+class WriteBatch:
+    """Records `execute` / `executemany` calls, then applies them in ONE
+    transaction with `apply()` — meant for `await asyncio.to_thread(b.apply)`.
+
+    Lets an async function keep building its rows where they are computed
+    (on the event loop, next to the data) while the connection, the writer
+    lock wait and the commit happen in a worker thread. A commit on the
+    event loop stalls every request in flight for as long as the disk
+    takes. Writes only — there is nothing to read back before `apply()`.
+
+        batch = WriteBatch()
+        batch.execute("INSERT ...", (...))
+        batch.executemany("INSERT ...", rows)
+        await asyncio.to_thread(batch.apply)
+    """
+
+    def __init__(self) -> None:
+        self.ops: list[tuple[str, str, Any]] = []
+
+    def __enter__(self) -> "WriteBatch":
+        return self
+
+    def __exit__(self, *exc) -> bool:
+        return False
+
+    def execute(self, sql: str, params: Any = ()) -> None:
+        self.ops.append(("one", sql, params))
+
+    def executemany(self, sql: str, seq: Any) -> None:
+        self.ops.append(("many", sql, list(seq)))
+
+    def apply(self) -> None:
+        """Run the recorded statements on one connection, one commit. Raises
+        what sqlite3 raises — the caller decides how to log it."""
+        if not self.ops:
+            return
+        with db_conn() as c:
+            for kind, sql, params in self.ops:
+                if kind == "many":
+                    c.executemany(sql, params)
+                else:
+                    c.execute(sql, params)
+
+
 # Conservative SQL identifier pattern for the chunked-prune helper. Table /
 # column names passed to `prune_rows_older_than` MUST be trusted literals
 # (never user input) — this is belt-and-braces so a future caller bug can't

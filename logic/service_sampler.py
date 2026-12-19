@@ -36,6 +36,7 @@ a host stays out of the pause counter (operator wants visibility into
 from __future__ import annotations
 
 import asyncio
+import json
 import socket
 import sqlite3
 import time
@@ -332,19 +333,50 @@ def _persist_row(host_id: str, service_idx: int, alive: bool,
 
     Schema PK is ``(ts, host_id, service_idx, port)`` so rollup and
     per-port rows at the same tick coexist without conflict.
+
+    One connection and one commit per row — right for the one-off manual
+    probe; the sampler tick writes its whole batch with `_persist_rows`.
     """
     try:
         with db_conn() as c:
-            c.execute(
-                "INSERT OR REPLACE INTO service_samples "
-                "(ts, host_id, service_idx, port, alive, rtt_ms, error) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (ts, host_id, service_idx, int(port or 0),
-                 1 if alive else 0,
-                 rtt_ms, (error or "")[:200] or None),
-            )
+            c.execute(_INSERT_SAMPLE_SQL,
+                      _sample_tuple(host_id, service_idx, alive, rtt_ms, error, ts, port))
     except (sqlite3.Error, OSError) as e:
         print(f"[service_sampler] {host_id!r}/{service_idx}/port={port} DB insert skipped: {e}")
+
+
+_INSERT_SAMPLE_SQL = (
+    "INSERT OR REPLACE INTO service_samples "
+    "(ts, host_id, service_idx, port, alive, rtt_ms, error) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?)"
+)
+
+
+def _sample_tuple(host_id: str, service_idx: int, alive: bool,
+                  rtt_ms: Optional[int], error: Optional[str], ts: int,
+                  port: int = 0) -> tuple:
+    """One `service_samples` row. A FAILED probe is a row too (`alive=0`):
+    the history and the "latest" reads depend on a down chip still writing."""
+    return (ts, host_id, service_idx, int(port or 0),
+            1 if alive else 0,
+            rtt_ms, (error or "")[:200] or None)
+
+
+def _persist_rows(rows: list) -> None:
+    """Write a whole tick's sample rows (`_sample_tuple`s) in ONE transaction.
+
+    The tick used to call `_persist_row` per row — a connection, the pragma
+    setup and a commit for each of ~400 rows (rollup + per-port, ~170 probed
+    apps), all on the event loop, where every slow commit on the VM's disk
+    stalled every request in flight. Run this via `asyncio.to_thread`.
+    """
+    if not rows:
+        return
+    try:
+        with db_conn() as c:
+            c.executemany(_INSERT_SAMPLE_SQL, rows)
+    except (sqlite3.Error, OSError) as e:
+        print(f"[service_sampler] tick insert of {len(rows)} rows skipped: {e}")
 
 
 def _prune_old_samples() -> int:
@@ -423,45 +455,23 @@ async def service_sampler_loop() -> None:
                     # pairs so the notification only fires on the
                     # healthy → failing transition.
                     previously_failing: set[tuple[str, int]] = set()
-                    try:
-                        with db_conn() as c:
-                            # Most-recent ROLLUP row (port=0) per
-                            # (host_id, service_idx). Filtering to the
-                            # rollup ensures the "healthy -> failing"
-                            # transition gate fires once per chip, not
-                            # once per port — per-port rows are detail,
-                            # not a separate failure signal.
-                            #
-                            # ROW_NUMBER() window — O(N) fleet-wide
-                            # with seek through the (host_id, ts DESC)
-                            # composite index. Pre-fix used a
-                            # CORRELATED SUBQUERY (`AND ts = (SELECT
-                            # MAX(ts) FROM s2 WHERE host_id + idx +
-                            # port match)`) that ran per outer row →
-                            # O(N²) full-table scan. On a busy fleet
-                            # with tens of thousands of service_samples
-                            # rows this single sampler-tick prologue
-                            # took seconds, blocking the sampler from
-                            # ticking on schedule + bottlenecking the
-                            # SQLite writer pool against /api/apps
-                            # readers. Same fix shape as the per-host
-                            # `latest_for_host` / `latest_per_port_all`
-                            # rewrites below.
-                            rows = c.execute(
-                                "SELECT host_id, service_idx, alive FROM ("
-                                "  SELECT host_id, service_idx, alive, "
-                                "         ROW_NUMBER() OVER ("
-                                "             PARTITION BY host_id, service_idx ORDER BY ts DESC"
-                                "         ) AS rn "
-                                "  FROM service_samples "
-                                "  WHERE port = 0"
-                                ") WHERE rn = 1"
-                            ).fetchall()
-                            for r in rows:
-                                if not r[2]:
-                                    previously_failing.add((r[0], int(r[1])))
-                    except (sqlite3.Error, OSError):
-                        pass
+                    # Most-recent ROLLUP row (port=0) of each chip this tick
+                    # probes. Filtering to the rollup makes the
+                    # "healthy -> failing" gate fire once per chip, not once
+                    # per port — per-port rows are detail, not a separate
+                    # failure signal. `bulk_latest_for_chips` costs one index
+                    # seek per chip; the ROW_NUMBER() window this replaced
+                    # sorted EVERY rollup row in the retention window
+                    # (~350k over 7 days) each tick, on the event loop. A
+                    # worker thread keeps even the seek off the loop.
+                    _last = await asyncio.to_thread(
+                        bulk_latest_for_chips,
+                        [(t["host_id"], t["service_idx"]) for t in targets],
+                    )
+                    for _hid, _per_chip in _last.items():
+                        for _idx, _row in _per_chip.items():
+                            if not _row.get("alive"):
+                                previously_failing.add((_hid, int(_idx)))
 
                     # One Beszel hub fetch per tick, shared by every agent
                     # chip — fetched lazily so a fleet with no agent chip
@@ -591,6 +601,9 @@ async def service_sampler_loop() -> None:
                     new_failures: list[tuple[dict, dict]] = []
                     # Per-host roll-up for the host-level pause counter.
                     per_host_results: dict[str, list[bool]] = {}
+                    # Every sample row of this tick, written in one
+                    # transaction off the event loop after the loop below.
+                    tick_rows: list[tuple] = []
                     outcomes = await asyncio.gather(
                         *(_probe_target(t) for t in targets),
                         return_exceptions=True,
@@ -612,13 +625,13 @@ async def service_sampler_loop() -> None:
                         # spelling it out documents the intent at
                         # every call site.
                         # noinspection PyArgumentEqualDefault
-                        _persist_row(
+                        tick_rows.append(_sample_tuple(
                             host_id, svc_idx, alive,
                             _int_or_none(result.get("rtt_ms")),
                             result.get("error"),
                             ts,
                             port=0,
-                        )
+                        ))
                         # Per-port rows — only when the probe was multi-port
                         # (sub-port detail stamped onto `result.port_results`
                         # by _probe_target's multi-port branch). One row per
@@ -636,14 +649,14 @@ async def service_sampler_loop() -> None:
                                 port_int = _int_or_none(pr.get("port"))
                                 if not port_int or port_int <= 0:
                                     continue
-                                _persist_row(
+                                tick_rows.append(_sample_tuple(
                                     host_id, svc_idx,
                                     bool(pr.get("alive")),
                                     _int_or_none(pr.get("rtt_ms")),
                                     pr.get("error"),
                                     ts,
                                     port=port_int,
-                                )
+                                ))
                         per_host_results.setdefault(host_id, []).append(alive)
                         if alive:
                             n_ok += 1
@@ -652,6 +665,7 @@ async def service_sampler_loop() -> None:
                             key = (host_id, svc_idx)
                             if key not in previously_failing:
                                 new_failures.append((target, result))
+                    await asyncio.to_thread(_persist_rows, tick_rows)
                     # Roll up per-host outcomes for the auto-pause +
                     # notification gates. ANY service alive on a host
                     # keeps the host out of the auto-pause counter
@@ -733,36 +747,51 @@ async def service_sampler_loop() -> None:
             raise
 
 
-def bulk_latest_for_hosts(host_ids: list) -> dict:
-    """bulk version of :func:`latest_for_host` for many hosts.
+# The chips to read, as one JSON parameter: `[[host_id, service_idx], ...]`.
+# `_CHIP_H` / `_CHIP_I` pull the two halves out of one json_each row.
+_CHIP_H = "json_extract(j.value, '$[0]')"
+_CHIP_I = "json_extract(j.value, '$[1]')"
+# The chip's newest ROLLUP tick. SQLite answers a MAX over the trailing column
+# of an index whose leading columns are all pinned by equality in ONE seek
+# (`idx_service_samples_chip_port_ts`: host_id, service_idx, port, ts DESC).
+_CHIP_LATEST_TS = (f"(SELECT MAX(ts) FROM service_samples "
+                   f" WHERE host_id = {_CHIP_H} AND service_idx = {_CHIP_I} AND port = 0)")
 
-    Returns ``{host_id: {service_idx: {alive, rtt_ms, ts, error}}}``. Hosts
-    with no rollup rows are absent. ONE SQL query independent of fleet size.
 
-    Used by ``/api/hosts/list``'s bulk loop to replace the per-host correlated
-    subquery (one DB round-trip per host) with a single aggregated read.
+def _chips_param(chips) -> str:
+    return json.dumps([[str(h), int(i)] for h, i in (chips or []) if h])
+
+
+def bulk_latest_for_chips(chips) -> dict:
+    """bulk version of :func:`latest_for_host` for the given chips.
+
+    ``chips`` is an iterable of ``(host_id, service_idx)`` — the configured
+    app chips, i.e. exactly the rows the caller will render. Returns
+    ``{host_id: {service_idx: {alive, rtt_ms, ts, error}}}``; chips with no
+    rollup rows are absent. ONE SQL query.
+
+    **Cost is per CHIP, not per stored row:** one index seek for the chip's
+    newest tick, one primary-key read for that row. The earlier
+    ``GROUP BY host_id, service_idx`` over the hosts' samples walked every
+    rollup row in the retention window — ~350k rows for ~170 probed apps
+    over 7 days, ~70 ms on a desktop and several times that on the
+    production VM, growing with retention.
     """
-    ids = [hid for hid in (host_ids or []) if hid]
-    if not ids:
+    param = _chips_param(chips)
+    if param == "[]":
         return {}
     try:
         with db_conn() as c:
-            ph = ",".join(["?"] * len(ids))
             rows = c.execute(
                 f"SELECT s.host_id, s.service_idx, s.ts, s.alive, s.rtt_ms, s.error "
-                f"FROM service_samples s "
-                f"INNER JOIN (SELECT host_id, service_idx, MAX(ts) AS mts "
-                f"            FROM service_samples "
-                f"            WHERE host_id IN ({ph}) AND port = 0 "
-                f"            GROUP BY host_id, service_idx) m "
-                f"  ON s.host_id = m.host_id "
-                f" AND s.service_idx = m.service_idx "
-                f" AND s.ts = m.mts "
-                f"WHERE s.port = 0",
-                ids,
+                f"FROM json_each(?) j "
+                f"JOIN service_samples s ON s.host_id = {_CHIP_H} "
+                f" AND s.service_idx = {_CHIP_I} AND s.port = 0 "
+                f" AND s.ts = {_CHIP_LATEST_TS}",
+                (param,),
             ).fetchall()
     except (sqlite3.Error, OSError) as e:
-        print(f"[service_sampler] bulk_latest_for_hosts skipped: {e}")
+        print(f"[service_sampler] bulk_latest_for_chips skipped: {e}")
         return {}
     out: dict = {}
     for r in rows:
@@ -779,36 +808,37 @@ def bulk_latest_for_hosts(host_ids: list) -> dict:
 
 
 # noinspection DuplicatedCode
-def bulk_latest_per_port_for_hosts(host_ids: list) -> dict:
-    """bulk version of :func:`latest_per_port_for_host` for many hosts.
+def bulk_latest_per_port_for_chips(chips) -> dict:
+    """bulk version of :func:`latest_per_port_for_host` for the given chips.
 
     Returns ``{(host_id, service_idx): [{port, alive, rtt_ms, ts, error}, ...]}``
-    — one entry per (host, chip) that has multi-port history; absent for
-    chips without per-port samples. ONE SQL query for the whole fleet.
+    — one entry per multi-port chip; absent for single-port chips. ONE SQL
+    query, cost per chip (see :func:`bulk_latest_for_chips`).
+
+    The per-port rows returned are the ones from the chip's newest ROLLUP
+    tick: the sampler writes a multi-port chip's rollup and every per-port
+    row with the same ``ts`` (`service_sampler_loop`), and stamps per-port results
+    on every multi-port probe, up or down. That tick's rows are read by the
+    primary key ``(ts, host_id, service_idx, port)``. A port since removed
+    from the chip has no row at that tick and no longer appears — the
+    previous per-port ``GROUP BY`` kept reporting its last result for the
+    whole retention window.
     """
-    ids = [hid for hid in (host_ids or []) if hid]
-    if not ids:
+    param = _chips_param(chips)
+    if param == "[]":
         return {}
     try:
         with db_conn() as c:
-            ph = ",".join(["?"] * len(ids))
-            # Latest row per (host_id, service_idx, port) via SQLite's
-            # bare-columns-take-the-MAX()-row behaviour — ONE ordered index
-            # scan over idx_service_samples_chip_port_ts (host_id, service_idx,
-            # port, ts DESC), with the ORDER BY satisfied by the index (no temp
-            # b-tree). Replaces the prior self-JOIN against a MAX(ts) subquery
-            # (co-routine + per-row join search + TEMP B-TREE for ORDER BY) that
-            # showed up as a 225-534ms slow_query. Trailing MAX(ts) is only the
-            # aggregate trigger; columns 0-6 are consumed below.
             rows = c.execute(
-                f"SELECT host_id, service_idx, port, ts, alive, rtt_ms, error, MAX(ts) "
-                f"FROM service_samples WHERE host_id IN ({ph}) AND port > 0 "
-                f"GROUP BY host_id, service_idx, port "
-                f"ORDER BY host_id, service_idx, port ASC",
-                ids,
+                f"SELECT s.host_id, s.service_idx, s.port, s.ts, s.alive, s.rtt_ms, s.error "
+                f"FROM json_each(?) j "
+                f"JOIN service_samples s ON s.ts = {_CHIP_LATEST_TS} "
+                f" AND s.host_id = {_CHIP_H} AND s.service_idx = {_CHIP_I} AND s.port > 0 "
+                f"ORDER BY s.host_id, s.service_idx, s.port ASC",
+                (param,),
             ).fetchall()
     except (sqlite3.Error, OSError) as e:
-        print(f"[service_sampler] bulk_latest_per_port_for_hosts skipped: {e}")
+        print(f"[service_sampler] bulk_latest_per_port_for_chips skipped: {e}")
         return {}
     out: dict = {}
     for r in rows:

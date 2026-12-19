@@ -3,8 +3,8 @@
 A route that returns a dict has it passed through ``jsonable_encoder``,
 which visits every value in Python before the JSON is written. For the
 Hosts list (~180 hosts, ~85,000 values) that walk was about 70% of the
-request — ~0.3 s on a desktop, most of the ~1.8 s the request took on the
-Raspberry Pi the app is deployed on. ``json.dumps`` does the same job in C.
+request — ~0.3 s on a desktop, and most of the ~1.8 s the request took on
+the production VM. ``json.dumps`` does the same job in C.
 
 The output matches FastAPI's: compact separators, UTF-8, ``allow_nan=False``
 (a NaN fails exactly as it would through FastAPI's own JSONResponse), and

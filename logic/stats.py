@@ -138,10 +138,21 @@ def seed_stats_cache_from_db() -> int:
 # rows hourly. Runs as a lifespan task.
 # ---------------------------------------------------------------------
 def _snapshot_stats_to_db() -> int:
-    """Write the current _stats_cache into stats_samples. Returns row count."""
+    """Write the current _stats_cache into stats_samples. Returns row count.
+
+    Synchronous; the sampler loop calls the two halves separately so the
+    insert runs in a worker thread (see `_stats_sample_rows`)."""
+    return _insert_stats_rows(_stats_sample_rows())
+
+
+def _stats_sample_rows() -> list:
+    """The current _stats_cache as `stats_samples` rows. Read it ON the event
+    loop — the cache is mutated there — then hand the rows to
+    `_insert_stats_rows` in a worker thread: the insert ran on the loop and
+    took up to ~0.5 s on the production VM's disk, stalling every request."""
     snap = _stats_cache.get("stats") or {}
     if not snap:
-        return 0
+        return []
     ts = time.time()
     # Skip entries seeded from disk by ``seed_stats_cache_from_db`` —
     # they're flagged ``_stale=True`` and have not been overwritten by
@@ -155,6 +166,11 @@ def _snapshot_stats_to_db() -> int:
         for item_id, s in snap.items()
         if s.get("has_stats") and not s.get("_stale")
     ]
+    return rows
+
+
+def _insert_stats_rows(rows: list) -> int:
+    """Insert `_stats_sample_rows` output; returns the row count."""
     if not rows:
         return 0
     with db_conn() as c:
@@ -252,11 +268,12 @@ async def stats_sampler_loop() -> None:
         _tick_ok = True
         _tick_err = ""
         try:
-            n = _snapshot_stats_to_db()
+            n = await asyncio.to_thread(_insert_stats_rows, _stats_sample_rows())
             # Record a DB-size sample (self-throttled to ~daily) so the
             # Stats -> Database growth projection is fit on real history.
+            # File stats + a write: worker thread too.
             try:
-                if _snapshot_db_size_to_db():
+                if await asyncio.to_thread(_snapshot_db_size_to_db):
                     print("[sampler] recorded db-size sample")
             except Exception as db_e:  # noqa: BLE001
                 print(f"[sampler] db-size sample skipped: {db_e}")

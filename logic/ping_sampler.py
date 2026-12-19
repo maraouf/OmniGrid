@@ -128,6 +128,46 @@ def _resolve_default_port() -> int:
         return 443
 
 
+def _is_ping_paused(host_id: str) -> bool:
+    """Whether the operator (or auto-pause) has paused ping for this host.
+    A DB blip reads as "not paused" so the probe still runs. Worker thread."""
+    try:
+        with db_conn() as c:
+            r = c.execute(
+                "SELECT paused FROM host_failure_state "
+                "WHERE host_id=? AND provider=?",
+                (host_id, "ping"),
+            ).fetchone()
+        return bool(r and r[0])
+    except (sqlite3.Error, OSError):
+        return False
+
+
+def _insert_ping_sample(ts: int, host_id: str, result: dict) -> bool:
+    """Write one ``ping_samples`` row; False (logged) when the insert failed.
+    Worker thread."""
+    try:
+        with db_conn() as c:
+            c.execute(
+                "INSERT OR REPLACE INTO ping_samples "
+                "(ts, host_id, alive, rtt_ms, rtt_min_ms, "
+                "rtt_max_ms, loss_pct) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    ts, host_id,
+                    1 if result.get("alive") else 0,
+                    (float(result["rtt_ms"]) if result.get("rtt_ms") is not None else None),
+                    (float(result["rtt_min_ms"]) if result.get("rtt_min_ms") is not None else None),
+                    (float(result["rtt_max_ms"]) if result.get("rtt_max_ms") is not None else None),
+                    float(result.get("loss_pct") or 0.0),
+                ),
+            )
+        return True
+    except Exception as e: # noqa: BLE001
+        print(f"[ping_sampler] {host_id!r} DB insert failed: {e}")
+        return False
+
+
 # noinspection DuplicatedCode,PyTypeChecker
 async def _probe_one(host: dict, sem: asyncio.Semaphore) -> None:
     """Probe one host + write a row + publish SSE.
@@ -150,18 +190,11 @@ async def _probe_one(host: dict, sem: asyncio.Semaphore) -> None:
         from logic.host_metrics_sampler import (
             record_provider_outcome as _rec_pause_outcome,
         )
-        try:
-            from logic.db import db_conn as _dbc
-            with _dbc() as _c:
-                _r = _c.execute(
-                    "SELECT paused FROM host_failure_state "
-                    "WHERE host_id=? AND provider=?",
-                    (host["id"], "ping"),
-                ).fetchone()
-            if _r and _r[0]:
-                return
-        except (sqlite3.Error, OSError):
-            pass  # DB blip — let the probe run
+        # Database work in this function runs in a worker thread — it ran on
+        # the event loop, one read and one commit per host per tick, and on
+        # the VM's disk each commit stalled every request in flight.
+        if await asyncio.to_thread(_is_ping_paused, host["id"]):
+            return
         timeout_s = float(tuning.tuning_int(_Tunable.PING_PROBE_TIMEOUT_SECONDS))
         ping_pause_rounds = tuning.tuning_int(_Tunable.PING_FAILURE_PAUSE_ROUNDS)
         sampler_error: str = ""
@@ -200,26 +233,10 @@ async def _probe_one(host: dict, sem: asyncio.Semaphore) -> None:
         else:
             await _rec_pause_outcome(host["id"], "ping", True)
         ts = int(time.time())
-        try:
-            with db_conn() as c:
-                c.execute(
-                    "INSERT OR REPLACE INTO ping_samples "
-                    "(ts, host_id, alive, rtt_ms, rtt_min_ms, "
-                    "rtt_max_ms, loss_pct) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        ts, host["id"],
-                        1 if result.get("alive") else 0,
-                        (float(result["rtt_ms"]) if result.get("rtt_ms") is not None else None),
-                        (float(result["rtt_min_ms"]) if result.get("rtt_min_ms") is not None else None),
-                        (float(result["rtt_max_ms"]) if result.get("rtt_max_ms") is not None else None),
-                        float(result.get("loss_pct") or 0.0),
-                    ),
-                )
-        except Exception as e: # noqa: BLE001
-            print(f"[ping_sampler] {host['id']!r} DB insert failed: {e}")
+        if not await asyncio.to_thread(_insert_ping_sample, ts, host["id"], result):
             return
-        # SSE — publish once per insert. Payload is intentionally
+        # SSE — publish once per insert, from the event loop (the
+        # subscribers' queues are asyncio objects). Payload is intentionally
         # tiny; the SPA refetches the relevant window via
         # /api/hosts/{id}/ping/history when it sees this event AND the
         # host's drawer is open in Live mode. Cheap.

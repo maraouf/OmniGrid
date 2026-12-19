@@ -424,14 +424,35 @@ is_provider_paused = _is_provider_paused
 async def api_hosts_list(force: bool = False):
     """`/api/hosts/list` — the payload from `hosts_list_payload`, serialised
     by `fast_json_response`: FastAPI's own per-value encoding of this
-    ~85,000-value body was most of the request on the deployed Pi. In-process
-    callers (the Telegram AI) call `hosts_list_payload` for the dict."""
+    ~85,000-value body was most of the request in production. In-process
+    callers (the Telegram AI) call `hosts_list_payload` for the dict.
+
+    The response carries a `Server-Timing` header with the time each phase
+    took inside the handler (state / snapshots / failures / ports / http /
+    apps / rows / encode / total, in ms). Compare `total` with what the
+    client measured: a large gap is time the request spent waiting for the
+    event loop, not time this route spent working."""
     from logic.json_response import fast_json_response
-    return fast_json_response(await hosts_list_payload(force))
+    t0 = time.perf_counter()
+    timings: list = []
+    payload = await hosts_list_payload(force, timings=timings)
+    t1 = time.perf_counter()
+    resp = fast_json_response(payload)
+    t2 = time.perf_counter()
+    timings.append(("encode", (t2 - t1) * 1000.0))
+    timings.append(("total", (t2 - t0) * 1000.0))
+    resp.headers["Server-Timing"] = server_timing_header(timings)
+    return resp
+
+
+def server_timing_header(timings: list) -> str:
+    """`[(name, ms), ...]` → a `Server-Timing` header value
+    (`state;dur=1.2, rows;dur=40.5`)."""
+    return ", ".join(f"{name};dur={ms:.1f}" for name, ms in timings)
 
 
 # noinspection PyTypeChecker,PyUnresolvedReferences
-async def hosts_list_payload(force: bool = False) -> dict:
+async def hosts_list_payload(force: bool = False, timings: Optional[list] = None) -> dict:
     """Skeleton endpoint — curated host list + global state, NO
     per-host probes. Paired with /api/hosts/one/{id} for progressive
     loading: the SPA paints rows immediately from this response, then
@@ -464,7 +485,18 @@ async def hosts_list_payload(force: bool = False) -> dict:
     desired. Warm-cache calls keep the synchronous path — instant
     anyway, and ``state.errors`` / ``state.active`` reflect the latest
     probe.
+
+    ``timings``, when given, receives ``(phase, ms)`` pairs for the route's
+    ``Server-Timing`` header.
     """
+    _mark = [time.perf_counter()]
+
+    def _phase(name: str) -> None:
+        if timings is not None:
+            now = time.perf_counter()
+            timings.append((name, (now - _mark[0]) * 1000.0))
+            _mark[0] = now
+
     from logic.gather import (
         load_host_snapshots as _load_snaps,
         apply_host_snapshot_fallback as _fallback,
@@ -556,6 +588,7 @@ async def hosts_list_payload(force: bool = False) -> dict:
             state = await _get_host_provider_state(force=force)
             hub_probing = False
     any_enabled = bool(state["active"])
+    _phase("state")
 
     # Load every snapshot once per request — cheap (single SQLite read,
     # ~ms) and amortised across the N curated rows. Build a dict keyed
@@ -568,6 +601,7 @@ async def hosts_list_payload(force: bool = False) -> dict:
         # Snapshot table not yet migrated, or DB temporarily unavailable
         # — degrade gracefully to "no fallback data".
         snapshots = {}
+    _phase("snapshots")
 
     # Bulk-prefetch port-scan / http-probe / service-sample data for the
     # entire enabled fleet in a few SQL reads (one per sample table) so the
@@ -591,27 +625,42 @@ async def hosts_list_payload(force: bool = False) -> dict:
     # Whole-host failure state for every host in one query; None → the row
     # builder reads per host.
     _bulk_failures = _bulk_failure_states()
+    _phase("failures")
+    # App chips are identified by POSITION in the host's `services` array —
+    # the same `(host_id, service_idx)` key the sampler writes and
+    # `_shape_host_apps` reads. Reading exactly the configured chips makes
+    # the latest-sample reads cost per chip rather than per stored sample.
+    _bulk_chips = [
+        (h["id"], idx)
+        for h in curated
+        if h.get("enabled", True) and (h.get("id") or "").strip()
+        and isinstance(h.get("services"), list)
+        for idx in range(len(h["services"]))
+    ]
     if _bulk_ids:
         try:
             _bulk_ports = bulk_detected_ports(_bulk_ids)
             _bulk_ports_ok = True
         except Exception as e:  # noqa: BLE001
             print(f"[hosts/list] bulk_detected_ports failed: {e}")
+        _phase("ports")
         try:
             from logic.host_http_sampler import bulk_latest_for_hosts as _http_bulk
             _bulk_http_latest = _http_bulk(_bulk_ids)
             _bulk_http_ok = True
         except Exception as e:  # noqa: BLE001
             print(f"[hosts/list] bulk http latest failed: {e}")
+        _phase("http")
         try:
             from logic.service_sampler import (
-                bulk_latest_for_hosts as _svc_bulk,
-                bulk_latest_per_port_for_hosts as _svc_pp_bulk,
+                bulk_latest_for_chips as _svc_bulk,
+                bulk_latest_per_port_for_chips as _svc_pp_bulk,
             )
-            _bulk_apps_latest = _svc_bulk(_bulk_ids)
-            _bulk_apps_per_port = _svc_pp_bulk(_bulk_ids)
+            _bulk_apps_latest = _svc_bulk(_bulk_chips)
+            _bulk_apps_per_port = _svc_pp_bulk(_bulk_chips)
         except Exception as e:  # noqa: BLE001
             print(f"[hosts/list] bulk service-samples failed: {e}")
+        _phase("apps")
 
     hosts = []
     for h in curated:
@@ -716,6 +765,7 @@ async def hosts_list_payload(force: bool = False) -> dict:
             _apps_per_port_map=_bulk_apps_per_port,
             _failure_states=_bulk_failures,
         ))
+    _phase("rows")
     agg_error = "; ".join(f"{k}: {v}" for k, v in state["errors"].items()) or None
     return {
         "configured": bool(state["active"]),

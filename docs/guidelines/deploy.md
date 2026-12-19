@@ -566,7 +566,7 @@ Watch the run. Expected behaviour:
    1. Confirms `docker info` reports `Swarm.LocalNodeState == active`.
    2. Reads previous version from `/api/version`, increments PATCH, computes `NEW`.
    3. Runs `docker build --pull --build-arg VERSION=$NEW -t omnigrid:latest -t omnigrid:$NEW .`
-      (cold builds on the Pi take ~3–8 min; layer-cached static-only iterations ~10–30 s).
+      (cold builds on the manager take ~3–8 min; layer-cached static-only iterations ~10–30 s).
    4. `docker stack deploy --resolve-image=always --compose-file docker-compose.yml omnigrid`.
    5. Resolves the service name (auto-discovered via `label=com.docker.stack.namespace=omnigrid`).
    6. `docker service update --force --image omnigrid:$NEW <service>`. The version-tagged
@@ -582,7 +582,7 @@ Watch the run. Expected behaviour:
 5. **Cleanup SSH key** — always runs, removes `deploy_key`.
 6. **Apprise notifications** — success on green, failure on any red step.
 
-Total pipeline: cold first build ~3–8 min on a Pi, ~30 s thereafter (layer cache holds for
+Total pipeline: cold first build ~3–8 min on the manager, ~30 s thereafter (layer cache holds for
 deps + static assets). Service downtime during `--force` rolling update: ~5–15 s (single
 replica rolling restart with `order: start-first`).
 

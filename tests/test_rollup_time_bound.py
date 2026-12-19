@@ -135,10 +135,13 @@ def test_a_down_chip_keeps_its_series(db):
     """Guards the distinction the cost above turns on — if a failed probe ever
     stopped writing a row, this bound would start hiding live failures."""
     import inspect
-    src = inspect.getsource(ss._persist_row)
+    # `_sample_tuple` shapes every row both writers store (`_persist_row` for
+    # a manual probe, `_persist_rows` for a sampler tick).
+    src = inspect.getsource(ss._sample_tuple)
     assert "1 if alive else 0" in src, (
-        "_persist_row no longer records failed probes as rows; the time bound "
+        "_sample_tuple no longer records failed probes as rows; the time bound "
         "would then hide a chip that is actively failing, not just a dormant one")
+    assert ss._sample_tuple("h", 0, False, None, "refused", 1)[4] == 0
 
 
 def test_both_rollups_carry_the_bound():

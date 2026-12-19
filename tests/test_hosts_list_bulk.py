@@ -67,6 +67,7 @@ callers.clear()
 r = c.get("/api/hosts/list")
 rows = {h["id"]: h for h in r.json()["hosts"]}
 print(json.dumps({"status": r.status_code, "callers": callers,
+                  "timing": r.headers.get("server-timing") or "",
                   "h05_ports": [p["port"] for p in rows["h05"].get("detected_ports") or []],
                   "h07_paused": rows["h07"].get("sampling_paused")}))
 '''
@@ -91,3 +92,11 @@ def test_the_hosts_list_does_bulk_reads_not_one_per_host(tmp_path):
     # The bulk paths still deliver the data.
     assert res["h05_ports"] == [22]
     assert res["h07_paused"] is True
+    # Server-Timing names every phase, in order, each with a duration —
+    # it is how the live route's time is split without shell access.
+    phases = [p.strip().split(";dur=") for p in res["timing"].split(",")]
+    assert [p[0] for p in phases] == ["state", "snapshots", "failures", "ports", "http", "apps",
+                                      "rows", "encode", "total"], res["timing"]
+    assert all(float(p[1]) >= 0 for p in phases)
+    total = float(phases[-1][1])
+    assert sum(float(p[1]) for p in phases[:-1]) <= total + 1.0
