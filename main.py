@@ -1180,6 +1180,7 @@ async def _lifespan(_app: FastAPI):
     try:
         yield
     finally:
+        await _wind_down_ops()
         # Cancel in reverse-start order. Each cancel + await is wrapped so
         # one failing shutdown step can't starve the next one.
         # `seed_task` removed from this tuple — `_seed_caches_bg`
@@ -1195,6 +1196,17 @@ async def _lifespan(_app: FastAPI):
             except Exception as e:  # noqa: BLE001
                 print(f"[lifespan] shutdown error: {e}")
         release_database()
+
+
+async def _wind_down_ops(limit_s: float = 15.0) -> None:
+    """Let the operations a shutdown cuts off save their History row and remove
+    their download job, or put the old container back."""
+    from logic import ops as _live
+    for task in list(_BACKGROUND_TASKS):
+        task.cancel()
+    deadline = time.monotonic() + limit_s
+    while time.monotonic() < deadline and any(o.status == "running" for o in list(_live.ops.values())):
+        await asyncio.sleep(0.1)
 
 
 def _bootstrap_admin_if_needed() -> None:
@@ -1585,6 +1597,17 @@ def spawn_background_task(coro, *, label: str = ""):
 
     task.add_done_callback(_on_done)
     return task
+
+
+async def run_op(handler, op, *args, **kwargs) -> None:
+    """Run an operation in a task of its own; every route starts its handler
+    through this (``bg.add_task(run_op, handler, op, …)``).
+
+    Inside the request's task, a shutdown cancels every wait the handler makes,
+    those of its own clean-up included, so a container swap could not put the
+    old container back. Here it is cancelled once, by ``_wind_down_ops``.
+    """
+    await asyncio.shield(spawn_background_task(handler(op, *args, **kwargs), label=f"op {op.op_type}"))
 
 
 # ============================================================================
@@ -2013,7 +2036,7 @@ async def api_update_stack(
             break
     op = new_op("update_stack", str(stack_id), name,
                 target_stack=name, actor=_actor_from(request))
-    bg.add_task(_do_update_stack, op, stack_id)
+    bg.add_task(run_op, _do_update_stack, op, stack_id)
     return {"op_id": op.id}
 
 
@@ -2031,7 +2054,7 @@ async def api_update_docker_stack(
         raise HTTPException(400, "node_id and project are required")
     op = new_op("update_stack", f"{node_id}:{project}", project,
                 target_stack=project, actor=_actor_from(request))
-    bg.add_task(_do_update_stack_direct, op, node_id, project)
+    bg.add_task(run_op, _do_update_stack_direct, op, node_id, project)
     return {"op_id": op.id}
 
 
@@ -2098,7 +2121,7 @@ async def api_update_container_retag_latest(
     name, stack = _item_context(container_id)
     op = new_op("update_container", container_id, name,
                 target_stack=stack, actor=_actor_from(request))
-    bg.add_task(_ops_mod.do_retag_container_to_latest, op, container_id, new_tag)
+    bg.add_task(run_op, _ops_mod.do_retag_container_to_latest, op, container_id, new_tag)
     return {"op_id": op.id, "new_tag": new_tag}
 
 

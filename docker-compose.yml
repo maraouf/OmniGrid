@@ -72,6 +72,8 @@ services:
     networks:
       - omnigrid
 
+    # Time to close open pages and record a job that was still running.
+    stop_grace_period: 30s
     healthcheck:
       # Tolerant on purpose: /api/healthz is a trivial in-memory response, so
       # it only fails when the single event loop is momentarily blocked (the

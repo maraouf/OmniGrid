@@ -56,6 +56,7 @@ from main import (  # noqa: E402,F401 — explicit for IDE; runtime via the * ab
     Tunable,
     _actor_from,
     _cache,
+    run_op,
     _do_prune_node,
     _do_remove_container,
     _do_restart_container,
@@ -175,7 +176,7 @@ async def api_update_stack_retag_latest(
     op = new_op("update_stack", str(stack_id), name,
                 target_stack=name, actor=_actor_from(request))
     bg.add_task(
-        _do_update_stack, op, stack_id,
+        run_op, _do_update_stack, op, stack_id,
         retag_to_latest=True,
         target_image_repo=body.image_repo,
         new_tag=new_tag,
@@ -192,7 +193,7 @@ async def api_update_container(
     name, stack = _item_context(container_id)
     op = new_op("update_container", container_id, name,
                 target_stack=stack, actor=_actor_from(request))
-    bg.add_task(_do_update_container, op, container_id)
+    bg.add_task(run_op, _do_update_container, op, container_id)
     return {"op_id": op.id}
 
 
@@ -205,7 +206,7 @@ async def api_restart_service(
     name, stack = _item_context(service_id)
     op = new_op("restart_service", service_id, name,
                 target_stack=stack, actor=_actor_from(request))
-    bg.add_task(_do_restart_service, op, service_id)
+    bg.add_task(run_op, _do_restart_service, op, service_id)
     return {"op_id": op.id}
 
 
@@ -223,7 +224,7 @@ async def api_rollback_service(
     name, stack = _item_context(service_id)
     op = new_op("rollback_service", service_id, name,
                 target_stack=stack, actor=_actor_from(request))
-    bg.add_task(_do_rollback_service, op, service_id)
+    bg.add_task(run_op, _do_rollback_service, op, service_id)
     return {"op_id": op.id}
 
 
@@ -274,7 +275,7 @@ async def api_rollback_service_to_image(
     name, stack = _item_context(service_id)
     op = new_op("rollback_service", service_id, name,
                 target_stack=stack, actor=_actor_from(request))
-    bg.add_task(_ops_mod.do_rollback_to_image, op, service_id, digest,
+    bg.add_task(run_op, _ops_mod.do_rollback_to_image, op, service_id, digest,
                 background_fetch=body.background_fetch)
     return {"op_id": op.id}
 
@@ -288,7 +289,7 @@ async def api_restart_container(
     name, stack = _item_context(container_id)
     op = new_op("restart_container", container_id, name,
                 target_stack=stack, actor=_actor_from(request))
-    bg.add_task(_do_restart_container, op, container_id)
+    bg.add_task(run_op, _do_restart_container, op, container_id)
     return {"op_id": op.id}
 
 
@@ -301,7 +302,7 @@ async def api_remove_container(
     name, stack = _item_context(container_id)
     op = new_op("remove_container", container_id, name,
                 target_stack=stack, actor=_actor_from(request))
-    bg.add_task(_do_remove_container, op, container_id)
+    bg.add_task(run_op, _do_remove_container, op, container_id)
     return {"op_id": op.id}
 
 
@@ -349,7 +350,7 @@ async def api_cleanup_overlay_network(
     name, stack = _item_context(service_id)
     op = new_op("cleanup_overlay_network", service_id, name,
                 target_stack=stack, actor=_actor_from(request))
-    bg.add_task(_do_cleanup_overlay_network, op, subnet, service_id)
+    bg.add_task(run_op, _do_cleanup_overlay_network, op, subnet, service_id)
     return {"ok": True, "op_id": op.id}
 
 
@@ -745,7 +746,7 @@ async def api_swarm_restart_agent(
     # fills in the real values as part of the op's logged steps.
     op = new_op("restart_swarm_agent", "", "<portainer-agent>",
                 actor=_actor_from(request))
-    bg.add_task(_do_restart_swarm_agent, op)
+    bg.add_task(run_op, _do_restart_swarm_agent, op)
     return {"op_id": op.id}
 
 
@@ -771,7 +772,7 @@ async def api_prune_node(
         "prune_node", hostname, hostname,
         actor=_actor_from(request),
     )
-    bg.add_task(_do_prune_node, op, hostname)
+    bg.add_task(run_op, _do_prune_node, op, hostname)
     return {"op_id": op.id}
 
 

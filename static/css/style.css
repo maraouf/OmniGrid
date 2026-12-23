@@ -1266,6 +1266,11 @@ button:disabled {
   color: var(--text-on-primary);
 }
 
+.og-op-phase > .spin,
+.og-op-bar {
+  flex-shrink: 0;
+}
+
 /* Layer progress under a running op chip's text: a thin bar sized by `--w`,
    drawn only while the fetch reports layer counts. */
 .og-op-bar {
@@ -15913,6 +15918,33 @@ a.apps-port-pill--link:hover .apps-port-num {
 
   .ptable-list .cell-chev {
     order: 1;
+  }
+
+  /* What is happening to the row gets a line of its own under the name, and
+     while it runs the row's button is gone: the label already says it. */
+  .ptable-list .cell-main > .flex:has(> span > .og-op-phase:not([style*='none'])) {
+    flex-wrap: wrap;
+  }
+
+  .ptable-list .cell-main > .flex:has(> span > .og-op-phase:not([style*='none'])) > .row-open-btn {
+    max-width: calc(100% - 96px);
+  }
+
+  .ptable-list .cell-main > .flex > span:has(> .og-op-phase:not([style*='none'])) {
+    flex: 1 0 100%;
+    order: 1;
+  }
+
+  .og-op-phase {
+    max-width: 100%;
+    white-space: normal;
+  }
+
+  /* The percentage is in the text. */
+  .og-op-bar,
+  .ptable-list tr:has(.og-op-phase.pill-info:not([style*='none'])) .cell-action,
+  .node-item:has(.og-op-phase:not([style*='none'])) > .pill {
+    display: none;
   }
 
   .ptable-list .cell-state:not(:has(> .pill:not([style*='none']), > div > .pill:not([style*='none']))) {

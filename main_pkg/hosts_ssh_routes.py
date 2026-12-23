@@ -69,6 +69,7 @@ from main import (  # noqa: E402,F401,F811
     AdminUser,
     Request,
     db_conn,
+    run_op,
     get_setting,
     Settings,
     tuning,
@@ -1377,7 +1378,7 @@ async def api_host_reboot(
     from logic.ops_extras import do_reboot_host as _do_reboot  # noqa: PLC0415
     hosts, _matched, label = _resolve_curated_host_or_404(host_id)
     op = _new_op("host_reboot", host_id, label, actor=_actor_from(request))
-    bg.add_task(_do_reboot, op, host_id, hosts, timeout=15.0)
+    bg.add_task(run_op, _do_reboot, op, host_id, hosts, timeout=15.0)
     return {
         "ok": True,
         "op_id": op.id,
@@ -1430,7 +1431,7 @@ async def api_host_os_update(
     hosts, _matched, label = _resolve_curated_host_or_404(host_id)
     op = _new_op("host_update", host_id, label,
                  actor=_actor_from(request))
-    bg.add_task(_do_host_update, op, host_id, hosts,
+    bg.add_task(run_op, _do_host_update, op, host_id, hosts,
                 firmware=bool(body.firmware), reboot=bool(body.reboot))
     detail = f"OS update started on {label}"
     if body.firmware:
@@ -1482,7 +1483,7 @@ async def api_host_interface_bounce(
     secs = max(1, min(600, int(secs)))
     fs = _ssh.resolve_interface_failsafe(host_id, hosts)
     op = _new_op("interface_bounce", host_id, label, actor=_actor_from(request))
-    bg.add_task(_do_bounce, op, host_id, iface, hosts, down_seconds=float(secs))
+    bg.add_task(run_op, _do_bounce, op, host_id, iface, hosts, down_seconds=float(secs))
     return {
         "op_id": op.id, "label": label, "interface": iface, "down_seconds": secs,
         "failsafe": bool(fs.get("enabled")),

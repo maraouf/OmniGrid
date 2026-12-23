@@ -80,4 +80,7 @@ EXPOSE 8088
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
   CMD python -c "import urllib.request;urllib.request.urlopen('http://localhost:8088/api/healthz',timeout=3)" || exit 1
 
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8088", "--workers", "1"]
+# Open pages hold a live connection that never ends by itself. Without the limit
+# the server waits for them until Docker kills it, and a job that was running
+# leaves no trace. Keep it well under `stop_grace_period` in docker-compose.yml.
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8088", "--workers", "1", "--timeout-graceful-shutdown", "3"]

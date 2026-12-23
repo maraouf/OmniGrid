@@ -734,6 +734,13 @@ per-file bind mount on the host. Under the image-build model that file lives INS
 and isn't writable from inside the container; the equivalent workflow is to build a new image
 with the desired `--build-arg VERSION=...` and force-update the service onto it.
 
+## Deploying while an update is running
+
+A deploy restarts OmniGrid, and an operation it cuts off is not resumed: check that nothing is
+running before you push. The old container has 30 s (`stop_grace_period`) to record the operation
+in History as interrupted, remove its download job and put back a container it was replacing.
+Start the operation again afterwards.
+
 ## Apply Swarm update-config without redeploying the stack
 
 `docker-compose.yml` has been updated with a zero-downtime rolling-update config

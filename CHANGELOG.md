@@ -211,6 +211,8 @@ this whole block to `[X.Y.0]` and adds a fresh empty `[Unreleased]` above.
 ### Fixed
 
 - **Save in Admin → Hosts stores your changes once.** The page froze for a moment after a save, and each extra press in that time stored the whole list again, so a few presses left many "Update hosts config" entries in History. Saving with nothing changed now says "Everything is already saved." and stores nothing, and each History entry names the hosts that were added, removed or changed.
+- **A job cut off by an OmniGrid restart is no longer lost.** Open pages kept the old version from shutting down properly, so it was killed: an update that was running left no History entry and its download job stayed behind. It now shows in History as interrupted, the download job is removed, and a container that was being replaced is put back.
+- **On a phone, a running update no longer hides the name of what it updates.** The progress label has its own line under the name, on Stacks, Services and Nodes, and no longer runs under the button.
 - **On a phone, messages no longer cover the Save button.** They now appear below the header. The next tap used to land on the message's copy button.
 - **An app whose check is switched off is no longer "degraded".** It reads "not checked", says why, and doesn't count in the red badge on Apps. An app is degraded only when some of its instances are down and others are up.
 - **qBittorrent 5.2 and newer show their data again.** They answer a successful login in a new way that OmniGrid took for a failure.
