@@ -1228,6 +1228,8 @@ async def get_remote_digest(client: httpx.AsyncClient, image: str) -> Optional[s
                 digest = r.headers.get("docker-content-digest")
         if digest is None:
             metrics.REGISTRY_ERRORS.labels(registry=_classify_registry(reg)).inc()
+            print(f"[digest] warning: {image}: the registry answered HTTP {r.status_code}"
+                  + (" without a digest" if r.status_code == 200 else ""))
         elif _ttl > 0:
             # Cache SUCCESS only — never store a None (transient failure).
             _digest_cache[_ck] = (digest, time.time())
@@ -1236,12 +1238,17 @@ async def get_remote_digest(client: httpx.AsyncClient, image: str) -> Optional[s
         raise
     except Exception as e: # noqa: BLE001
         metrics.REGISTRY_ERRORS.labels(registry=_classify_registry(reg)).inc()
-        print(f"[digest] {image}: {e}")
+        print(f"[digest] warning: {image}: {_reason(e)}")
         return None
     finally:
         if _own_client is not None:
             await _own_client.aclose()
         metrics.REGISTRY_LATENCY.labels(registry=_classify_registry(reg)).observe(time.monotonic() - _t0)
+
+
+def _reason(e: BaseException) -> str:
+    """Why a registry call failed. A timeout carries no text of its own."""
+    return f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
 
 
 def normalize_platform(os_name: str, arch: str, variant: str = "") -> str:
@@ -1303,7 +1310,7 @@ async def _index_platform_map(client: "httpx.AsyncClient", reg: str, repo: str,
     except (asyncio.CancelledError, KeyboardInterrupt):
         raise
     except Exception as e:  # noqa: BLE001
-        print(f"[digest] index {repo}@{digest[:19]}: {e}")
+        print(f"[digest] warning: index {repo}@{digest[:19]}: {_reason(e)}")
         return None
     entries = body.get("manifests")
     if not isinstance(entries, list) or not entries:

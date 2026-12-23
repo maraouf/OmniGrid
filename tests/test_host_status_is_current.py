@@ -68,3 +68,26 @@ sql("UPDATE host_snapshots SET data = ?", json.dumps(data)); gather.forget_cache
 for _ in range(2):
     assert "host_uptime_s" not in status(state())[1]
 ''')
+
+
+def test_the_list_does_not_call_a_silent_host_up(tmp_path):
+    run_isolated(tmp_path, _SETUP + r'''
+from logic import reachability
+def listed():
+    hr._invalidate_provider_state_cache()
+    return c.get("/api/hosts/list").json()["hosts"][0]["status"]
+def pinged(alive, ago=10):
+    sql("DELETE FROM ping_samples")
+    sql("INSERT INTO ping_samples(ts, host_id, alive) VALUES (?, 'h1', ?)", int(time.time()) - ago, alive)
+    reachability._cache.update(ts=time.time(), map=reachability._build(time.time()), building=False)
+pinged(1); assert listed() == "up"
+pinged(0); assert listed() == "down"
+# A ping round is recorded as done whether or not the host answered it.
+sql("INSERT INTO host_provider_last_ok(host_id, provider, last_ok_ts) VALUES ('h1','ping',?)", int(time.time()))
+assert listed() == "down"
+# Ping is blocked, but the agent still reports.
+sql("INSERT INTO host_provider_last_ok(host_id, provider, last_ok_ts) VALUES ('h1','beszel',?)", int(time.time()))
+assert listed() == "up"
+# An old failure says nothing about now.
+sql("DELETE FROM host_provider_last_ok"); pinged(0, ago=86400); assert listed() == "up"
+''')

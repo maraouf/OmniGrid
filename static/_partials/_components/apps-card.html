@@ -149,7 +149,7 @@
           <span class="apps-card-status whitespace-nowrap"
                 :aria-label="appsChipAriaLabel(app)">
             <span class="apps-card-status-dot" aria-hidden="true"></span>
-            <span x-text="(t('apps.status_' + app.status) || app.status)"></span>
+            <span x-text="appStatusLabel(app)"></span>
           </span>
           <button type="button" x-show="isAdmin() && appsProbeTargetCount(app)"
                   class="apps-card-action-pill whitespace-nowrap"
@@ -244,13 +244,13 @@
                 <div class="apps-card-instance-row">
             <span class="apps-card-dot"
                   :class="'apps-card-dot--' + inst.status"
-                  :title="t('apps.status_' + inst.status) || inst.status"
+                  :title="appStatusLabel(inst)"
                   aria-hidden="true"></span>
                   <!-- Visually-hidden status so a screen reader announces every
                        instance's state (the colour dot is aria-hidden; an "up"
                        instance otherwise had no announced status — only the
                        gated reason line carries it for degraded/down). -->
-                  <span class="sr-only" x-text="t('apps.status_' + inst.status) || inst.status"></span>
+                  <span class="sr-only" x-text="appStatusLabel(inst)"></span>
                   <span class="apps-card-instance-host"
                         :title="appsInstanceHostTitle(inst)"
                         x-text="inst.host_address || inst.host_id"></span>

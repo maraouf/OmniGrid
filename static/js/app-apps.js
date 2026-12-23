@@ -2969,12 +2969,15 @@ export default {
           host_label: inst.host_label || '',
           host_address: inst.host_address || hid,
           last_probe: inst.last_probe,
+          probe_enabled: inst.probe_enabled,
           port_results: inst.port_results,
           ports: inst.ports || [],
         });
       }
     }
-    const rank = {up: 0, unknown: 1, degraded: 2, down: 3};
+    // No result yet, or no check at all, says nothing about the host: it only
+    // counts when no other app here has a result.
+    const rank = {unknown: 0, up: 1, degraded: 2, down: 3};
     // Primary (lowest) port for an app entry — from the chip's configured
     // probe.ports, else its probed port_results. Drives the port-ascending
     // sort within each host group (apps with no resolvable port sink last).
@@ -2998,7 +3001,7 @@ export default {
     };
     const groups = order.map((hid) => {
       const g = byHost[hid];
-      let worst = 'up';
+      let worst = 'unknown';
       let up = 0;
       for (const a of g.apps) {
         if ((rank[a.status] || 0) > (rank[worst] || 0)) {
@@ -3008,7 +3011,7 @@ export default {
           up++;
         }
       }
-      g.status = g.apps.length ? worst : 'unknown';
+      g.status = worst;
       g.up_count = up;
       g.app_count = g.apps.length;
       g.apps.sort((a, b) => {

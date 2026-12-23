@@ -55,6 +55,22 @@ export default {
     return 'pill-muted';
   },
 
+  // The word for the status of an app, one instance, a host's group of apps or
+  // a host's app chip. One without a result because every check is switched off
+  // reads "not checked", not "unknown".
+  appStatusLabel(x) {
+    const status = (x && x.status) || 'unknown';
+    if (status === 'unknown') {
+      const checks = (x && (x.instances || x.apps)) || [x];
+      // A host's chip carries its check settings, the others only the flag.
+      const off = i => !!i && (i.probe ? !i.probe.enabled : i.probe_enabled === false);
+      if (checks.length && checks.every(off)) {
+        return this.t('apps.status_not_checked');
+      }
+    }
+    return this.t('apps.status_' + status) || status;
+  },
+
   // Diagnosis reason for a non-up Apps instance — answers "why is this
   // degraded / down?" at a glance. Prefers a specific failing port's
   // error (multi-port chips), then the chip-level rollup error, then a
@@ -65,6 +81,9 @@ export default {
   appsInstanceReason(inst) {
     if (!inst || inst.status === 'up') {
       return '';
+    }
+    if (inst.status === 'unknown' && inst.probe_enabled === false) {
+      return this.t('apps.reason_probe_off');
     }
     if (inst.status === 'unknown') {
       return this.t('apps.reason_no_probe') || 'No probe result yet';
@@ -146,7 +165,7 @@ export default {
   // so locales control the separator; rtt is appended via the latency key.
   appsChipTitle(app) {
     const name = (app && (app.name || (app.catalog && app.catalog.name))) || '';
-    const status = this.t('apps.status_' + (app && app.status)) || (app && app.status) || '';
+    const status = this.appStatusLabel(app);
     let s = this.t('apps.chip_tooltip', {name, status}) || (name + ' — ' + status);
     const rtt = app && app.last_probe && app.last_probe.rtt_ms;
     if (rtt != null) {
@@ -159,7 +178,7 @@ export default {
   // a screen-reader announcement).
   appsChipAriaLabel(app) {
     const name = (app && (app.name || (app.catalog && app.catalog.name))) || '';
-    const status = this.t('apps.status_' + (app && app.status)) || (app && app.status) || '';
+    const status = this.appStatusLabel(app);
     return this.t('apps.chip_tooltip', {name, status}) || (name + ' — ' + status);
   },
 

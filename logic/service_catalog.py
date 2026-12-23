@@ -1712,14 +1712,12 @@ def list_apps(force_refresh: bool = False) -> list[dict[str, Any]]:
         grp["up_count"] = up
         grp["down_count"] = down
         grp["unknown_count"] = unknown
-        if total == 0:
-            grp["status"] = "unknown"
-        elif down == 0 and unknown == 0:
-            grp["status"] = "up"
-        elif up == 0 and down > 0:
-            grp["status"] = "down"
+        # An instance without a result (its check is switched off, or has not
+        # run yet) is not a failure, so it never makes an app "degraded".
+        if down:
+            grp["status"] = "degraded" if up else "down"
         else:
-            grp["status"] = "degraded"
+            grp["status"] = "up" if up else "unknown"
         out.append(grp)
     out.sort(key=lambda g: g["name"].lower())
     _LIST_APPS_CACHE["ts"] = _time.time()

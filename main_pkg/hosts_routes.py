@@ -2005,6 +2005,25 @@ def api_hosts_config_get(_u: AdminUser):
             "port_scan_failing": _port_scan_failing_ids()}
 
 
+def _hosts_config_changes(before: list[dict], after: list[dict]) -> str:
+    """Which hosts a save added, removed or changed, for its History entry.
+
+    Names only: the rows hold credentials. ``""`` when the list is the same.
+    """
+    old = {str(h["id"]): h for h in before if h.get("id")}
+    new = {str(h["id"]): h for h in after if h.get("id")}
+    parts = []
+    for verb, ids in (
+        ("added", [i for i in new if i not in old]),
+        ("removed", [i for i in old if i not in new]),
+        ("changed", [i for i in new if i in old and new[i] != old[i]]),
+    ):
+        if ids:
+            more = f" (+{len(ids) - 10} more)" if len(ids) > 10 else ""
+            parts.append(f"{verb}: {', '.join(ids[:10])}{more}")
+    return "; ".join(parts)
+
+
 @app.post("/api/hosts/config")
 async def api_hosts_config_set(
     body: dict,
@@ -2019,8 +2038,10 @@ async def api_hosts_config_set(
     """
     hosts = body.get("hosts")
     hosts = hosts if isinstance(hosts, list) else []
-    _carry_stored_host_fields(hosts, _load_hosts_config())
+    stored = _load_hosts_config()
+    _carry_stored_host_fields(hosts, stored)
     saved = _save_hosts_config(hosts)
+    changes = _hosts_config_changes(stored, saved)
     _cache["ts"] = 0  # force next gather to pick up new mappings
     # Host-config rows feed provider name resolution (beszel_name /
     # pulse_name / webmin_name aliases). Drop the provider state cache
@@ -2050,13 +2071,8 @@ async def api_hosts_config_set(
         print(f"[hosts] host_provider_config cache invalidate failed: {e}")
     # Audit row — full-replace of the curated host list is the single
     # largest operator-visible mutation in the app (provider mappings,
-    # SNMP credentials, ping toggles). The message carries the row
-    # count so the History pane gives a hint about the size of the change
-    # without dumping the JSON. Diff-stats (added / removed / modified)
-    # are deliberately deferred — they'd need a snapshot of the
-    # pre-save list, which doubles the query cost on every Save; the
-    # row-count signal is enough for "did the operator save anything
-    # surprising?" triage.
+    # SNMP credentials, ping toggles). The message names the hosts that
+    # changed; a save that changed nothing says so.
     try:
         with db_conn() as c:
             _ops_mod.write_admin_audit(
@@ -2065,7 +2081,7 @@ async def api_hosts_config_set(
                 target_name=f"{len(saved)} row(s)",
                 actor=_u.username or schedules.UNKNOWN_ACTOR,
                 message=f"hosts_config full-replace by {_u.username or 'operator'}: "
-                        f"{len(saved)} row(s) persisted",
+                        f"{len(saved)} row(s) persisted; {changes or 'nothing changed'}",
             )
     except Exception as e:  # noqa: BLE001
         print(f"[hosts] config-update audit-row write failed: {e}")

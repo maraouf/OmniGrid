@@ -15498,7 +15498,7 @@ a.apps-port-pill--link:hover .apps-port-num {
 }
 
 .app-toast {
-  bottom: calc(var(--mobile-nav-height) + env(safe-area-inset-bottom, 0px) + var(--s-6));
+  bottom: var(--s-6);
 }
 
 .user-menu {
@@ -15526,6 +15526,13 @@ a.apps-port-pill--link:hover .apps-port-num {
 
   .desk-only {
     display: none !important;
+  }
+
+  /* Under the header: the bottom is where the Save and action bars are, and a
+     message there took the next tap meant for them. */
+  .app-toast {
+    top: calc(env(safe-area-inset-top, 0px) + 52px + var(--s-2));
+    bottom: auto;
   }
 
   /* Header --------------------------------------------------------------- */

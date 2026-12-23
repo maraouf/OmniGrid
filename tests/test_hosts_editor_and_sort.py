@@ -212,7 +212,7 @@ def test_opening_an_admin_tab_twice_at_once_loads_it_once(tmp_path):
 SPACED_ID_DRIVER = r"""
 import mod from './mod.mjs';
 const errors = {};
-const app = editorApp(mod, [
+const app = editorApp(Object.assign({}, mod, {hostsConfigDirty: true}), [
   {id: 'Somfy TaHoma switch', custom_number: 1, _uid: 's', _origId: 'Somfy TaHoma switch'},
   {id: 'Aqara Camera G100 (Office Room)', custom_number: 2, _uid: 'n'},
 ], '');

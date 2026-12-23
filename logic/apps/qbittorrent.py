@@ -246,7 +246,8 @@ def requires_api_key() -> bool:
 
 async def _login(cli: httpx.AsyncClient, base: str, username: str, password: str) -> None:
     """``POST /api/v2/auth/login`` — on success the client's cookie jar holds the
-    SID cookie (auto-sent on subsequent calls). No-op when BOTH username +
+    SID cookie (auto-sent on subsequent calls). Success is 200 with ``Ok.``, or
+    204 with no body since qBittorrent 5.2. No-op when BOTH username +
     password are blank (auth-bypass WebUI). Raises ``RuntimeError`` on failure."""
     if not username and not password:
         return  # bypass-auth WebUI — try the API directly
@@ -261,7 +262,9 @@ async def _login(cli: httpx.AsyncClient, base: str, username: str, password: str
     if r.status_code == 403:
         raise RuntimeError("auth failed: HTTP 403 (qBittorrent rejected the login — "
                            "check the WebUI host/Referer, or the IP isn't temporarily banned)")
-    if r.status_code != 200:
+    if r.status_code == 401:
+        raise RuntimeError("auth failed (check username / password)")
+    if r.status_code not in (200, 204):
         raise RuntimeError(f"auth returned HTTP {r.status_code}")
     if (r.text or "").strip().lower().startswith("fail"):
         raise RuntimeError("auth failed (check username / password)")
@@ -916,7 +919,7 @@ async def _vuetorrent_update_skill(host_row: dict, chip: dict, *,
             r = await cli.post(base + "/api/v2/app/setPreferences",
                                data={"json": payload},
                                headers={"Referer": base, "Origin": base})
-            if r.status_code != 200:
+            if not 200 <= r.status_code < 300:
                 raise RuntimeError(f"setPreferences returned HTTP {r.status_code}")
     except (httpx.HTTPError, OSError, RuntimeError) as e:
         return {"ok": False, "status": 0,
@@ -1234,7 +1237,7 @@ async def _add_skill(host_row: dict, chip: dict, *,
                 "detail": "auth failed (check username / password)"}
     # qBittorrent returns 200 + "Ok." on success, 415 when the payload isn't a
     # valid torrent / magnet.
-    if r.status_code == 200 and not (r.text or "").strip().lower().startswith("fail"):
+    if 200 <= r.status_code < 300 and not (r.text or "").strip().lower().startswith("fail"):
         return {"ok": True, "status": 200, "detail": "➕ Added the torrent to qBittorrent."}
     if r.status_code == 415:
         return {"ok": False, "status": 415,

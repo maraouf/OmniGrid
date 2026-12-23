@@ -78,16 +78,19 @@ def streak_start(
 
 def _walk(rows, now: float, max_gap_s: float, source: str, out: dict) -> None:
     """Group ``(host_id, ts, ok)`` rows (host-grouped, newest first) and
-    record each host's streak in ``out`` unless it is already there."""
+    record each host's streak in ``out`` unless it already has one. A host
+    whose newest sample is current and failed is recorded as ``None``."""
     cur: Optional[str] = None
     buf: list[tuple[int, bool]] = []
 
     def flush() -> None:
-        if cur is None or cur in out:
+        if cur is None or out.get(cur):
             return
         res = streak_start(buf, now=now, max_gap_s=max_gap_s)
         if res is not None:
             out[cur] = {"since_ts": res[0], "capped": res[1], "source": source}
+        elif now - buf[0][0] <= max_gap_s:
+            out[cur] = None
 
     for host_id, ts, ok in rows:
         if host_id != cur:
@@ -139,7 +142,8 @@ def _rebuild() -> None:
 
 def reachable_map() -> dict:
     """``{host_id: {since_ts, capped, source}}`` for every host that is
-    reachable right now by its probe history.
+    reachable right now by its probe history; ``None`` for one that was asked
+    just now and did not answer. A host without a current sample is missing.
 
     NEVER queries on the caller's thread. This is read from
     ``_shape_host_api_row`` inside async request handlers, and the rebuild
@@ -163,6 +167,13 @@ def reachable_map() -> dict:
         _cache["building"] = True
     threading.Thread(target=_rebuild, name="reachability-rebuild", daemon=True).start()
     return current
+
+
+def answering(host_id: str) -> Optional[bool]:
+    """Did the host answer its latest ping / HTTP probe? ``None`` when there is
+    no current sample to tell from."""
+    known = reachable_map()
+    return bool(known[host_id]) if host_id in known else None
 
 
 def for_host(host_id: str, now: Optional[float] = None) -> dict:

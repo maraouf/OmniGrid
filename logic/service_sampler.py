@@ -91,7 +91,7 @@ def resolve_chip_probe_target(host_row: dict, service_idx: int, svc: dict,
         fall back to the host's curated ``address`` — the canonical
         per-host probe target. Before this fallback, a no-URL chip was
         silently dropped, never probed, and surfaced as an "unknown"
-        instance (which rolls up to a "degraded" app group).
+        instance.
       * port: operator ``probe.port`` overrides the URL-derived port;
         single-port TCP chips with no port fall back to the scheme
         default (80 / 443). Multi-port chips (``probe.ports[]``) carry

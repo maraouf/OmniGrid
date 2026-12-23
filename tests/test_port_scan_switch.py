@@ -76,7 +76,7 @@ const app = Object.assign({}, mod, {
   hostsConfigScanFailing: ['a', 'b', 'd'], hostsConfigSortedOrder: [], hostsConfigExpanded: {},
   hostsConfigFilter: '', hostsConfigQuick: '', _filteredHostsConfigCache: {key: '', value: null},
   curatedHostProviderChips: () => [], isReadonly: () => false, showToast(m) { this.toast = m; },
-  t: (k, a) => k + ' ' + JSON.stringify(a || {}), markHostRowDirty() {}, clearFieldErrorsByPrefix() {},
+  t: (k, a) => k + ' ' + JSON.stringify(a || {}), markHostRowDirty() { this.hostsConfigDirty = true; }, clearFieldErrorsByPrefix() {},
   fmtApiError: (j) => j.detail, setFieldError() {}, _hostsConfigSnapshot: () => '', settings: {},
 });
 const out = {before: app.hostsConfigQuickCount('scan_failed')};

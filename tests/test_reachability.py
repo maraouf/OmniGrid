@@ -98,7 +98,7 @@ def test_build_reads_ping_then_http(mem_db):
     out = r._build(NOW)
     assert out["ftth1"] == {"since_ts": NOW - 70, "capped": False, "source": "ping"}
     assert out["ont"] == {"since_ts": NOW - 10, "capped": False, "source": "http"}
-    assert "down" not in out
+    assert out["down"] is None, "asked just now, no answer"
 
 
 def test_the_rebuild_never_runs_on_the_callers_thread(monkeypatch):

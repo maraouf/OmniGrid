@@ -3775,7 +3775,7 @@
                     <h3 class="font-semibold fs-sm truncate mono" x-text="grp.host_address || grp.host_id"></h3>
                     <span class="chip fs-3xs whitespace-nowrap"
                           :class="appStatusPillClass(grp.status)"
-                          x-text="t('apps.status_' + grp.status) || grp.status"></span>
+                          x-text="appStatusLabel(grp)"></span>
                   </div>
                   <p class="fs-3xs text-[var(--text-faint)] truncate">
                   <span x-show="grp.host_label && grp.host_label !== (grp.host_address || grp.host_id)"
@@ -4250,7 +4250,7 @@
                         <img :src="iconUrlFor(app.icon || app.name)" alt="" width="32" height="32"
                              class="apps-tile-icon" @error="$event.target.style.visibility='hidden'">
                         <span class="apps-tile-name truncate" x-text="app.name"></span>
-                        <span class="apps-tile-dot" :title="t('apps.status_' + app.status) || app.status"></span>
+                        <span class="apps-tile-dot" :title="appStatusLabel(app)"></span>
                       </article>
                     </template>
                   </div>
@@ -10476,7 +10476,7 @@
                   <h2 class="fs-display-sm font-semibold break-all" x-text="drawerApp.name"></h2>
                   <div class="flex items-center gap-1.5 flex-wrap mt-1">
                     <span class="chip fs-3xs" :class="appStatusPillClass(drawerApp.status)"
-                          x-text="t('apps.status_' + drawerApp.status) || drawerApp.status"></span>
+                          x-text="appStatusLabel(drawerApp)"></span>
                     <span class="fs-3xs text-[var(--text-faint)]"
                           x-text="t('apps.counts.instances_up', { up: drawerApp.up_count, total: drawerApp.instance_count })"></span>
                   </div>
@@ -11123,7 +11123,7 @@
                       x-text="drawerAppHost.host_address || drawerAppHost.host_id"></h2>
                   <div class="flex items-center gap-1.5 flex-wrap mt-1">
                     <span class="chip fs-3xs" :class="appStatusPillClass(drawerAppHost.status)"
-                          x-text="t('apps.status_' + drawerAppHost.status) || drawerAppHost.status"></span>
+                          x-text="appStatusLabel(drawerAppHost)"></span>
                     <span class="fs-3xs text-[var(--text-faint)]"
                           x-text="t('apps.counts.apps_up', { up: drawerAppHost.up_count, total: drawerAppHost.app_count })"></span>
                     <span x-show="drawerAppHost.host_label && drawerAppHost.host_label !== (drawerAppHost.host_address || drawerAppHost.host_id)"

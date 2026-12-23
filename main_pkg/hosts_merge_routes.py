@@ -1142,15 +1142,27 @@ async def _process_hub_provider(
         )
 
 
-def _answered_lately(host_id: str) -> bool:
-    """Whether some provider reached this host within its last two rounds and
-    has missed no more than one since."""
+def _silent_now(host_id: str, merged: dict) -> bool:
+    """Whether the host left its latest ping / HTTP probe unanswered and no
+    other provider reached it lately. For rows built without asking anyone."""
+    from logic import reachability
+    answered = reachability.answering(host_id)
+    if answered is None:
+        # No current sample (OmniGrid just started): what was last saved.
+        answered = merged.get("host_ping_alive") is not False
+    return not answered and not _answered_lately(host_id, but=("ping", "http_probe"))
+
+
+def _answered_lately(host_id: str, but: tuple[str, ...] = ()) -> bool:
+    """Whether some provider (``but`` these) reached this host within its last
+    two rounds and has missed no more than one since. A ping round counts as
+    done whether or not the host answered, so it proves nothing here."""
     now = time.time()
     intervals = _provider_sample_intervals(host_id)
     return any(
         not st.get("paused") and int(st.get("consecutive_failures") or 0) < 2
         and now - float(st.get("last_ok_ts") or 0) < 2 * intervals.get(name, 300) + 60
-        for name, st in _provider_pause_state_for_host(host_id).items()
+        for name, st in _provider_pause_state_for_host(host_id).items() if name not in but
     )
 
 
@@ -2611,7 +2623,7 @@ def _shape_host_api_row(
     elif s.get("_stale_fields") and (not probed or _answered_lately(h["id"])):
         # Only while nobody has asked yet, or when the host missed a single
         # round. A host that was asked and did not answer is not "up"
-        # because it once was.
+        # because it once was, and neither is one known to be silent.
         #
         # Cold-load /api/hosts/list path: probes haven't run yet
         # (providers_hit is empty by design — that endpoint is the
@@ -2639,7 +2651,7 @@ def _shape_host_api_row(
         # of past liveness. Live status overwrites this on the next
         # /api/hosts/one
         # response.
-        host_status = "up"
+        host_status = "down" if not probed and _silent_now(h["id"], s) else "up"
     elif _is_host_unconfigured(
         active, _active_set, h,
         ping_enabled=ping_enabled,

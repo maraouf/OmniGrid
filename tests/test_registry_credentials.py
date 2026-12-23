@@ -192,3 +192,20 @@ async def test_malformed_setting_degrades_to_anonymous(monkeypatch):
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("answer, reason", [
+    (lambda _r: httpx.Response(503), "HTTP 503"),
+    (lambda _r: httpx.Response(200), "HTTP 200 without a digest"),
+    (httpx.ReadTimeout(""), "ReadTimeout"),
+])
+async def test_a_failed_check_logs_why(answer, reason, capsys):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if isinstance(answer, Exception):
+            raise answer
+        return answer(request)
+
+    assert await _digest(httpx.MockTransport(handler)) is None
+    line = next(x for x in capsys.readouterr().out.splitlines() if x.startswith("[digest]"))
+    assert line.startswith("[digest] warning: ") and line.endswith(reason), line

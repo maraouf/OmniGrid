@@ -1211,6 +1211,15 @@ export default {
     this.focusHostsConfigRow(copy.id);
   },
   async saveHostsConfig() {
+    // One save at a time, and none without a change: presses made while the
+    // page is busy are delivered afterwards, and each stored the list again.
+    if (this.hostsConfigSaving) {
+      return;
+    }
+    if (!this.hostsConfigDirty && this._hostsConfigSnapshot() === this._hostsConfigBaseline) {
+      this.showToast(this.t('admin_hosts.already_saved'), 'info');
+      return;
+    }
     // Clear any inline errors from a prior save attempt before
     // re-validating. makes these per-field (red border +
     // error text beneath the bad input) instead of a toast.
@@ -1728,7 +1737,7 @@ export default {
           }
         }
       } else {
-        this.hostsConfig = savedRows;
+        this.hostsConfig = this._keepUnchangedRows(savedRows);
       }
       // Invalidate the filtered-list cache: the
       // cache key is `filter + length + order.length`, which DOESN'T
@@ -1812,6 +1821,42 @@ export default {
     } finally {
       this.hostsConfigSaving = false;
     }
+  },
+  // The saved rows, with each one that says the same as the row on screen
+  // replaced by that row. A new object makes the page redraw everything the
+  // row shows, and after a save nearly every row is unchanged.
+  _keepUnchangedRows(savedRows) {
+    // What a row says, whatever the order of its keys. Nothing entered and
+    // "not there" are the same thing.
+    const plain = (v) => {
+      if (Array.isArray(v)) {
+        return v.length ? v.map(plain) : undefined;
+      }
+      if (v && typeof v === 'object') {
+        const pairs = Object.keys(v).filter(k => k.charAt(0) !== '_').sort()
+          .map(k => [k, plain(v[k])]).filter(p => p[1] !== undefined);
+        return pairs.length ? pairs : undefined;
+      }
+      return v === null || v === '' ? undefined : v;
+    };
+    const says = row => JSON.stringify(plain(row));
+    const raw = row => ((typeof Alpine !== 'undefined' && typeof Alpine.raw === 'function')
+      ? Alpine.raw(row) : row);
+    const shown = new Map((this.hostsConfig || []).filter(Boolean).map(row => [row._uid, row]));
+    return savedRows.map((saved) => {
+      const row = shown.get(saved._uid);
+      if (!row || says(raw(row)) !== says(saved)) {
+        return saved;
+      }
+      // Stored now: drop the notes about how the row got here.
+      for (const k of Object.keys(raw(row))) {
+        if (k.charAt(0) === '_' && !(k in saved)) {
+          delete row[k];
+        }
+      }
+      row._origId = saved._origId;
+      return raw(row);
+    });
   },
   // Count of curated hosts whose CONFIG maps them to a given
   // provider, regardless of whether the latest probe returned data.

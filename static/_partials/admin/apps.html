@@ -488,7 +488,7 @@
             <td class="py-2">
                 <span class="chip fs-2xs"
                       :class="inst.status === 'up' ? 'pill-ok' : (inst.status === 'down' ? 'pill-error' : 'pill-muted')"
-                      x-text="t('admin_apps.status_' + inst.status) || inst.status"></span>
+                      x-text="appStatusLabel(inst)"></span>
             </td>
             <td class="py-2 hidden md:table-cell">
               <div class="flex flex-wrap gap-1">
