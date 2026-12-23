@@ -279,7 +279,7 @@ def _prune_old_samples() -> int:
     cutoff = int(time.time() - days * 86400)
     try:
         # Chunked delete (writer lock released per chunk) instead of one big
-        # DELETE — same predicate, bounded lock-hold, seeks idx_ping_samples_ts.
+        # DELETE — same predicate, bounded lock-hold, seeks the primary key.
         return prune_rows_older_than("ping_samples", cutoff)
     except Exception as e: # noqa: BLE001
         print(f"[ping_sampler] prune failed: {e}")

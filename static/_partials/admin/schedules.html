@@ -51,7 +51,7 @@
       </button>
       <span x-show="isAdmin() && schedulerSettingsDirty() && !schedulerSaving"
             class="fs-2xs text-[var(--warning)] flex items-center gap-1">
-              <span class="dot dot-warning dot-pulse" aria-hidden="true"></span>
+              <span class="dot dot-update dot-pulse" aria-hidden="true"></span>
               <span class="unsaved-flash" x-text="t('common.unsaved')"></span>
             </span>
     </div>
@@ -75,13 +75,19 @@
     </div>
     <p class="fs-xs text-[var(--text-faint)] mb-3" x-text="t('admin.schedules.create_hint')"></p>
     <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
-      <input aria-label="Admin-defined recurring jobs. Each tick checks once a minute; schedules fire when their interval elapses. Runs go through the regular ops system, so they appear in the live ops panel and the history table with actor = scheduler." :aria-label="t('admin.schedules.create_hint')" x-model="newSchedule.name" type="text"
-             :placeholder="t('admin.schedules.name_placeholder')" class="w-full">
-      <select aria-label="Admin-defined recurring jobs. Each tick checks once a minute; schedules fire when their interval elapses. Runs go through the regular ops system, so they appear in the live ops panel and the history table with actor = scheduler." :aria-label="t('admin.schedules.create_hint')" x-model="newSchedule.kind" class="w-full">
-        <template x-for="k in sortedScheduleKinds()" :key="k">
-          <option :value="k" x-text="t('admin.schedules.kinds.' + k) || k"></option>
-        </template>
-      </select>
+      <div class="flex flex-col gap-1">
+        <label class="fs-xs text-[var(--text-faint)]" x-text="t('admin.schedules.name_label')"></label>
+        <input aria-label="Name" :aria-label="t('admin.schedules.name_label')" x-model="newSchedule.name" type="text"
+               :placeholder="t('admin.schedules.name_placeholder')" class="w-full">
+      </div>
+      <div class="flex flex-col gap-1">
+        <label class="fs-xs text-[var(--text-faint)]" x-text="t('admin.schedules.kind_label')"></label>
+        <select aria-label="Kind" :aria-label="t('admin.schedules.kind_label')" x-model="newSchedule.kind" class="w-full">
+          <template x-for="k in sortedScheduleKinds()" :key="k">
+            <option :value="k" x-text="t('admin.schedules.kinds.' + k) || k"></option>
+          </template>
+        </select>
+      </div>
       <!-- Cadence mode — picks which of the rows below are active.
            'interval' uses interval_seconds; the other three use
            run_at_hhmm plus an optional day filter. -->
@@ -104,7 +110,7 @@
     <div class="mt-2 grid grid-cols-1 md:grid-cols-2 gap-2">
       <template x-if="newSchedule.cadence_mode === 'interval'">
         <div class="flex flex-col gap-1">
-          <input aria-label="Enabled" :aria-label="t('admin.schedules.enabled')" x-model.number="newSchedule.interval_seconds" type="number"
+          <input aria-label="Interval (seconds)" :aria-label="t('admin.schedules.interval_placeholder')" x-model.number="newSchedule.interval_seconds" type="number"
                  :min="scheduleMinInterval" step="60"
                  :placeholder="t('admin.schedules.interval_placeholder')" class="w-full">
           <span class="fs-2xs text-[var(--text-faint)]"
@@ -131,6 +137,7 @@
         <template x-for="d in weekdayOrder" :key="'new-'+d">
           <button type="button"
                   @click="toggleWeekday(newSchedule, d)"
+                  :aria-pressed="(newSchedule.days_of_week || []).includes(d) ? 'true' : 'false'"
                   class="btn fs-xs"
                   :class="(newSchedule.days_of_week || []).includes(d) ? 'btn-primary' : 'btn-soft'"
                   x-text="t('admin.schedules.weekdays.' + d)"></button>
@@ -243,7 +250,7 @@
             <td class="px-4 py-2">
                       <span x-show="s.last_status"
                             :class="scheduleStatusClass(s.last_status)"
-                            x-text="s.last_status || '—'"></span>
+                            x-text="tOr('history.status_' + s.last_status, s.last_status)"></span>
               <span x-show="!s.last_status" class="text-[var(--text-faint)] fs-xs">—</span>
             </td>
             <td class="px-4 py-2 mono fs-xs text-[var(--text-dim)]"
@@ -354,11 +361,11 @@
             <td class="px-4 py-2 mono fs-xs text-[var(--text-dim)]"
                 x-text="fmtDuration(q.duration)"></td>
             <td class="px-4 py-2">
-              <span :class="scheduleStatusClass(q.status)" x-text="q.status"></span>
+              <span :class="scheduleStatusClass(q.status)" x-text="tOr('history.status_' + q.status, q.status)"></span>
             </td>
           </tr>
         </template>
-        <tr x-show="scheduleQueue.length===0">
+        <tr x-show="scheduleQueueLoaded && scheduleQueue.length===0">
           <td colspan="5" class="text-center py-8 text-[var(--text-faint)]"
               x-text="t('admin.schedules.queue_empty')"></td>
         </tr>

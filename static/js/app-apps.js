@@ -1531,8 +1531,18 @@ export default {
     this._persistAppsCustomLayout();
   },
 
-  deleteAppsSection(sectionId) {
+  async deleteAppsSection(sectionId) {
     this._hydrateAppsCustomLayout();
+    const held = this._findAppsSection(sectionId);
+    const lost = ((held && held.items) || []).filter(it => it && (it.kind === 'widget' || it.kind === 'bookmark')).length;
+    if (lost && !await this.confirmDialog({
+      title: this.t('apps.custom.section_delete_title'),
+      text: this.t('apps.custom.section_delete_confirm', {name: held.name, count: lost}),
+      confirmText: this.t('actions.delete'),
+      confirmColor: this._cssVar('--danger'),
+    })) {
+      return;
+    }
     // App items fall back to Unsectioned (no longer referenced anywhere);
     // any widgets / bookmarks the section held are removed with it.
     const i = this.appsCustomLayout.sections.findIndex(s => s.id === sectionId);
@@ -2239,7 +2249,7 @@ export default {
     const value = !!checked;
     try {
       const r = await fetch('/api/services/' + encodeURIComponent(inst.host_id)
-        + '/' + encodeURIComponent(inst.service_idx), {
+        + '/' + encodeURIComponent(inst.service_idx) + this.chipQuery(inst), {
         method: 'PATCH',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({show_extras: value}),
@@ -2322,7 +2332,7 @@ export default {
     const send = this.appsClampAvgWindow(value);
     try {
       const r = await fetch('/api/services/' + encodeURIComponent(inst.host_id)
-        + '/' + encodeURIComponent(inst.service_idx), {
+        + '/' + encodeURIComponent(inst.service_idx) + this.chipQuery(inst), {
         method: 'PATCH',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({avg_window: send}),
@@ -2385,7 +2395,7 @@ export default {
     const send = this.appsClampSpeedFloor(value);
     try {
       const r = await fetch('/api/services/' + encodeURIComponent(inst.host_id)
-        + '/' + encodeURIComponent(inst.service_idx), {
+        + '/' + encodeURIComponent(inst.service_idx) + this.chipQuery(inst), {
         method: 'PATCH',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({speed_floor_mbps: send}),
@@ -2467,7 +2477,13 @@ export default {
         method: 'PUT',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({layout}),
-      }).catch(() => { /* in-memory already updated */
+      }).then((r) => {
+        if (!r.ok) {
+          throw new Error('HTTP ' + r.status);
+        }
+      }).catch(() => {
+        // Nothing else tells the user: the board on screen already changed.
+        this.showToast(this.t('apps.custom.save_failed'), 'error');
       });
     } catch (_) { /* ignore */
     }
@@ -2904,7 +2920,7 @@ export default {
     // the route + the button is hidden for non-owners; this is the confirm.
     const ok = await this.confirmDialog({
       title: this.t('apps.custom.view_delete_title') || 'Delete view',
-      html: (this.t('apps.custom.view_delete_confirm', {name: v.name}) || ('Delete the "' + v.name + '" view? Its layout will be lost.')),
+      text: (this.t('apps.custom.view_delete_confirm', {name: v.name}) || ('Delete the "' + v.name + '" view? Its layout will be lost.')),
       icon: 'warning',
       confirmText: this.t('actions.delete') || 'Delete',
       confirmColor: this._cssVar('--danger'),
@@ -3047,7 +3063,7 @@ export default {
     try {
       try {
         const r = await fetch('/api/services/' + encodeURIComponent(inst.host_id)
-          + '/' + encodeURIComponent(inst.service_idx) + '/probe', {method: 'POST'});
+          + '/' + encodeURIComponent(inst.service_idx) + '/probe' + this.chipQuery(inst), {method: 'POST'});
         if (r.ok) {
           ok = true;
         } else {

@@ -690,6 +690,9 @@ export default {
       term.loadAddon(wlAddon);
     }
     term.open(container);
+    // Every key goes to the shell, Esc included. Shift+Esc is the way out from
+    // the keyboard: xterm leaves it alone, so it reaches the window handler.
+    term.attachCustomKeyEventHandler((ev) => !(ev.key === 'Escape' && ev.shiftKey));
     // ---- Resize-to-container helper. ----
     // The earlier "staircase of fit()" approach kept failing because
     // xterm's FitAddon.proposeDimensions() returns `undefined` when
@@ -1013,6 +1016,12 @@ export default {
     this.terminalResolved = null;
     this.terminalState = 'connecting';
     this.terminalCloseReason = '';
+  },
+  // Puts the keyboard back in the shell.
+  focusHostTerminal() {
+    if (this.terminal) {
+      this.terminal.focus();
+    }
   },
   reconnectHostTerminal() {
     const host = this.terminalHost;

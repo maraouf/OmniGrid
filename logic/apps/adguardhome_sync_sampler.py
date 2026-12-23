@@ -22,7 +22,7 @@ from typing import Optional
 
 from logic import tuning as _tuning
 from logic.apps._common import fleet_instances, resolve_sample_interval
-from logic.db import db_conn, prune_rows_older_than
+from logic.db import WriteBatch, db_conn, prune_rows_older_than
 from logic.sampler_loop import lifespan_sampler_loop
 from logic.tuning import Tunable as _Tunable
 
@@ -69,7 +69,7 @@ async def _probe_one(host_id: str, service_idx: int,
     replicas_ok = int(data.get("replicas_ok") or 0)
     origin_ok = 1 if data.get("origin_ok") else 0
     try:
-        with db_conn() as c:
+        with WriteBatch() as c:
             c.execute(
                 "INSERT OR REPLACE INTO adguardhome_sync_samples "
                 "(ts, host_id, service_idx, replicas_total, replicas_ok, "
@@ -77,6 +77,7 @@ async def _probe_one(host_id: str, service_idx: int,
                 (int(time.time()), host_id, int(service_idx),
                  replicas_total, replicas_ok, origin_ok),
             )
+        await asyncio.to_thread(c.apply)
     except Exception as e:  # noqa: BLE001
         print(f"[adguardsync_sampler] write {host_id}#{service_idx} failed: {e}")
 

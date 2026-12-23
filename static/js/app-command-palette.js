@@ -71,7 +71,7 @@ export default {
         run: () => {
           this.testPortainerConnection();
           this.view = 'admin';
-          this.setAdminTab && this.setAdminTab('portainer');
+          this.openAdminTab('portainer');
         }
       }] : []),
       ...(typeof this.testOidcConnection === 'function' ? [{
@@ -81,7 +81,7 @@ export default {
         run: () => {
           this.testOidcConnection();
           this.view = 'admin';
-          this.setAdminTab && this.setAdminTab('oidc');
+          this.openAdminTab('oidc');
         }
       }] : []),
       ...(typeof this.testBeszelConnection === 'function' ? [{
@@ -91,7 +91,7 @@ export default {
         run: () => {
           this.testBeszelConnection();
           this.view = 'admin';
-          this.setAdminTab && this.setAdminTab('providers');
+          this.openAdminTab('providers');
         }
       }] : []),
       ...(typeof this.testPulseConnection === 'function' ? [{
@@ -101,7 +101,7 @@ export default {
         run: () => {
           this.testPulseConnection();
           this.view = 'admin';
-          this.setAdminTab && this.setAdminTab('providers');
+          this.openAdminTab('providers');
         }
       }] : []),
       ...(typeof this.testWebminConnection === 'function' ? [{
@@ -111,7 +111,7 @@ export default {
         run: () => {
           this.testWebminConnection();
           this.view = 'admin';
-          this.setAdminTab && this.setAdminTab('providers');
+          this.openAdminTab('providers');
         }
       }] : []),
       ...(typeof this.testSnmpConnection === 'function' ? [{
@@ -121,7 +121,7 @@ export default {
         run: () => {
           this.testSnmpConnection();
           this.view = 'admin';
-          this.setAdminTab && this.setAdminTab('providers');
+          this.openAdminTab('providers');
         }
       }] : []),
       ...(typeof this.testPingConnection === 'function' ? [{
@@ -131,7 +131,7 @@ export default {
         run: () => {
           this.testPingConnection();
           this.view = 'admin';
-          this.setAdminTab && this.setAdminTab('providers');
+          this.openAdminTab('providers');
         }
       }] : []),
       ...(typeof this.testAssetInventoryConnection === 'function' ? [{
@@ -141,7 +141,7 @@ export default {
         run: () => {
           this.testAssetInventoryConnection();
           this.view = 'admin';
-          this.setAdminTab && this.setAdminTab('assets');
+          this.openAdminTab('assets');
         }
       }] : []),
       ...(typeof this.testApprise === 'function' ? [{
@@ -151,7 +151,7 @@ export default {
         run: () => {
           this.testApprise();
           this.view = 'admin';
-          this.setAdminTab && this.setAdminTab('notifications');
+          this.openAdminTab('notifications');
         }
       }] : []),
 
@@ -1128,11 +1128,7 @@ export default {
         break;
       case 'admin':
         this.view = 'admin';
-        if (typeof this.setAdminTab === 'function') {
-          this.setAdminTab(sel.payload);
-        } else {
-          this.adminTab = sel.payload;
-        }
+        this.openAdminTab(sel.payload);
         break;
       case 'view':
         if (typeof this.setView === 'function') {

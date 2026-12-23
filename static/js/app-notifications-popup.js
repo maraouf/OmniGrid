@@ -353,7 +353,7 @@ export default {
     const ts = Number.isFinite(payload.read_at) ? payload.read_at : Math.floor(Date.now() / 1000);
     if (payload.bulk) {
       for (const n of (this.notifications || [])) {
-        if (n.read_at == null) {
+        if (n.read_at == null && (!payload.event || n.event === payload.event)) {
           n.read_at = ts;
         }
       }
@@ -397,17 +397,28 @@ export default {
       && this.notificationsFilterEvent !== 'all'
       && n.event !== this.notificationsFilterEvent);
   },
+  // The types on this page plus the chosen one, sorted by the name on screen.
   notificationEventOptions() {
-    const seen = new Set();
-    const out = [];
-    for (const n of (this.notifications || [])) {
-      if (n.event && !seen.has(n.event)) {
-        seen.add(n.event);
-        out.push(n.event);
-      }
+    const seen = new Set((this.notifications || []).map(n => n.event).filter(Boolean));
+    if (this.notificationsFilterEvent !== 'all') {
+      seen.add(this.notificationsFilterEvent);
     }
-    out.sort();
-    return out;
+    return [...seen]
+      .map(id => ({id, label: this.notificationEventLabel(id)}))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  },
+  // "Stack updated" for `stack_update_success`. An event the language file does
+  // not know yet reads as its own id with spaces.
+  notificationEventLabel(event) {
+    const key = 'notifications.event_names.' + event;
+    const label = this.t(key);
+    return label && label !== key ? label : String(event || '').replace(/_/g, ' ');
+  },
+  // Unread rows of this row's type, when it is the first of at least two in the
+  // list; 0 otherwise. One "mark all of this type" button per type is enough.
+  unreadOfTypeFrom(n) {
+    const same = (this.notifications || []).filter(x => x.read_at == null && x.event === n.event);
+    return same.length > 1 && same[0].id === n.id ? same.length : 0;
   },
   async markNotificationRead(id) {
     // Optimistic flip — find row + stamp read_at locally so the
@@ -445,7 +456,8 @@ export default {
       this.showToast(this.t('toasts.load_failed', {error: e.message}), 'error');
     }
   },
-  async markAllNotificationsRead() {
+  // Every unread notification, or only those of one `event` type.
+  async markAllNotificationsRead(event = '') {
     // Optimistic flip + in-flight guard, matching `markNotificationRead`
     // above. Pre-fix this awaited the POST before touching anything, so for
     // the whole round-trip the button stayed enabled and nothing on screen
@@ -458,16 +470,18 @@ export default {
     if (this.notificationsMarkingAllRead) {
       return;
     }
-    const rows = (this.notifications || []).filter(n => n && n.read_at == null);
+    const rows = (this.notifications || [])
+      .filter(n => n && n.read_at == null && (!event || n.event === event));
     const prevUnread = this.notificationsUnread;
     const ts = Math.floor(Date.now() / 1000);
     this.notificationsMarkingAllRead = true;
     for (const n of rows) {
       n.read_at = ts;
     }
-    this.notificationsUnread = 0;
+    this.notificationsUnread = event ? Math.max(0, prevUnread - rows.length) : 0;
     try {
-      const r = await fetch('/api/notifications/read-all', {method: 'POST'});
+      const r = await fetch('/api/notifications/read-all'
+        + (event ? '?event=' + encodeURIComponent(event) : ''), {method: 'POST'});
       if (!r.ok) {
         throw new Error(await this.fmtResponseError(r));
       }

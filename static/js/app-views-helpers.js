@@ -333,6 +333,75 @@ export default {
   clearSelection() {
     this.selected = [];
   },
+  // What is narrowing the list on screen, one entry per removable filter:
+  // `{key, label, clear}`. Read by the shared active-filters line. A saved view
+  // preference (Hosts' "hide hosts without agents") is not a filter.
+  activeFilters() {
+    const out = [];
+    const add = (on, key, label, clear) => {
+      if (on) {
+        out.push({key, label: label(), clear});
+      }
+    };
+    const quote = (text) => '“' + text.trim() + '”';
+    if (['stacks', 'services', 'nodes'].includes(this.view)) {
+      const status = {'update': 'updates', 'up-to-date': 'uptodate', 'error': 'errors'};
+      add(this.search.trim(), 'q', () => quote(this.search), () => void (this.search = ''));
+      add(this.statusFilter, 'status', () => this.t('filters.' + (status[this.statusFilter] || this.statusFilter)),
+        () => void (this.statusFilter = ''));
+      add(this.healthFilter, 'health', () => this.t('filters.' + this.healthFilter),
+        () => void (this.healthFilter = ''));
+    } else if (this.view === 'hosts') {
+      add(this.hostsSearch.trim(), 'q', () => quote(this.hostsSearch), () => void (this.hostsSearch = ''));
+      for (const p of this.hostsProviderFilter || []) {
+        add(true, 'provider:' + p,
+          () => p === 'none' ? this.t('hosts_extra.provider_filter.none') : this.providerDisplayName(p),
+          () => this.toggleHostsProviderFilter(p));
+      }
+      add(this.hostsProblemFilter, 'problem', () => this.t('hosts_extra.provider_filter.problem'),
+        () => this.toggleProblemHostsFilter());
+      add(this.hostsPausedFilter, 'paused', () => this.t('hosts_extra.provider_filter.paused'),
+        () => this.toggleHostsPausedFilter());
+    } else if (this.view === 'apps') {
+      add(this.appsSearchQuery.trim(), 'q', () => quote(this.appsSearchQuery), () => void (this.appsSearchQuery = ''));
+      add(this.appsStatusFilter, 'status',
+        () => this.t('apps.filter_' + this.appsStatusFilter, {count: this.appsDownCount()}),
+        () => void (this.appsStatusFilter = ''));
+      add(this.appsExtrasOnly, 'extras', () => this.t('apps.filter_extras_only'),
+        () => void (this.appsExtrasOnly = false));
+    } else if (this.view === 'history') {
+      const f = this.historyFilters;
+      const label = {
+        q: () => quote(f.q),
+        status: () => this.opStatusLabel(f.status),
+        op_type: () => this.opTypeLabel(f.op_type),
+        stack: () => f.stack,
+        actor: () => f.actor,
+        fromDate: () => this.t('active_filters.from', {date: this._formatIsoDate(f.fromDate)}),
+        toDate: () => this.t('active_filters.to', {date: this._formatIsoDate(f.toDate)}),
+      };
+      for (const k of Object.keys(label)) {
+        add(String(f[k] || '').trim(), k, label[k], () => void (f[k] = ''));
+      }
+    }
+    return out;
+  },
+  activeFilterCount() {
+    if (this.view === 'history') {
+      // The server pages this list, so only the number of matches is known.
+      return this._countLabel('active_filters.matches', this.historyTotal);
+    }
+    const [shown, total] = this.view === 'hosts' ? [this.filteredHosts().length, this.hosts.length]
+      : this.view === 'apps' ? [this.filteredApps().length, this.appsList.length]
+        : [this.filteredItems.length, this.items.length];
+    return this.t('active_filters.shown', {shown, total});
+  },
+  removeFilters(filters) {
+    filters.forEach(f => f.clear());
+    if (this.view === 'history') {
+      this.historyApplyFilter();
+    }
+  },
   clearFilters() {
     this.search = '';
     this.statusFilter = '';
@@ -413,7 +482,7 @@ export default {
   // existing data shapes (this.hosts / this.items / this.stacks)
   // plus a static admin-route map and the hotkeys list. Activation
   // dispatches by the result's `kind`: host → openHostDrawer, item
-  // → openItemDrawer, admin → setAdminTab + view='admin', view →
+  // → openItemDrawer, admin → openAdminTab + view='admin', view →
   // setView, hotkey → no-op (info only). Results are scored:
   // exact-id match wins, prefix beats substring, and the displayed
   // label gets a small bonus over secondary fields.
@@ -481,7 +550,7 @@ export default {
     this.commandPaletteBulkExcluded = new Set();
   },
   // Static admin-route map. Each entry navigates to the matching
-  // Admin → <tab> view via setAdminTab. Adding a new admin tab here
+  // Admin → <tab> view via openAdminTab. Adding a new admin tab here
   // surfaces it in the palette without touching anywhere else.
   _commandAdminRoutes() {
     // Auto-derive the admin-tab list from `this.adminSections` —
@@ -2082,43 +2151,31 @@ export default {
     return own + sub;
   },
   // Flat render-list for the Hosts view's host-row template.
-  // Parent-direct hosts first, then each sub-group's hosts. The
-  // host object is SPREAD into the entry (so `h.label`, `h.host`,
-  // `h.providers` etc. all pass through unchanged) and two extra
-  // markers are attached:
-  // _sub_group   — the sub-group this row belongs to (null for
-  //                parent-direct rows).
-  // _sub_heading — true on the FIRST row of a sub-group; the
-  //                template emits the heading once before that
-  //                row, then false on subsequent rows.
-  // Result: the SAME full host row markup (custom_number chip,
-  // provider chips, asset location subline, drawer-expandable
-  // content) renders for both parent and sub-group hosts. No
-  // duplicated template — adding a feature in one place picks it
-  // up everywhere.
+  // Parent-direct hosts first, then each sub-group's hosts, each row marked:
+  // _sub_group   — the sub-group it belongs to (null for a parent-direct row).
+  // _sub_heading — true on the FIRST row of a sub-group, where the template
+  //                draws that group's heading.
+  // The list holds the host objects THEMSELVES. A copy would read every field
+  // of every host, so one changed field would re-run the list and, each row
+  // being a new object, redraw all of them. An empty sub-group is left out.
   bucketRenderList(bucket) {
     const out = [];
+    const put = (h, group, heading) => {
+      const had = h._sub_group || null;
+      if ((had && had.name) !== (group && group.name)
+        || JSON.stringify(had) !== JSON.stringify(group)) {
+        h._sub_group = group;
+      }
+      if (!!h._sub_heading !== heading) {
+        h._sub_heading = heading;
+      }
+      out.push(h);
+    };
     for (const h of (bucket.hosts || [])) {
-      out.push(Object.assign({}, h, {_sub_group: null, _sub_heading: false}));
+      put(h, null, false);
     }
     for (const sub of (bucket.children || [])) {
-      const subHosts = sub.hosts || [];
-      if (subHosts.length === 0) {
-        // Empty sub-group. With "Hide hosts without agents" ON the
-        // operator wants the noise reduced — skip the heading entirely
-        // (the group has nothing to show). With the filter OFF, we
-        // STILL skip the heading because the previous heading-only
-        // marker created confusion (operator's preference iterated
-        // multiple times — final landing: hide empties always; the
-        // group definition is still visible in Admin → Host Groups).
-        continue;
-      }
-      for (let i = 0; i < subHosts.length; i++) {
-        out.push(Object.assign({}, subHosts[i], {
-          _sub_group: sub.group,
-          _sub_heading: i === 0,
-        }));
-      }
+      (sub.hosts || []).forEach((h, i) => put(h, sub.group, i === 0));
     }
     return out;
   },
@@ -2929,6 +2986,18 @@ export default {
       }
     } catch { /* ignore */
     }
+  },
+  // Every reason the Hosts list can come up empty, cleared at once. Unlike
+  // "Show all" this includes the search, the paused filter and the
+  // hide-unconfigured preference: with no row left on screen, a button that
+  // leaves one of them on looks broken.
+  clearAllHostsFilters() {
+    this.hostsSearch = '';
+    this.clearHostsProviderFilter();
+    if (this.hostsPausedFilter) {
+      this.toggleHostsPausedFilter();
+    }
+    this.hostsHideUnconfigured = false;
   },
   // Whether `name` is currently in the active filter set.
   isHostsProviderFilterActive(name) {

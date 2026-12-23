@@ -24,7 +24,7 @@ from logic import tuning as _tuning
 from logic.apps._common import (
     resolve_sample_interval, run_sampler_tick, sampler_instances)
 from logic.coerce import safe_int
-from logic.db import db_conn
+from logic.db import WriteBatch, db_conn
 from logic.tuning import Tunable as _Tunable
 
 _SLUG = "unifi"
@@ -66,11 +66,12 @@ async def _probe_one(host_id: str, service_idx: int,
            safe_int(data.get("clients")), safe_int(data.get("clients_wireless")),
            safe_int(data.get("devices_online")))
     try:
-        with db_conn() as c:
+        with WriteBatch() as c:
             c.execute(
                 "INSERT OR REPLACE INTO unifi_samples "
                 "(ts, host_id, service_idx, clients, clients_wireless, "
                 "devices_online) VALUES (?,?,?,?,?,?)", row)
+        await asyncio.to_thread(c.apply)
     except Exception as e:  # noqa: BLE001
         print(f"[unifi_sampler] write {host_id}#{service_idx} failed: {e}")
 

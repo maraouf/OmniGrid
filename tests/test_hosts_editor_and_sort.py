@@ -190,6 +190,7 @@ import mod from './mod.mjs';
 let runs = 0;
 const app = Object.assign({}, mod, {
   async _openAdminTabImpl(tab) { runs++; await new Promise(r => setTimeout(r, 20)); return tab; },
+  _holdForUnsaved: () => false, dirtyAdminForms: () => [],
 });
 const a = app.openAdminTab('hosts');
 const b = app.openAdminTab('hosts');   // the view watcher's duplicate call
@@ -243,10 +244,11 @@ async function run(aliasesBefore, webminUrl) {
   // webmin_name too: a Webmin URL without one is refused before saving.
   const app = editorApp(mod, [{id: 'h1', custom_number: 1, _uid: 'h1', _origId: 'h1', webmin_name: 'h1', webmin_url: webminUrl}], '');
   Object.assign(app, {
-    settings: {webmin_aliases: aliasesBefore},
+    settings: {webmin_aliases: aliasesBefore}, settingsLoaded: true,
     clearFieldErrorsByPrefix() {}, setFieldError() {}, focusFirstFieldError() {},
     t(k) { return k; }, showToast() {}, _captureHostsConfigBaseline() {}, _revealHostsConfigRow() {},
     hostIdSlug(s) { return s; }, snmpVendorKeys() { return []; },
+    _hostsConfigSnapshot() { return JSON.stringify(this.hostsConfig.map(({id, webmin_url}) => [id, webmin_url])); },
     loadHosts(force) { calls.push('loadHosts:' + (force ? 'force' : 'plain')); },
   });
   globalThis.fetch = async (url) => {

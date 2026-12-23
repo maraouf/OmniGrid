@@ -201,7 +201,7 @@
               x-text="t('admin.docker_nodes.add') || '+ Add Docker node'"></button>
       <div class="flex items-center gap-2">
         <span x-show="dockerNodesDirty()" class="inline-flex items-center gap-1.5 fs-xs text-[var(--warning)]">
-          <span class="pulse-dot" aria-hidden="true"></span>
+          <span class="dot dot-update dot-pulse" aria-hidden="true"></span>
           <span x-text="t('hosts_actions.unsaved_label') || 'Unsaved changes'"></span>
         </span>
         <span x-show="dockerNodesLoaded && !dockerNodesDirty()" class="fs-xs text-[var(--text-faint)]"

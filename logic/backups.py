@@ -335,7 +335,11 @@ def restore_from_file(path: str) -> dict:
         print(f"[backups] WARN: couldn't take safety snapshot: {e}")
 
     # 2) Extract to a temp dir.
-    with tempfile.TemporaryDirectory(prefix="og-rst-") as tmp:
+    #  Beside the database, not in /tmp: in the container that is another
+    #  filesystem, and a directory can't be renamed across two.
+    if DB_PATH is None:
+        raise RuntimeError("DB_PATH unset — refusing to restore")
+    with tempfile.TemporaryDirectory(prefix="og-rst-", dir=os.path.dirname(DB_PATH) or ".") as tmp:
         with zipfile.ZipFile(path) as z:
             # Explicit extract + per-entry path guard (ZipFile's .extractall
             # respects our earlier validation, but re-check each target path
@@ -349,13 +353,31 @@ def restore_from_file(path: str) -> dict:
         new_db = os.path.join(tmp, "omnigrid.db")
         new_avatars = os.path.join(tmp, "avatars")
 
-        # 3) Replace DB atomically — rename on the same filesystem is atomic.
-        #  Any in-flight db_conn() is an independent sqlite3 handle on the
-        #  old inode; it'll see old data until it closes, which is fine
-        #  (every db_conn() is a short-lived context manager).
-        if DB_PATH is None:
-            raise RuntimeError("DB_PATH unset — refusing to swap DB")
-        os.replace(new_db, DB_PATH)
+        # 3) Copy the backup INTO the live database, as one transaction.
+        #  Replacing the file instead leaves the old write-ahead log beside
+        #  it, and SQLite then replays that log over the restored data.
+        src = sqlite3.connect(new_db)
+        dst = sqlite3.connect(DB_PATH, timeout=60)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+        #  An older backup lacks newer columns, and everything the app has
+        #  read so far describes the data that was just replaced.
+        from logic.cache_reset import drop_all_caches
+        from logic.schema import init_db
+        drop_all_caches()
+        for left in range(9, -1, -1):
+            try:
+                init_db()
+                break
+            except sqlite3.OperationalError as e:
+                # A sampler may be storing its results at this moment.
+                if not left or "locked" not in str(e):
+                    raise
+                time.sleep(1)
+        drop_all_caches()
 
         # 4) Replace avatars dir. Move old one to a tmp name, move new in,
         #  delete old — gives us a rollback window if the new tree has

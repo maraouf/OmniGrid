@@ -27,7 +27,7 @@ from typing import Optional
 from logic import tuning as _tuning
 from logic.apps._common import resolve_sample_interval, sampler_instances
 from logic.coerce import safe_int
-from logic.db import db_conn, prune_rows_older_than
+from logic.db import WriteBatch, db_conn, prune_rows_older_than
 from logic.sampler_loop import lifespan_sampler_loop
 from logic.tuning import Tunable as _Tunable
 
@@ -70,11 +70,12 @@ async def _probe_one(host_id: str, service_idx: int,
            safe_int(data.get("cpu_percent")), safe_int(data.get("mem_percent")),
            safe_int(data.get("storage_percent")))
     try:
-        with db_conn() as c:
+        with WriteBatch() as c:
             c.execute(
                 "INSERT OR REPLACE INTO proxmox_samples "
                 "(ts, host_id, service_idx, cpu_percent, mem_percent, "
                 "storage_percent) VALUES (?,?,?,?,?,?)", row)
+        await asyncio.to_thread(c.apply)
     except Exception as e:  # noqa: BLE001
         print(f"[proxmox_sampler] write {host_id}#{service_idx} failed: {e}")
 

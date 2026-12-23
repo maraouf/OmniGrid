@@ -391,6 +391,11 @@ export default {
       this.configBackupBusy = false;
     }
   },
+  retentionDirty() {
+    const k = 'tuning_backup_retention_count';
+    const text = (v) => (v == null ? '' : String(v).trim());
+    return text((this.tuningForm || {})[k]) !== text(this._tuningBaselineMap()[k]);
+  },
   async saveRetention() {
     if (this.retentionSaving) {
       return;

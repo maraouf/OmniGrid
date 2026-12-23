@@ -213,8 +213,9 @@ _provider_state_cache: dict = {"ts": 0.0, "by_host": {}}
 
 # noinspection PyTypeChecker,PyUnresolvedReferences
 # noinspection DuplicatedCode
-def _build_provider_state_index() -> dict:
-    """One-shot full-table scan; returns ``{host_id: {provider: stateDict}}``.
+def _build_provider_state_index() -> Optional[dict]:
+    """One-shot full-table scan; returns ``{host_id: {provider: stateDict}}``,
+    or None when the database could not be read.
 
     Replaces the per-host leading-wildcard `LIKE '%:host_id'` SELECT
     that turned /api/hosts/list into a 400-scan O(N×rows) problem.
@@ -234,7 +235,7 @@ def _build_provider_state_index() -> dict:
                 "SELECT host_id, provider, last_ok_ts FROM host_provider_last_ok"
             ).fetchall()
     except (sqlite3.Error, OSError):
-        return by_host
+        return None
     for row in fail_rows:
         hid = row[0] or ""
         provider = row[1] or ""
@@ -282,20 +283,27 @@ def _build_provider_state_index() -> dict:
     # tables are the ground truth for "when did this provider last
     # report OK", so derive last_ok from the latest successful sample
     # when no canonical stamp exists. Gap-fill ONLY (last_ok_ts == 0) —
-    # the explicit stamp always wins. Two bulk GROUP BY queries on the
-    # (host_id, ts) index; cheap on the once-per-TTL index build.
+    # the explicit stamp always wins.
+    #
+    # One MAX(ts) index seek per configured host. This build runs inline
+    # in whichever request finds the cache expired, and the former
+    # `GROUP BY host_id` walked every successful sample in the retention
+    # window (~80 ms on a live-sized replica, ~300 ms on production).
+    # Every reader looks the index up by a configured host id, so hosts
+    # that exist only in old samples need no entry.
+    host_ids = json.dumps([h["id"] for h in _load_hosts_config()])
     try:
         with db_conn() as c:
             derived = (
                 ("http_probe",
-                 "SELECT host_id, MAX(ts) FROM host_http_samples "
-                 "WHERE status_ok = 1 GROUP BY host_id"),
+                 "SELECT j.value, (SELECT MAX(ts) FROM host_http_samples "
+                 "WHERE status_ok = 1 AND host_id = j.value) FROM json_each(?) j"),
                 ("service_probe",
-                 "SELECT host_id, MAX(ts) FROM service_samples "
-                 "WHERE alive = 1 GROUP BY host_id"),
+                 "SELECT j.value, (SELECT MAX(ts) FROM service_samples "
+                 "WHERE alive = 1 AND host_id = j.value) FROM json_each(?) j"),
             )
             for provider, sql in derived:
-                for srow in c.execute(sql).fetchall():
+                for srow in c.execute(sql, (host_ids,)).fetchall():
                     hid = srow[0] or ""
                     max_ts = int(srow[1] or 0)
                     if not hid or not max_ts:
@@ -325,8 +333,10 @@ def _get_provider_state_index() -> dict:
     cache is cold or older than `_PROVIDER_STATE_CACHE_TTL`."""
     now = time.time()
     if (now - float(_provider_state_cache.get("ts") or 0.0)) >= _PROVIDER_STATE_CACHE_TTL:
-        _provider_state_cache["by_host"] = _build_provider_state_index()
-        _provider_state_cache["ts"] = now
+        built = _build_provider_state_index()
+        if built is not None:  # else keep what we had; try again next time
+            _provider_state_cache["by_host"] = built
+            _provider_state_cache["ts"] = now
     return _provider_state_cache.get("by_host") or {}
 
 
@@ -764,6 +774,7 @@ async def hosts_list_payload(force: bool = False, timings: Optional[list] = None
             _apps_latest_map=_bulk_apps_latest,
             _apps_per_port_map=_bulk_apps_per_port,
             _failure_states=_bulk_failures,
+            probed=False,
         ))
     _phase("rows")
     agg_error = "; ".join(f"{k}: {v}" for k, v in state["errors"].items()) or None
@@ -1790,6 +1801,10 @@ def _save_hosts_config(hosts: list[dict]) -> list[dict]:
             # curated chip strip survives a hosts_config write. See
             # `_clean_host_services` for the validator + probe shape.
             "services": _clean_host_services(h.get("services")),
+            # Per-host port-scan override. The Hosts editor has no control
+            # for it; `_carry_stored_host_fields` fills it in from the
+            # stored row when the request leaves it out.
+            "port_scan": _clean_host_port_scan(h.get("port_scan")),
             "enabled": bool(h.get("enabled", True)),
         }
         # host-level enable gates every per-provider enable.
@@ -1814,7 +1829,7 @@ def _save_hosts_config(hosts: list[dict]) -> list[dict]:
     # service_idx) with a (host_id, catalog_id) fallback so a reorder
     # within a host still re-homes the secret to the right chip.
     try:
-        _preserve_chip_api_keys(ordered, prior)
+        _preserve_chip_api_keys(ordered, prior, _stored_ids(hosts))
     except Exception as e:  # noqa: BLE001 — never let secret-merge break the save
         print(f"[hosts] api_key preserve-on-save skipped: {e}")
     set_setting(Settings.HOSTS_CONFIG, json.dumps(ordered))
@@ -1829,23 +1844,45 @@ def _save_hosts_config(hosts: list[dict]) -> list[dict]:
 _SECRET_CHIP_FIELDS: tuple[str, ...] = ("api_key", "tmdb_api_key", "totp_secret")
 
 
-def _preserve_chip_api_keys(ordered: list[dict], prior: Optional[list[dict]] = None) -> None:
+def _stored_ids(rows: list) -> dict[str, str]:
+    """Submitted host id -> id of the stored row it came from.
+
+    ``orig_id`` says so for a renamed or duplicated host. A row without one is
+    the host of that id, unless another row in the same save was renamed away
+    from it: then this is a new host that took over a freed id ("").
+    """
+    out: dict[str, str] = {}
+    pairs = [(str(r.get("id") or r.get("name") or "").strip(), str(r.get("orig_id") or "").strip())
+             for r in rows if isinstance(r, dict)]
+    taken = {orig for rid, orig in pairs if orig and orig != rid}
+    for rid, orig in pairs:
+        out[rid] = orig or ("" if rid in taken else rid)
+    return out
+
+
+def _preserve_chip_api_keys(ordered: list[dict], prior: Optional[list[dict]] = None,
+                            stored_ids: Optional[dict[str, str]] = None) -> None:
     """Carry forward each chip's stored secret fields (``api_key`` +
     ``tmdb_api_key``) when the incoming save dropped them (blank/absent) —
     the keep-current-if-blank contract for per-instance app secrets,
     applied at the full-config boundary.
 
-    Mutates ``ordered`` in place. Matches the previously-stored chip by
-    ``(host_id, service_idx)`` first, then ``(host_id, catalog_id)`` so a
-    chip that moved position within its host still recovers its secrets. A
-    chip that genuinely has a fresh non-blank value keeps it (no overwrite).
-    ``prior`` is the stored list when the caller already loaded it.
+    Mutates ``ordered`` in place. A stored chip is matched by what it IS
+    (``service_catalog.chip_ref``: its catalog template, or its name when it
+    has none). Position only decides when neither chip can be told apart
+    that way — matching by position first handed one app's key to whichever
+    app had moved into its slot. A chip that has a fresh non-blank value
+    keeps it.
+    ``prior`` is the stored list when the caller already loaded it, and
+    ``stored_ids`` (``_stored_ids``) names the stored host behind each row, so
+    a host given another one's old id never receives that one's keys.
     """
     if prior is None:
         prior = _load_hosts_config()
-    # Build per-secret-field: host_id -> {idx: value} + host_id -> {cat: value}.
-    by_idx: dict[str, dict[str, dict[int, str]]] = {}
-    by_cat: dict[str, dict[str, dict[int, str]]] = {}
+    from logic.service_catalog import chip_ref
+    # host_id -> {chip ref: chip}, and host_id -> {position: chip with no ref}.
+    by_ref: dict[str, dict[str, dict]] = {}
+    by_idx: dict[str, dict[int, dict]] = {}
     for ph in prior:
         if not isinstance(ph, dict):
             continue
@@ -1857,40 +1894,115 @@ def _preserve_chip_api_keys(ordered: list[dict], prior: Optional[list[dict]] = N
         for pidx, pchip in enumerate(psvcs):
             if not isinstance(pchip, dict):
                 continue
-            pcat = _coerce_int(pchip.get("catalog_id"))
-            for field in _SECRET_CHIP_FIELDS:
-                pval = (pchip.get(field) or "").strip()
-                if not pval:
-                    continue
-                by_idx.setdefault(phid, {}).setdefault(field, {})[pidx] = pval
-                if pcat is not None:
-                    by_cat.setdefault(phid, {}).setdefault(field, {})[pcat] = pval
+            ref = chip_ref(pchip)
+            if ref:
+                by_ref.setdefault(phid, {}).setdefault(ref, pchip)
+            else:
+                by_idx.setdefault(phid, {})[pidx] = pchip
     for nh in ordered:
         nhid = (nh.get("id") or "").strip()
-        if not nhid or nhid not in by_idx:
+        nhid = (stored_ids or {}).get(nhid, nhid)
+        if not nhid:
             continue
         _nsvcs_raw = nh.get("services")
         nsvcs = _nsvcs_raw if isinstance(_nsvcs_raw, list) else []
-        host_by_idx = by_idx.get(nhid, {})
-        host_by_cat = by_cat.get(nhid, {})
         for nidx, nchip in enumerate(nsvcs):
             if not isinstance(nchip, dict):
                 continue
-            ncat = _coerce_int(nchip.get("catalog_id"))
+            ref = chip_ref(nchip)
+            stored = by_ref.get(nhid, {}).get(ref) if ref else by_idx.get(nhid, {}).get(nidx)
+            if not stored:
+                continue
             for field in _SECRET_CHIP_FIELDS:
-                if (nchip.get(field) or "").strip():
-                    continue  # fresh value supplied — keep it
-                carried = host_by_idx.get(field, {}).get(nidx)
-                if not carried and ncat is not None:
-                    carried = host_by_cat.get(field, {}).get(ncat)
-                if carried:
-                    nchip[field] = carried
+                if not (nchip.get(field) or "").strip() and (stored.get(field) or "").strip():
+                    nchip[field] = stored[field]
+
+
+# Per-host secrets the API never sends back: `(sub-dict, field)`. Each is
+# reported as `<field>_set` and kept when a save leaves it blank, unless the
+# save carries `clear_<field>: true`.
+_SECRET_HOST_FIELDS: tuple[tuple[str, str], ...] = (
+    ("ssh", "password"), ("snmp", "v3_auth_key"), ("snmp", "v3_priv_key"),
+)
+# Stored per host but not edited by Admin → Hosts, so a save that leaves one
+# out means "unchanged", never "delete it". Apps are pinned and removed from
+# their own screens, possibly while this editor sits open in another tab.
+_HOST_KEYS_NOT_IN_EDITOR: tuple[str, ...] = ("services", "port_scan", "ip")
+
+
+def mask_chip_secrets(chip: dict) -> dict:
+    """Copy of an app chip with each secret replaced by its ``*_set`` flag."""
+    out = {k: v for k, v in chip.items() if k not in _SECRET_CHIP_FIELDS}
+    for field in _SECRET_CHIP_FIELDS:
+        out[f"{field}_set"] = bool(str(chip.get(field) or "").strip())
+    return out
+
+
+def _mask_hosts_config(rows: list[dict]) -> list[dict]:
+    """Copy of the stored host list that is safe to send to a browser."""
+    out: list[dict] = []
+    for row in rows:
+        r = dict(row)
+        for sub, field in _SECRET_HOST_FIELDS:
+            block = r.get(sub)
+            if isinstance(block, dict) and field in block:
+                block = dict(block)
+                block[f"{field}_set"] = bool(block.pop(field))
+                r[sub] = block
+        r["services"] = [mask_chip_secrets(s) for s in (row.get("services") or [])
+                         if isinstance(s, dict)]
+        out.append(r)
+    return out
+
+
+def _carry_stored_host_fields(rows: list, prior: list[dict]) -> None:
+    """Fill in what a Hosts save left out from the row it replaces.
+
+    ``orig_id`` names the stored row a submitted one came from, so a renamed
+    (or duplicated) host keeps its apps and secrets; without it the row's own
+    id is used. Mutates ``rows`` in place.
+    """
+    by_id = {str(p.get("id") or ""): p for p in prior if isinstance(p, dict)}
+    stored_ids = _stored_ids(rows)
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        stored = by_id.get(stored_ids[str(r.get("id") or r.get("name") or "").strip()])
+        if not stored:
+            continue
+        for key in _HOST_KEYS_NOT_IN_EDITOR:
+            if key not in r:
+                r[key] = json.loads(json.dumps(stored.get(key)))
+        for sub, field in _SECRET_HOST_FIELDS:
+            kept = (stored.get(sub) or {}).get(field)
+            sent = r.get(sub)
+            block = sent if isinstance(sent, dict) else {}
+            if kept and not str(block.get(field) or "").strip() and not block.get(f"clear_{field}"):
+                r[sub] = {**block, field: kept}
+
+
+def _port_scan_failing_ids() -> list[str]:
+    """Hosts whose most recent port scan in the last 30 days failed."""
+    with db_conn() as c:
+        rows = c.execute(
+            "SELECT target_id FROM ("
+            "  SELECT target_id, status, MAX(ts) FROM history"
+            "  WHERE op_type = 'port_scan' AND ts > ? GROUP BY target_id"
+            ") WHERE status = 'error' ORDER BY target_id",
+            (time.time() - 30 * 86400,),
+        ).fetchall()
+    return [str(r["target_id"]) for r in rows if r["target_id"]]
 
 
 @app.get("/api/hosts/config")
-async def api_hosts_config_get(_u: AdminUser):
-    """Admin-only: return the curated host list used by the Hosts tab."""
-    return {"hosts": _load_hosts_config()}
+def api_hosts_config_get(_u: AdminUser):
+    """Admin-only: return the curated host list used by the Hosts tab.
+
+    Secrets are reduced to ``*_set`` flags; the values never leave the server.
+    ``port_scan_failing`` lists the hosts whose last port scan failed.
+    """
+    return {"hosts": _mask_hosts_config(_load_hosts_config()),
+            "port_scan_failing": _port_scan_failing_ids()}
 
 
 @app.post("/api/hosts/config")
@@ -1902,10 +2014,13 @@ async def api_hosts_config_set(
 
     Full-replace rather than per-row CRUD — the list is small (one row
     per physical host) and the UI saves the whole table on each edit.
-    Keeps the backend state machine trivial.
+    Keeps the backend state machine trivial. A row may leave out what this
+    editor doesn't manage (see ``_carry_stored_host_fields``).
     """
     hosts = body.get("hosts")
-    saved = _save_hosts_config(hosts if isinstance(hosts, list) else [])
+    hosts = hosts if isinstance(hosts, list) else []
+    _carry_stored_host_fields(hosts, _load_hosts_config())
+    saved = _save_hosts_config(hosts)
     _cache["ts"] = 0  # force next gather to pick up new mappings
     # Host-config rows feed provider name resolution (beszel_name /
     # pulse_name / webmin_name aliases). Drop the provider state cache
@@ -1954,7 +2069,7 @@ async def api_hosts_config_set(
             )
     except Exception as e:  # noqa: BLE001
         print(f"[hosts] config-update audit-row write failed: {e}")
-    return {"hosts": saved, "count": len(saved)}
+    return {"hosts": _mask_hosts_config(saved), "count": len(saved)}
 
 
 # ---------------------------------------------------------------------------
@@ -2758,6 +2873,10 @@ async def api_hosts_test(
             except (json.JSONDecodeError, ValueError, OSError):
                 pass
     snmp_community = (body.get("snmp_community") or "").strip()
+    # The browser never holds the per-host v3 keys, so a test that leaves
+    # them blank uses the ones stored for this host, as the live probe does.
+    _stored_row = next((r for r in _load_hosts_config() if r.get("id") == row_id), {}) if row_id else {}
+    stored_snmp = _stored_row.get("snmp") or {}
     snmp_version = (body.get("snmp_version") or "").strip().lower()
     try:
         snmp_port = int(body.get("snmp_port") or 0) or 0
@@ -2970,8 +3089,8 @@ async def api_hosts_test(
             # walk_concurrency / vendors honoured; per-host
             # wall_clock_budget capped at 50s (NPM proxy ceiling).
             v3_user_t = (body.get("snmp_v3_user") or "").strip() or (get_setting(Settings.SNMP_V3_USER) or "")
-            v3_auth_t = (body.get("snmp_v3_auth_key") or "").strip() or (get_setting(Settings.SNMP_V3_AUTH_KEY) or "")
-            v3_priv_t = (body.get("snmp_v3_priv_key") or "").strip() or (get_setting(Settings.SNMP_V3_PRIV_KEY) or "")
+            v3_auth_t = (body.get("snmp_v3_auth_key") or "").strip() or stored_snmp.get("v3_auth_key") or (get_setting(Settings.SNMP_V3_AUTH_KEY) or "")
+            v3_priv_t = (body.get("snmp_v3_priv_key") or "").strip() or stored_snmp.get("v3_priv_key") or (get_setting(Settings.SNMP_V3_PRIV_KEY) or "")
             try:
                 walk_conc_t = int(body.get("snmp_walk_concurrency") or 0) or None
             except (TypeError, ValueError):

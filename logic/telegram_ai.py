@@ -87,6 +87,13 @@ _AI_DIRECTIVE_LINE = _re.compile(
 )
 
 
+def _busy_note(op_type: str, host_id: str) -> str:
+    """Reply line when another action is already running on this host, else ""."""
+    from logic.ops import OpConflict, running_conflict  # noqa: PLC0415
+    running = running_conflict(op_type, host_id)
+    return f"\n\n⏳ {_listener()._escape(str(OpConflict(running)))}" if running else ""
+
+
 def _strip_ai_directives(text: str) -> str:
     """Remove every AI-palette directive line from `text` and collapse
     excess whitespace. Returns the conversational body only."""
@@ -1623,6 +1630,11 @@ async def _ai_reply(
         tool_calls, _first_cleaned = ai.parse_palette_tool_calls(raw_text)
     except (ValueError, TypeError):
         tool_calls = []
+    # The web assistant is admin-only. A read-only account may chat here, but
+    # nothing it asks for runs a tool or an action.
+    is_admin = _listener().is_admin_username(omnigrid_username)
+    if not is_admin:
+        tool_calls = []
     if tool_calls and isinstance(ctx, dict):
         try:
             from logic.db import get_setting_bool as _get_setting_bool
@@ -1704,6 +1716,9 @@ async def _ai_reply(
     action_followup = None
     try:
         actions, _ = ai.parse_palette_actions(raw_text)
+        if actions and not is_admin:
+            actions = []
+            action_outcome_line = f"\n\n{_listener()._ADMIN_ONLY_REPLY}"
         action_data, _ = ai.parse_palette_action_data(raw_text)
         from logic import ai_actions as _ai_actions
         if "send_notification" in actions and isinstance(action_data, dict):
@@ -1829,6 +1844,8 @@ async def _ai_reply(
                     "(it asks you to confirm first), or enable “Allow destructive "
                     "commands” in Admin → Notifications → Telegram."
                 )
+            elif _busy := _busy_note("host_update", up_host):
+                action_outcome_line = _busy
             else:
                 _label = str(matched.get("label") or up_host)
                 from logic.ops import new_op as _new_op
@@ -1901,6 +1918,8 @@ async def _ai_reply(
                     "to confirm first), or enable “Allow destructive commands” "
                     "in Admin → Notifications → Telegram."
                 )
+            elif _busy := _busy_note("interface_bounce", bi_host):
+                action_outcome_line = _busy
             else:
                 _label = str(matched.get("label") or bi_host)
                 from logic.ops import new_op as _new_op

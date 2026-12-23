@@ -113,7 +113,7 @@
                   class="block fs-xs text-[var(--success)] mb-1"
                   x-text="t('settings.secret_input.saved_hint')"></span>
             <div class="secret-input-row">
-              <input aria-label="✓ Saved — leave blank to keep, or paste a new value to replace" :aria-label="t('settings.secret_input.saved_hint')" type="password" x-model="assetForm.client_secret" :disabled="isReadonly()"
+              <input aria-label="Password" :aria-label="t('admin_assets.client_secret_label')" type="password" x-model="assetForm.client_secret" :disabled="isReadonly()"
                      class="w-full mono fs-sm py-1.5"
                      :placeholder="(assetStatus && assetStatus.client_secret_set) ? t('settings.secret_input.placeholder_keep') : t('admin_assets.client_secret_placeholder')"
                      autocomplete="new-password">
@@ -153,7 +153,7 @@
                   class="block fs-xs text-[var(--success)] mb-1"
                   x-text="t('settings.secret_input.saved_hint')"></span>
             <div class="secret-input-row">
-              <input aria-label="✓ Saved — leave blank to keep, or paste a new value to replace" :aria-label="t('settings.secret_input.saved_hint')" type="password" x-model="assetForm.lifetime_token" :disabled="isReadonly()"
+              <input aria-label="Lifetime token" :aria-label="t('admin_assets.lifetime_token_label')" type="password" x-model="assetForm.lifetime_token" :disabled="isReadonly()"
                      class="w-full mono fs-sm py-1.5"
                      :placeholder="(assetStatus && assetStatus.lifetime_token_set) ? t('settings.secret_input.placeholder_keep') : t('admin_assets.lifetime_token_placeholder')"
                      autocomplete="new-password">

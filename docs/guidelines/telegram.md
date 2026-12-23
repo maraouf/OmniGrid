@@ -138,8 +138,14 @@ These stay usable before linking so an unlinked user can discover the
 bot and mint a link code (`/ip` is gated separately by the
 `public_ip_enabled` setting). Every other command (`/hosts`, `/host`,
 `/weather`, `/time`, `/upcoming`, …) returns a "Link your account
-first" prompt until the sender is linked; `/restart` additionally
-requires admin role.
+first" prompt until the sender is linked.
+
+Whatever changes something also needs the linked account to be an active
+**admin**, exactly as on the web: `/restart`, `/osupdate`, `/bounce`,
+`/resume`, app actions, the AI's actions, confirm buttons, and `/update`
+and `/cleanup` when they are given an argument (sent bare they only list).
+A read-only account gets the lists and the answers. A link stops working when its OmniGrid account is disabled or
+deleted. Editing a message never runs it again.
 
 ### Command roster
 
@@ -325,8 +331,8 @@ actions. The override layer:
 
 ### Account linking
 
-Telegram users start unlinked — every command works without a link,
-but the link associates the Telegram user_id with an OmniGrid local
+Telegram users start unlinked, and only the "open" commands work until
+they link. The link associates the Telegram user_id with an OmniGrid
 user account so the AI can respect per-user weather location, the
 audit trail attributes commands correctly, and admin-only commands
 honour the user's role.

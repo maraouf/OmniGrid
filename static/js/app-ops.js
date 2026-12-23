@@ -25,6 +25,11 @@ export default {
   // reset to page 1 (large jumps within the same dataset stay where
   // the operator was).
   historyTotal: 0,
+  // Set by the first good /api/history answer, so an empty table isn't
+  // called empty before it has loaded.
+  historyLoaded: false,
+  // Every action type the server can record, for the type filter.
+  historyOpTypes: [],
   historyPage: (typeof localStorage !== 'undefined'
     ? Math.max(1, parseInt(localStorage.getItem('historyPage') || '1', 10) || 1)
     : 1),
@@ -61,11 +66,11 @@ export default {
       p.set('actor', f.actor);
     }
     if (f.fromDate) {
-      p.set('since', String(new Date(f.fromDate).getTime() / 1000));
+      p.set('since', String(this._localDay(f.fromDate).getTime() / 1000));
     }
     if (f.toDate) {
       // Date input is midnight-of-day; treat as inclusive END-of-day.
-      const end = new Date(f.toDate);
+      const end = this._localDay(f.toDate);
       end.setHours(23, 59, 59, 999);
       p.set('until', String(end.getTime() / 1000));
     }
@@ -79,12 +84,28 @@ export default {
     }
     return p;
   },
+  // Midnight of a `YYYY-MM-DD` date input in the operator's own time zone.
+  // `new Date('2026-01-31')` is midnight UTC, which starts the chosen day
+  // hours early or late.
+  _localDay(ymd) {
+    const [y, m, d] = String(ymd).split('-').map(Number);
+    return new Date(y, m - 1, d);
+  },
   historyExportUrl(fmt) {
     // Exports never page — the operator wants the full filtered
     // dataset in the file, not whichever page is on screen.
     return `/api/history.${fmt}?` + this._historyQueryParams().toString();
   },
   // --- History server-side paging ---
+  historyFiltersActive() {
+    return Object.values(this.historyFilters || {}).some(v => String(v || '').trim() !== '');
+  },
+  // Type-filter options, sorted by the label on screen.
+  historyOpTypeOptions() {
+    return this.historyOpTypes
+      .map(id => ({id, label: this.opTypeLabel(id)}))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  },
   historyTotalPages() {
     const per = Math.max(1, this.historyPerPage || 50);
     return Math.max(1, Math.ceil((this.historyTotal || 0) / per));
@@ -143,11 +164,18 @@ export default {
   // The version-counter pattern is simpler than AbortController
   // (no browser-API requirement) and handles the same case:
   // mark the request, check on completion, drop if stale.
+  // Day → `{total, updates, failed}` for the days on the current page.
+  historyDays: {},
   _historyFetchSeq: 0,
   async loadHistory() {
     const seq = ++this._historyFetchSeq;
     try {
-      const r = await fetch('/api/history?' + this._historyQueryParams({paging: true}).toString());
+      const params = this._historyQueryParams({paging: true});
+      params.set('tz', Intl.DateTimeFormat().resolvedOptions().timeZone || '');
+      const r = await fetch('/api/history?' + params.toString());
+      if (!r.ok) {
+        throw new Error(await this.fmtResponseError(r));
+      }
       const d = await r.json();
       // Drop stale responses — if a newer fetch fired while this
       // one was in flight, the newer one will (or already did)
@@ -163,7 +191,12 @@ export default {
       // `_reconcileById` helper that the hosts/items/schedules/etc.
       // pollers use to keep Alpine reactivity stable across reloads.
       this._reconcileById(this.history, Array.isArray(d.history) ? d.history : []);
+      this.historyDays = Object.fromEntries((d.days || []).map(x => [x.day, x]));
       this.historyTotal = Number.isFinite(+d.total) ? +d.total : this.history.length;
+      this.historyLoaded = Array.isArray(d.history);
+      if (Array.isArray(d.op_types) && d.op_types.length !== this.historyOpTypes.length) {
+        this.historyOpTypes = d.op_types;
+      }
       // If the operator's persisted page is past the new filtered
       // total (e.g. they had a wide filter on page 7, narrowed it,
       // and the result is 1 page), clamp + reload.
@@ -183,8 +216,60 @@ export default {
         }
       }
     } catch (e) {
+      // The rows already on screen stay; an empty list would read as "no history".
       console.error(e);
+      if (!this.historyLoaded && this.view === 'history') {
+        this.showToast(this.t('toasts.load_failed', {error: e.message}), 'error');
+      }
     }
+  },
+  // The page's rows in one block per calendar day: `{key, rows}`, newest first.
+  // `rows` are the reactive rows themselves.
+  historyByDay() {
+    const days = [];
+    for (const h of this.history) {
+      const key = this._dayKey(new Date(h.ts * 1000));
+      const last = days[days.length - 1];
+      if (last && last.key === key) {
+        last.rows.push(h);
+      } else {
+        days.push({key, rows: [h]});
+      }
+    }
+    return days;
+  },
+  // Local `YYYY-MM-DD` of a Date. (toISOString() would give the UTC day.)
+  _dayKey(d) {
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0')
+      + '-' + String(d.getDate()).padStart(2, '0');
+  },
+  historyDayLabel(key) {
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    if (key === this._dayKey(new Date())) {
+      return this.t('history.day.today');
+    }
+    if (key === this._dayKey(yesterday)) {
+      return this.t('history.day.yesterday');
+    }
+    const weekday = this._localDay(key).toLocaleDateString(this.lang || undefined, {weekday: 'long'});
+    return weekday + ' ' + this._formatIsoDate(key);
+  },
+  // "14 entries, 3 updates": the whole day under the active filters, not only
+  // the part of it on this page. Failures are a separate, coloured count.
+  historyDaySummary(key) {
+    const d = this.historyDays[key];
+    if (!d) {
+      return '';
+    }
+    const parts = [this._countLabel('history.day.entries', d.total)];
+    if (d.updates) {
+      parts.push(this._countLabel('history.day.updates', d.updates));
+    }
+    return parts.join(' · ');
+  },
+  _countLabel(key, count) {
+    return this.t(key + (count === 1 ? '_one' : ''), {count});
   },
   openHistoryDetail(h) {
     // ai_palette rows carry a JSON OBJECT in `events` (not the
@@ -289,6 +374,10 @@ export default {
     // ring buffer's existing state WITHOUT lingering, so a page load
     // doesn't flood the panel with up-to-50 historical completed ops.
     const LINGER_MS = 8000;
+    // Only the newest loop may schedule its next tick. Clearing the timer
+    // doesn't stop a tick that is already waiting on its request, so every
+    // quick action used to leave one more loop polling for good.
+    const loop = this._opsLoop = (this._opsLoop || 0) + 1;
     const tick = async () => {
       try {
         const r = await fetch('/api/ops');
@@ -398,7 +487,13 @@ export default {
       // Now: Off → don't reschedule; Live → 30s keep-alive; interval
       // modes → fastMs (ops need faster feedback than charts so the
       // unified picker's interval value doesn't override this).
-      if (this.refreshInterval === 0) {
+      // One exception: an action that is still running keeps the poll going
+      // until it ends, or its buttons stay disabled and its result never
+      // shows.
+      if (loop !== this._opsLoop) {
+        return;
+      }
+      if (this.refreshInterval === 0 && !this.activeOps.length) {
         this._opsTimer = null;
         return;
       }
@@ -438,6 +533,12 @@ export default {
       return translated;
     }
     return s.split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+  },
+  // Colour family for an op's status. A run still in progress and a dry run
+  // are not failures, so only `error` is red.
+  opStatusTone(status) {
+    const tones = {success: 'healthy', error: 'error', running: 'update'};
+    return tones[String(status || '').toLowerCase()] || 'ignored';
   },
   opStatusLabel(status) {
     const s = String(status || '').toLowerCase();

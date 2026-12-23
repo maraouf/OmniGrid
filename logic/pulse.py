@@ -23,6 +23,7 @@ Beszel.
 """
 from __future__ import annotations
 import asyncio
+import math
 
 import time
 from typing import Callable, Optional
@@ -42,9 +43,12 @@ def _headers(token: str) -> dict:
 def _num(v) -> float:
     """Coerce a value to float; ``0.0`` on failure."""
     try:
-        return float(v)
+        n = float(v)
     except (TypeError, ValueError):
         return 0.0
+    # One NaN or Infinity would otherwise raise in a later int() and lose
+    # the host's whole reading.
+    return n if math.isfinite(n) else 0.0
 
 
 # Pulse-version-aware unit detection. Older Pulse v3

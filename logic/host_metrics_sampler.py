@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import sys
 import time
 from typing import Any, Optional
 
@@ -702,6 +703,7 @@ async def _record_failure(
     # noinspection PyBroadException
     except Exception as e: # noqa: BLE001
         print(f"[host_metrics_sampler] {host_id!r} notify dispatch failed: {e}")
+    _forget_provider_state()
     # SSE — paused transition. SPA reacts by re-fetching the one host
     # (banner appears in the drawer immediately instead of waiting for the
     # next 15s host poll). Always publish the BARE host_id so
@@ -733,6 +735,10 @@ def _record_failure_db(
     log_label = f"{provider}:{host_id}" if provider else host_id
     try:
         with db_conn() as c:
+            # Take the write lock before reading: two probes of one host
+            # can fail at once, and both would otherwise read the same count,
+            # lose one, and both announce the pause.
+            c.execute("BEGIN IMMEDIATE")
             cur = c.execute(
                 "SELECT first_failure_ts, consecutive_failures, paused "
                 "FROM host_failure_state WHERE host_id = ? AND provider = ?",
@@ -970,11 +976,12 @@ def _clear_failure(
             # fizzled before reaching the threshold) doesn't deserve
             # an event — that's normal sampler noise and would flood
             # the timeline.
-            row = c.execute(
-                "SELECT paused FROM host_failure_state "
-                "WHERE host_id = ? AND provider = ?",
-                (host_id, provider),
-            ).fetchone()
+            find = ("SELECT paused FROM host_failure_state "
+                    "WHERE host_id = ? AND provider = ?")
+            if c.execute(find, (host_id, provider)).fetchone() is None:
+                return False  # healthy already: nothing to write
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute(find, (host_id, provider)).fetchone()
             paused_was = bool(row[0]) if row else False
             cur = c.execute(
                 "DELETE FROM host_failure_state "
@@ -1003,12 +1010,21 @@ def _clear_failure(
     return had_row
 
 
+def _forget_provider_state() -> None:
+    """Drop the web side's short-lived copy of the pause states, so the row a
+    tab re-reads on the event below shows the new one."""
+    routes = sys.modules.get("main_pkg.hosts_routes")
+    if routes is not None:
+        routes._invalidate_provider_state_cache()
+
+
 def _publish_failure_cleared(host_id: str, provider: str = "") -> None:
     """SSE for a cleared failure row — call on the event loop, and only when
     `_clear_failure` reported a row cleared. Most ticks clear nothing, so
     this avoids one event per host per tick on a healthy fleet. Always
     emits the BARE host_id so the SPA's `refreshHostRow(id)` works;
     provider travels as a separate field."""
+    _forget_provider_state()
     try:
         from logic import events as _events
         payload = {"host_id": host_id, "paused": False, "cleared": True}

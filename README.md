@@ -376,7 +376,7 @@ POST                          /api/asset-inventory/refresh           force a ful
 # In-app notifications
 GET                           /api/notifications                     paginated list (filterable by unread/severity/event)
 POST                          /api/notifications/{id}/read           mark one row read
-POST                          /api/notifications/read-all            mark every unread row read
+POST                          /api/notifications/read-all            mark every unread row read (?event=<type> for one type)
 DELETE                        /api/notifications/{id}                delete one row (admin)
 
 # Notification templates (admin-only — title + body overrides per event)

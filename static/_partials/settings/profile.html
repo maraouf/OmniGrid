@@ -18,7 +18,9 @@
            the rest of the SPA's RTL contract. -->
       <!-- Hidden when an SSO provider owns the picture (it comes from the
            provider at every sign-in; the server refuses an upload too). -->
-      <label x-show="!(me && me.profile_managed_by)"
+      <button type="button" x-show="!(me && me.profile_managed_by)"
+             @click="$refs.avatarFile.click()" :disabled="avatarBusy"
+             :aria-label="t('settings.profile.avatar_upload_title')"
              class="absolute bottom-1 end-1 w-8 h-8 rounded-full bg-[var(--surface-3)] border border-[var(--border-bright)] flex items-center justify-center cursor-pointer hover:bg-[var(--surface-2)]"
              :class="avatarBusy && 'opacity-60'"
              :title="t('settings.profile.avatar_upload_title')">
@@ -26,8 +28,10 @@
           <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
           <circle cx="12" cy="13" r="4"/>
         </svg>
-        <input type="file" accept="image/*" class="hidden" @change="uploadAvatar($event)" :disabled="avatarBusy">
-      </label>
+      </button>
+      <input type="file" accept="image/*" x-ref="avatarFile" class="hidden"
+             aria-label="Upload a picture" :aria-label="t('settings.profile.avatar_upload_title')"
+             @change="uploadAvatar($event)" :disabled="avatarBusy">
     </div>
     <div class="fs-xl font-semibold" x-text="(me && me.display_name) || (me && me.username) || ''"></div>
     <div class="fs-xs text-[var(--text-dim)] mt-0.5" x-text="me && me.username"></div>
@@ -42,7 +46,7 @@
            share one row. -->
       <span class="chip items-center gap-1.5" style="display: inline-flex;">
               <img x-show="me && me.source && me.source !== 'local'"
-                   :src="'/img/icons/' + (me ? me.source : '') + '.svg'"
+                   :src="me && me.source && me.source !== 'local' ? '/img/icons/' + me.source + '.svg' : ''"
                    alt="" class="w-3 h-3" aria-hidden="true">
               <span x-text="me ? tOr('settings.profile.source_' + me.source, me.source) : ''"></span>
             </span>

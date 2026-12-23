@@ -131,6 +131,8 @@ if TYPE_CHECKING:
         _request_origin,
         _request_rp_id,
     )
+import gzip
+import hashlib
 import json  # noqa: F401,F811
 import os  # noqa: F401,F811
 import re  # noqa: F401,F811  (used at runtime; star-import shadow flags as duplicate)
@@ -609,6 +611,14 @@ async def api_delete_user(
             actor=admin.username,
             message=f"Deleted user '{target_username}' (id={user_id})",
         )
+    # Drop the account's Telegram links too, so that a later account with the
+    # same name doesn't inherit them.
+    from logic import telegram_listener as _tg
+    links = _tg.load_mappings()
+    kept = {k: v for k, v in links.items()
+            if (v.get("username") if isinstance(v, dict) else v) != target_username}
+    if len(kept) != len(links):
+        _tg.save_mappings(kept)
     if avatar_path:
         try:
             full = os.path.join(_AVATAR_DIR, avatar_path)
@@ -954,7 +964,7 @@ async def api_restore_backup_named(
 ):
     """Restore the named backup over the live DB (audit-row written first)."""
     try:
-        result = backups.restore_by_name(name)
+        result = await asyncio.to_thread(backups.restore_by_name, name)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except FileNotFoundError:
@@ -973,7 +983,7 @@ async def api_restore_backup_named(
 
 @app.post("/api/backups/restore")
 async def api_restore_backup_upload(
-    request: Request, _admin: AdminUser,
+    request: Request, admin: AdminUser,
 ):
     """Upload a zip file and restore from it. 200 MB cap."""
     form = await request.form()
@@ -998,7 +1008,7 @@ async def api_restore_backup_upload(
         tmp.write(data)
         tmp_path = tmp.name
     try:
-        result = backups.restore_from_file(tmp_path)
+        result = await asyncio.to_thread(backups.restore_from_file, tmp_path)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=f"Invalid backup: {e}")
     except Exception as e:  # noqa: BLE001
@@ -1008,6 +1018,15 @@ async def api_restore_backup_upload(
             os.remove(tmp_path)
         except OSError:
             pass
+    # Written after the restore, or it would be replaced along with the rest.
+    fname = os.path.basename(str(getattr(file, "filename", "") or "")) or "upload"
+    with db_conn() as c:
+        _ops_mod.write_admin_audit(
+            c, "backup_restore",
+            target_kind="backup", target_name=fname, target_id=fname,
+            actor=admin.username,
+            message=f"Restored uploaded backup '{fname}'",
+        )
     # noinspection PyUnboundLocalVariable
     return result  # `result` is bound iff neither except branch fired (both raise — terminal).
 
@@ -1051,6 +1070,23 @@ async def api_config_backup_preview(_admin: AdminUser):
     return config_export.build_snapshot()
 
 
+def _apply_config_snapshot(payload: dict) -> dict:
+    """Apply a config snapshot and tell every open tab; a bad one answers 400."""
+    try:
+        result = config_export.apply_snapshot(payload)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    _announce_new_settings()
+    return result
+
+
+def _announce_new_settings() -> None:
+    """Tell open tabs that the configuration was replaced under them."""
+    from logic import events as _events
+    from logic.db import get_settings_version
+    _events.publish("settings:updated", {"version": get_settings_version()})
+
+
 class ConfigBackupImportIn(BaseModel):
     """Body for the import endpoint — single `payload` field carries
     the full snapshot dict the operator uploaded. Pydantic accepts
@@ -1071,10 +1107,7 @@ async def api_config_backup_import(
     Returns the apply-result counters + warnings so the operator's
     toast can summarise what changed.
     """
-    try:
-        result = config_export.apply_snapshot(body.payload)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    result = _apply_config_snapshot(body.payload)
     with db_conn() as c:
         _ops_mod.write_admin_audit(
             c, "config_backup_import",
@@ -1134,10 +1167,7 @@ async def api_config_backup_restore_saved(
         snap = config_export.read_snapshot(name)
     except (ValueError, FileNotFoundError) as e:
         raise HTTPException(status_code=400, detail=str(e))
-    try:
-        result = config_export.apply_snapshot(snap)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    result = _apply_config_snapshot(snap)
     with db_conn() as c:
         _ops_mod.write_admin_audit(
             c, "config_backup_restore",
@@ -1458,7 +1488,7 @@ async def login_page(request: Request):
     resp = await asyncio.to_thread(oidc.reauth_redirect, request)
     if resp is not None:
         return resp
-    return _render_shell("static/login.html")
+    return _render_shell("static/login.html", request)
 
 
 # UI icon sprite. Served as a discrete route (not via the catch-all
@@ -1624,7 +1654,11 @@ def _shell_or_login(request: Request) -> Optional[Response]:
     return RedirectResponse(f"/login?next={quote(nxt, safe='')}", status_code=302)
 
 
-def _render_shell(path: str) -> Response:
+# path -> (page text, its bytes, the bytes gzipped, ETag)
+_SHELL_PACKED: dict[str, tuple[str, bytes, bytes, str]] = {}
+
+
+def _render_shell(path: str, request: Request) -> Response:
     """Serve an HTML shell with `__APP_VERSION__` → current version.
 
     Used for `/` and `/login` — both reference external JS/CSS as
@@ -1644,6 +1678,8 @@ def _render_shell(path: str) -> Response:
     except OSError:
         raise HTTPException(status_code=404, detail=f"{path} not found")
     cached = _SHELL_CACHE.get(path)
+    if cached is not None and cached[0][0] != master_mtime:
+        cached = None  # the page itself changed: read it again
     # Pre-bind `body` so the linter can prove it's always assigned. The
     # control-flow below sets it in BOTH branches (cache hit + cache
     # miss), but type-checkers can't trace through the `cached = None`
@@ -1654,7 +1690,7 @@ def _render_shell(path: str) -> Response:
     # Quick path: cached entry's signature still matches every disk file
     # we depend on. The master mtime alone isn't enough — a partial edit
     # leaves the master untouched so we re-walk the partial mtimes too.
-    if cached is not None and cached[0][0] == master_mtime:
+    if cached is not None:
         # Re-stat every partial referenced by the cached signature; if
         # they all match, serve from cache. Cheap: ~18 stat() calls for
         # the admin partials, each <1 µs.
@@ -1693,11 +1729,23 @@ def _render_shell(path: str) -> Response:
     # skipped, the headers (including the freshly-substituted version)
     # are re-served. Safe for the SPA shell; do NOT copy onto static
     # assets (they SHOULD cache by the URL-versioning contract).
-    return Response(
-        content=body,
-        media_type="text/html; charset=utf-8",
-        headers={"Cache-Control": "no-cache, must-revalidate"},
-    )
+    packed = _SHELL_PACKED.get(path)
+    if packed is None or packed[0] != body:
+        raw_bytes = body.encode("utf-8")
+        packed = _SHELL_PACKED[path] = (
+            body, raw_bytes, gzip.compress(raw_bytes, 6),
+            f'W/"{hashlib.sha256(raw_bytes).hexdigest()[:32]}"')
+    _, plain, zipped, etag = packed
+    headers = {"Cache-Control": "no-cache, must-revalidate", "ETag": etag,
+               "Vary": "Accept-Encoding"}
+    if etag in request.headers.get("if-none-match", ""):
+        return Response(status_code=304, headers=headers)
+    # Compressed here, once per version, instead of by the middleware on
+    # every page load. It leaves a response alone that already says gzip.
+    if "gzip" in request.headers.get("accept-encoding", ""):
+        headers["Content-Encoding"] = "gzip"
+        plain = zipped
+    return Response(content=plain, media_type="text/html; charset=utf-8", headers=headers)
 
 
 # SPA shell. Served through _render_shell so the version substitution
@@ -1710,7 +1758,7 @@ async def spa_shell(request: Request):
 
     Unauthenticated callers are redirected to /login instead of being handed
     the shell — see :func:`_shell_or_login`."""
-    return _shell_or_login(request) or _render_shell("static/index.html")
+    return _shell_or_login(request) or _render_shell("static/index.html", request)
 
 
 # Deep-link routes for every SPA view. The Alpine front-end calls
@@ -1737,7 +1785,7 @@ async def spa_settings_shell(request: Request, section: str = ""):
     Section is consumed client-side by `_applyRouteFromPath()`; this
     handler only needs to return the master HTML."""
     _ = section
-    return _shell_or_login(request) or _render_shell("static/index.html")
+    return _shell_or_login(request) or _render_shell("static/index.html", request)
 
 
 @app.get("/admin")
@@ -1747,7 +1795,7 @@ async def spa_admin_shell(request: Request, tab: str = ""):
     Tab is consumed client-side; this handler only returns the master
     HTML."""
     _ = tab
-    return _shell_or_login(request) or _render_shell("static/index.html")
+    return _shell_or_login(request) or _render_shell("static/index.html", request)
 
 
 @app.get("/stats")
@@ -1757,7 +1805,7 @@ async def spa_stats_shell(request: Request, tab: str = ""):
     Tab is consumed client-side; this handler only returns the master
     HTML."""
     _ = tab
-    return _shell_or_login(request) or _render_shell("static/index.html")
+    return _shell_or_login(request) or _render_shell("static/index.html", request)
 
 
 # Prometheus scrape endpoint.

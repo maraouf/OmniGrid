@@ -40,6 +40,7 @@ export default {
   // the <select> for new schedules stays in sync with the backend registry.
   schedules: [],
   scheduleQueue: [],
+  scheduleQueueLoaded: false,
   // Admin → Schedules Queue pagination — SERVER-side.
   // `scheduleQueue` holds ONLY the current page's rows (not the
   // whole queue); `scheduleQueueTotal` / `scheduleQueuePages` come
@@ -169,6 +170,7 @@ export default {
         }
       }
       this._reconcileById(this.scheduleQueue, queue, key);
+      this.scheduleQueueLoaded = true;
       this.scheduleQueueTotal = Number.isFinite(d.total) ? d.total : this.scheduleQueue.length;
       this.scheduleQueueTotalPages = Number.isFinite(d.pages) && d.pages > 0 ? d.pages : 1;
       // Clamp current page if the backend reports fewer pages

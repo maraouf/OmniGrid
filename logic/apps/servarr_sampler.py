@@ -25,6 +25,7 @@ shared ``logic/apps/_common.py`` sampler scaffolding; the per-instance probe-wri
 """
 from __future__ import annotations
 
+import asyncio
 import time
 from collections import defaultdict
 from typing import Optional
@@ -33,7 +34,7 @@ from logic import tuning as _tuning
 from logic.apps._common import (
     disk_runway_days, resolve_sample_interval, run_sampler_tick)
 from logic.coerce import safe_float, safe_int
-from logic.db import db_conn
+from logic.db import WriteBatch, db_conn
 from logic.tuning import Tunable as _Tunable
 
 # Every *arr slug this one sampler covers — adding a fifth *arr (Whisparr) is a
@@ -116,11 +117,12 @@ async def _probe_one(host_id: str, service_idx: int, host_row: dict,
            _total_of(slug, data), safe_int(data.get("missing")),
            safe_int(data.get("queue")), safe_float(data.get("disk_free_gb")))
     try:
-        with db_conn() as c:
+        with WriteBatch() as c:
             c.execute(
                 "INSERT OR REPLACE INTO servarr_samples "
                 "(ts, host_id, service_idx, slug, total, missing, queue, "
                 "disk_free_gb) VALUES (?,?,?,?,?,?,?,?)", row)
+        await asyncio.to_thread(c.apply)
     except Exception as e:  # noqa: BLE001
         print(f"[servarr_sampler] write {slug} {host_id}#{service_idx} failed: {e}")
 

@@ -26,7 +26,7 @@ from logic import tuning as _tuning
 from logic.apps._common import (
     resolve_sample_interval, run_sampler_tick, sampler_instances)
 from logic.coerce import safe_int
-from logic.db import db_conn
+from logic.db import WriteBatch, db_conn
 from logic.tuning import Tunable as _Tunable
 
 _SLUG = "nginx-proxy-manager"
@@ -68,11 +68,12 @@ async def _probe_one(host_id: str, service_idx: int,
            safe_int(data.get("proxy_hosts")), safe_int(data.get("certs_expiring")),
            safe_int(data.get("proxy_plain_http")), safe_int(data.get("dead_hosts")))
     try:
-        with db_conn() as c:
+        with WriteBatch() as c:
             c.execute(
                 "INSERT OR REPLACE INTO npm_samples "
                 "(ts, host_id, service_idx, proxy_hosts, certs_expiring, "
                 "plain_http, dead_hosts) VALUES (?,?,?,?,?,?,?)", row)
+        await asyncio.to_thread(c.apply)
     except Exception as e:  # noqa: BLE001
         print(f"[npm_sampler] write {host_id}#{service_idx} failed: {e}")
 

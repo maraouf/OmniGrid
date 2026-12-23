@@ -819,9 +819,14 @@ async def _snmp_walk(engine, auth, target, base_oid: str,
     # still respected via the `startswith` filter below.
     iterator = walk_fn(
         engine, auth, target, ContextData(),
-        0, 25,  # nonRepeaters, maxRepetitions
+        # nonRepeaters, maxRepetitions. Most tables here are short, and every
+        # row asked for past the end of one is decoded only to be thrown away.
+        0, 10,
         ObjectType(ObjectIdentity(base_oid)),
         lexicographicMode=True,
+        # Only the numeric OID is used; looking up its MIB name for every row
+        # cost over a third of a walk's CPU time, on the event loop.
+        lookupMib=False,
     )
     try:
         async for errorIndication, errorStatus, errorIndex, varBinds in iterator:

@@ -340,6 +340,11 @@ export default {
     // assignments above are reflected in the snapshot.
     this.$nextTick(() => {
       this._aiBaselineSnapshot = this._aiSnapshot();
+      // What is stored was already accepted: ask for a new Test only once
+      // the provider's own fields change, not for every other AI setting.
+      const active = this.aiForm.providers[(this.settings.ai_active_provider || '').toLowerCase()];
+      this._aiLastPassedTest = (this.settings.ai_enabled && active && active.api_key_set)
+        ? this._aiTestSnapshot() : '';
     });
   },
   // AI section's own tunables — saveAiSettings includes these in

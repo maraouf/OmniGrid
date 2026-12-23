@@ -63,8 +63,10 @@ walkthrough.
   `/api/schedules/*` write endpoint.
 - `Operation.actor` is stamped with the real username (was hardcoded `"ui"`). `history` rows
   carry that value through the persisted event log.
-- **Rate limit**: 5 failed local logins per IP in 15 min → 15 min lockout. Cleared on any
-  successful login.
+- **Rate limit**: 5 failed local logins per IP in 15 min → 15 min lockout. Wrong 2FA codes
+  count too. The same attempts are also counted per account whatever address they claim to
+  come from, with a limit ten times higher. Cleared by a completed sign-in; a correct
+  password that still waits for its 2FA code does not clear it.
 
 ### Path classification the middleware applies
 
@@ -582,7 +584,7 @@ CID=$(docker ps -qf name=omnigrid_omnigrid)
 HASH=$(docker exec -it $CID python3 -c \
   "import bcrypt; print(bcrypt.hashpw(b'YOUR-PW', bcrypt.gensalt(12)).decode())")
 # Write on the host against the bind-mounted DB — the container is
-# python:3.14-slim and has no sqlite3 CLI.
+# python:3.15-slim and has no sqlite3 CLI.
 sudo sqlite3 /opt/omnigrid/data/omnigrid.db \
   "INSERT INTO users(username,role,auth_source,password_hash,created_at) \
    VALUES('admin','admin','local','$HASH',strftime('%s','now'));"

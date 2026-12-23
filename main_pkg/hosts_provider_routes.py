@@ -113,7 +113,7 @@ from main_pkg.hosts_routes import *  # noqa: E402,F401,F403
 
 
 @app.get("/api/hosts/{host_id}/http-probe/history")
-async def api_hosts_http_probe_history(
+def api_hosts_http_probe_history(
     host_id: str, hours: int = 1,
     *,
     _admin: AdminUser,
@@ -369,7 +369,7 @@ async def api_hosts_beszel_services(
 
 
 @app.get("/api/hosts/{host_id}/snmp/history")
-async def api_hosts_snmp_history(
+def api_hosts_snmp_history(
     host_id: str, hours: int = 1,
     *,
     _admin: AdminUser,
@@ -506,7 +506,7 @@ async def api_hosts_snmp_history(
 
 
 @app.get("/api/hosts/{host_id}/disk-projection")
-async def api_hosts_disk_projection(
+def api_hosts_disk_projection(
     host_id: str, hours: int = 720,
     *,
     _admin: AdminUser,
@@ -739,7 +739,7 @@ async def api_hosts_disk_projection(
 
 # noinspection DuplicatedCode
 @app.get("/api/hosts/{host_id}/snmp/iface_history")
-async def api_hosts_snmp_iface_history(
+def api_hosts_snmp_iface_history(
     host_id: str, hours: int = 1,
     *,
     _admin: AdminUser,
@@ -824,7 +824,7 @@ async def api_hosts_snmp_iface_history(
 
 # noinspection DuplicatedCode
 @app.get("/api/hosts/{host_id}/snmp/temp_history")
-async def api_hosts_snmp_temp_history(
+def api_hosts_snmp_temp_history(
     host_id: str, hours: int = 1,
     *,
     _admin: AdminUser,
@@ -901,7 +901,7 @@ async def api_hosts_snmp_temp_history(
 
 
 @app.get("/api/hosts/{host_id}/triage")
-async def api_hosts_triage(
+def api_hosts_triage(
     host_id: str,
     hours: int = 720,
     *,
@@ -933,7 +933,7 @@ async def api_hosts_triage(
 
 
 @app.get("/api/hosts/{host_id}/timeline")
-async def api_hosts_timeline(
+def api_hosts_timeline(
     host_id: str,
     hours: int = 168,
     limit: int = 200,

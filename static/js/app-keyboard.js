@@ -78,23 +78,28 @@ export default {
         // The "Go to" group is the SECOND section (index 1) so it lands in the
         // RIGHT column of the grid-cols-2 cheat sheet — moving the view jumps
         // (Stacks first) off the long left column to balance the layout.
-        // View jumps are Cmd/Ctrl+1..5; the page jumps continue the sequence —
-        // Profile (6) for everyone, Stats (7) + Admin (8) ADMIN-ONLY (included +
-        // runnable only when isAdmin(), so non-admins can neither see nor fire
-        // them; the backend gates those pages regardless).
+        // View jumps are numbered from navItems(), so the number is always the
+        // view's position in the top menu. The page jumps follow on: Profile
+        // for everyone, then Stats + Admin ADMIN-ONLY (included + runnable only
+        // when isAdmin(), so non-admins can neither see nor fire them; the
+        // backend gates those pages regardless).
         title: _t('hotkeys.groups.goto'),
         items: [
-          {keys: ['Cmd/Ctrl', '1'], label: _t('hotkeys.items.view_stacks'), run: () => void (this.view = 'stacks')},
-          {keys: ['Cmd/Ctrl', '2'], label: _t('hotkeys.items.view_services'), run: () => void (this.view = 'services')},
-          {keys: ['Cmd/Ctrl', '3'], label: _t('hotkeys.items.view_nodes'), run: () => void (this.view = 'nodes')},
-          {keys: ['Cmd/Ctrl', '4'], label: _t('hotkeys.items.view_hosts'), run: () => void (this.view = 'hosts')},
-          {keys: ['Cmd/Ctrl', '5'], label: _t('hotkeys.items.view_history'), run: () => void (this.view = 'history')},
-          {keys: ['Cmd/Ctrl', '6'], label: _t('hotkeys.items.open_profile'), run: () => { this.view = 'settings'; this.settingsSection = 'profile'; }},
+          ...this.navItems().map(([view]) => ({
+            label: _t('hotkeys.items.view_' + view),
+            run: () => void (this.view = view),
+          })),
+          {
+            label: _t('hotkeys.items.open_profile'), run: () => {
+              this.view = 'settings';
+              this.settingsSection = 'profile';
+            },
+          },
           ...(_isAdmin ? [
-            {keys: ['Cmd/Ctrl', '7'], label: _t('hotkeys.items.view_stats'), run: () => { if (typeof this.openStatsTab === 'function') { this.openStatsTab('dashboard'); } else { this.view = 'stats'; } }},
-            {keys: ['Cmd/Ctrl', '8'], label: _t('hotkeys.items.open_admin'), run: () => void (this.view = 'admin')},
+            {label: _t('hotkeys.items.view_stats'), run: () => this.openStatsTab('dashboard')},
+            {label: _t('hotkeys.items.open_admin'), run: () => void (this.view = 'admin')},
           ] : []),
-        ],
+        ].map((item, i) => ({keys: ['Cmd/Ctrl', String(i + 1)], ...item})),
       },
       {
         title: _t('hotkeys.groups.refresh_theme'),
@@ -190,13 +195,33 @@ export default {
         e.preventDefault();
         return;
       }
-      // Terminal modal owns ALL keystrokes when active EXCEPT Esc.
-      // Closing on Esc is the universal "get me out" affordance even
-      // though it would otherwise be a legitimate keystroke for the
-      // shell — operators can always reopen, and the alternative is
-      // a Trap with no fallback.
+      // Small dialogs over a view or a drawer: close the top one, not the page
+      // behind it.
+      if (this.appLogModal && this.appLogModal.open) {
+        this.closeAppLogModal();
+        e.preventDefault();
+        return;
+      }
+      if (this.bulkSnmpVendorsModal && this.bulkSnmpVendorsModal.open) {
+        this.closeBulkSnmpVendorsModal();
+        e.preventDefault();
+        return;
+      }
+      if (this.bulkSnmpTunablesModal && this.bulkSnmpTunablesModal.open) {
+        this.closeBulkSnmpTunablesModal();
+        e.preventDefault();
+        return;
+      }
+      // A connected shell needs Esc for itself (vi, less, menus), and xterm
+      // takes it while it has the focus. Esc pressed with the focus elsewhere
+      // in the window goes back to the shell instead of ending the session;
+      // Shift+Esc or the X closes. With no live shell, Esc closes as usual.
       if (this.terminalModalOpen) {
-        this.closeHostTerminal();
+        if (this.terminalState === 'connected' && !e.shiftKey) {
+          this.focusHostTerminal();
+        } else {
+          this.closeHostTerminal();
+        }
         e.preventDefault();
         return;
       }
@@ -256,8 +281,18 @@ export default {
         e.preventDefault();
         return;
       }
+      if (this.drawerNode) {
+        this.drawerNode = null;
+        e.preventDefault();
+        return;
+      }
       if (this.drawerHost) {
         this.closeHostDrawer();
+        e.preventDefault();
+        return;
+      }
+      if (this.drawerItem && this.isRetagPopoverOpen(this.drawerItem)) {
+        this.closeRetagPopover();
         e.preventDefault();
         return;
       }

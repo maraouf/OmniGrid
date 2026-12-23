@@ -1,0 +1,54 @@
+<!--
+  Colour key for the Hosts list: status dots, cached values, bars and trend
+  arrows. The provider chips keep their own key (chip-strip-legend.html, the
+  "?" beside each strip).
+
+  Shares `chipLegendOpen` with that one, under an id no host can have, so only
+  one key is ever open and Esc closes either.
+-->
+<!--suppress HtmlUnknownAttribute -->
+<div class="relative inline-flex">
+  <button type="button" class="btn btn-ghost fs-xs"
+          @click.stop="chipLegendOpen = chipLegendOpen === ' hosts' ? null : ' hosts'"
+          :aria-expanded="chipLegendOpen === ' hosts' ? 'true' : 'false'"
+          aria-haspopup="dialog"
+          x-text="t('hosts_extra.legend.button')"></button>
+  <template x-if="chipLegendOpen === ' hosts'">
+    <div class="hosts-legend scrollbar shadow-lg" role="dialog" aria-modal="false"
+         :aria-label="t('hosts_extra.legend.button')"
+         @click.outside="chipLegendOpen = null">
+      <h3 x-text="t('hosts_extra.legend.dots')"></h3>
+      <ul>
+        <template x-for="s in ['up', 'down', 'paused', 'unconfigured']" :key="s">
+          <li>
+            <span class="hosts-legend-sample"><span class="dot" :class="'dot-status-' + s"></span></span>
+            <span x-text="t('hosts_extra.legend.dot_' + s)"></span>
+          </li>
+        </template>
+      </ul>
+      <h3 x-text="t('hosts_extra.legend.values')"></h3>
+      <ul>
+        <li>
+          <span class="hosts-legend-sample"><span class="stale mono">42%</span></span>
+          <span x-text="t('hosts_extra.legend.stale')"></span>
+        </li>
+        <li>
+          <span class="hosts-legend-sample">
+            <span class="dot dot-ok"></span><span class="dot dot-update"></span><span class="dot dot-error"></span>
+          </span>
+          <span x-text="t('hosts_extra.legend.bars', { warn: _statBarWarnPct(), crit: _statBarCritPct() })"></span>
+        </li>
+      </ul>
+      <h3 x-text="t('hosts_extra.legend.trend')"></h3>
+      <ul>
+        <template x-for="d in [['above', '▲'], ['below', '▼'], ['normal', '━']]" :key="d[0]">
+          <li>
+            <span class="hosts-legend-sample"><span class="host-drift-chip" :class="'drift-' + d[0]" x-text="d[1]"></span></span>
+            <span x-text="t('hosts_extra.legend.drift_' + d[0])"></span>
+          </li>
+        </template>
+      </ul>
+      <p x-text="t('hosts_extra.legend.chips')"></p>
+    </div>
+  </template>
+</div>

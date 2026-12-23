@@ -24,7 +24,7 @@ from logic import tuning as _tuning
 from logic.apps._common import (
     resolve_sample_interval, run_sampler_tick, sampler_instances)
 from logic.coerce import safe_int
-from logic.db import db_conn
+from logic.db import WriteBatch, db_conn
 from logic.tuning import Tunable as _Tunable
 
 _SLUG = "bazarr"
@@ -65,11 +65,12 @@ async def _probe_one(host_id: str, service_idx: int,
     row = (int(time.time()), host_id, int(service_idx),
            safe_int(data.get("episodes_missing")), safe_int(data.get("movies_missing")))
     try:
-        with db_conn() as c:
+        with WriteBatch() as c:
             c.execute(
                 "INSERT OR REPLACE INTO bazarr_samples "
                 "(ts, host_id, service_idx, episodes_missing, movies_missing) "
                 "VALUES (?,?,?,?,?)", row)
+        await asyncio.to_thread(c.apply)
     except Exception as e:  # noqa: BLE001
         print(f"[bazarr_sampler] write {host_id}#{service_idx} failed: {e}")
 

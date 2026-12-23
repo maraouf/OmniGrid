@@ -24,7 +24,7 @@ from logic import tuning as _tuning
 from logic.apps._common import (
     resolve_sample_interval, run_sampler_tick, sampler_instances)
 from logic.coerce import safe_int
-from logic.db import db_conn
+from logic.db import WriteBatch, db_conn
 from logic.tuning import Tunable as _Tunable
 
 _SLUG = "kavita"
@@ -74,12 +74,13 @@ async def _probe_one(host_id: str, service_idx: int,
            # per day in trend_summary for a reading-activity rate.
            safe_int(data.get("reading_minutes")))
     try:
-        with db_conn() as c:
+        with WriteBatch() as c:
             c.execute(
                 "INSERT OR REPLACE INTO kavita_samples "
                 "(ts, host_id, service_idx, series_count, volume_count, "
                 "chapter_count, total_size, total_reading_minutes) "
                 "VALUES (?,?,?,?,?,?,?,?)", row)
+        await asyncio.to_thread(c.apply)
     except Exception as e:  # noqa: BLE001
         print(f"[kavita_sampler] write {host_id}#{service_idx} failed: {e}")
 

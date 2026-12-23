@@ -487,7 +487,7 @@ def _tool_get_failure_events(args: dict, _ctx: dict) -> dict:
     host_id = (args.get("host_id") or "").strip()
     limit = max(1, min(200, int(args.get("limit") or 50)))
     cutoff = int(time.time() - hours * 3600)
-    sql = ("SELECT ts, host_id, provider, kind, reason, severity "
+    sql = ("SELECT ts, host_id, provider, kind, error, actor "
            "FROM host_failure_events WHERE ts >= ?")
     params: list = [cutoff]
     if host_id:
@@ -508,7 +508,7 @@ def _tool_get_failure_events(args: dict, _ctx: dict) -> dict:
             "provider": r[2] or "",
             "kind": r[3] or "",
             "reason": (r[4] or "")[:300],
-            "severity": r[5] or "",
+            "actor": r[5] or "",
         })
     return {"rows": out, "count": len(out), "window_hours": hours,
             "filters": {"host_id": host_id}}

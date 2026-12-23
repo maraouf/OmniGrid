@@ -1630,7 +1630,14 @@ export default {
     navigator.clipboard?.writeText(text);
     this.showToast(this.t('toasts.copied'));
   },
-  async confirmDialog({title, html, icon = 'warning', confirmText, confirmColor, focusConfirm = false, imageUrl, imageWidth, imageAlt}) {
+  async confirmDialog({
+    title, html, text, icon = 'warning', confirmText, confirmButtonText, confirmColor,
+    focusConfirm = false, imageUrl, imageWidth, imageAlt,
+  }) {
+    // `text` is the plain-text body (SweetAlert escapes it, so names are safe
+    // there) and `confirmButtonText` is SweetAlert's own spelling of
+    // `confirmText`. Both are accepted because callers use both; a key this
+    // helper doesn't read is dropped silently, warning text included.
     // No hex fallbacks — every token below is declared in BOTH :root
     // blocks. If `_cssVar` returns "" something is genuinely broken
     // at the token level and we want it to surface visibly rather
@@ -1653,12 +1660,13 @@ export default {
     // `icon` glyph — so we drop the icon to avoid stacking both. Falls back to
     // the icon when no image is given.
     const r = await Swal.fire({
-      title, html,
+      title,
+      ...(html ? {html} : {text}),
       ...(imageUrl
         ? {imageUrl, imageWidth: imageWidth || 64, imageHeight: imageWidth || 64, imageAlt: imageAlt || ''}
         : {icon}),
       showCancelButton: true,
-      confirmButtonText: confirmText || this.t('actions.confirm'),
+      confirmButtonText: confirmText || confirmButtonText || this.t('actions.confirm'),
       cancelButtonText: this.t('actions.cancel'),
       reverseButtons: true,
       focusCancel: !focusConfirm,
@@ -1669,6 +1677,20 @@ export default {
       cancelButtonColor: this._cssVar('--btn-cancel-bg'),
     });
     return r.isConfirmed;
+  },
+  // "Discard your edits?" for an editor about to close with unsaved changes.
+  // Answers false while another dialog is up: that dialog's own Esc also
+  // reaches the editor's window-level Esc handler.
+  async confirmDiscard() {
+    if (Swal.isVisible()) {
+      return false;
+    }
+    return this.confirmDialog({
+      title: this.t('dialogs.discard_title'),
+      text: this.t('dialogs.discard_text'),
+      confirmText: this.t('dialogs.discard_button'),
+      confirmColor: this._cssVar('--danger'),
+    });
   },
   // Toast lifecycle. The 4 s auto-dismiss is paused while the
   // operator's pointer is over the toast OR a child element holds

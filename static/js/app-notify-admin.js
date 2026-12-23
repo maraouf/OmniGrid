@@ -948,7 +948,11 @@ export default {
       testing: false,
     };
   },
-  closeNotifyTemplateEditor() {
+  async closeNotifyTemplateEditor() {
+    if (!this.notifyTemplateEditor.readOnly && this.notifyTemplateEditorIsDirty()
+      && !await this.confirmDiscard()) {
+      return;
+    }
     this.notifyTemplateEditor.open = false;
     // Reset the saving flags so the next open doesn't carry stale
     // state if a save was in flight at close-time.

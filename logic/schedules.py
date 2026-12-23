@@ -816,7 +816,9 @@ def record_run(
     status=None`` immediately after kicking the op off (so the row's
     last_run_at moves forward even if the op hangs), and again by the
     waiter coroutine when the op completes (with the real duration +
-    status). Passing ``None`` for either field means "don't touch it".
+    status). ``None`` is WRITTEN: an empty duration is what "still running"
+    means to the overlap guard and to the restart sweep, and leaving the
+    previous run's figures in place hid every run but the first from both.
 
     ``update_run_at`` (default True) controls whether ``last_run_at``
     gets overwritten with ``int(time.time())``. The fire-time call
@@ -850,12 +852,8 @@ def record_run(
     if update_run_at:
         sets.insert(0, "last_run_at=?")
         values.insert(0, now)
-    if duration is not None:
-        sets.append("last_duration=?")
-        values.append(int(duration))
-    if status is not None:
-        sets.append("last_status=?")
-        values.append(status)
+    sets += ["last_duration=?", "last_status=?"]
+    values += [None if duration is None else int(duration), status]
     values.append(schedule_id)
     conn.execute(
         f"UPDATE schedules SET {', '.join(sets)} WHERE id=?",
@@ -983,10 +981,17 @@ async def _run_prune_all_nodes(_params: dict) -> tuple[str, Awaitable[tuple[int,
     # under the bare-create_task shape.
     import main as _main
     for host in hostnames:
-        op = _ops.new_op(
-            "prune_node", host, host,
-            actor=SCHEDULER_ACTOR,
-        )
+        try:
+            op = _ops.new_op(
+                "prune_node", host, host,
+                actor=SCHEDULER_ACTOR,
+            )
+        except _ops.OpConflict as e:
+            # Somebody is pruning this node right now. Its result is the
+            # node's result for this run too.
+            print(f"[scheduler] prune_all_nodes: {host!r} is already being pruned, waiting for that")
+            child_ops.append(e.running)
+            continue
         child_ops.append(op)
         _main.spawn_background_task(
             _ops.do_prune_node(op, host),
@@ -1770,11 +1775,11 @@ async def _run_swarm_agent_health(
         # cadence on a healthy fleet); the first noop_healthy AFTER a
         # non-noop_healthy state still writes (state-transition
         # marker), so "system returned to healthy" stays visible.
-        # `status != "ok"` always writes (errors / timeouts are
+        # Any other status always writes (errors / timeouts are
         # diagnostic regardless of repeat count).
         global _swarm_autoheal_last_persisted_action
         if (action_taken == "noop_healthy"
-            and status == "ok"
+            and status == "success"
             and _swarm_autoheal_last_persisted_action == "noop_healthy"):
             # Skip persistence; preserve the last-persisted-action so
             # the NEXT non-noop tick still sees the right baseline.
@@ -1848,7 +1853,8 @@ async def _run_port_scan_refresh(
         We don't error because the schedule itself is still operating
         correctly; an admin temporarily disabling port scan shouldn't
         spam every fire with red.
-      * Per-host ``hosts_config[].port_scan.enabled`` not true → skipped.
+      * Host switched off in Admin → Hosts, or its
+        ``hosts_config[].port_scan.enabled`` is explicitly false → skipped.
       * Curated ``address`` field empty → skipped (a scan against
         a bare host_id would target an unresolvable alias).
       * Whole-host paused (``host_failure_state.paused_at`` set with
@@ -1981,8 +1987,8 @@ async def _run_port_scan_refresh(
             }
 
             # 3. Whole-host pause map. Mirrors the
-            #    `host_failure_state.paused_at IS NOT NULL AND resolved_at
-            #    IS NULL` predicate the resume endpoint uses; bare host_id
+            #    `host_failure_state.paused = 1`
+            #    predicate the resume endpoint uses; bare host_id
             #    keys (the per-provider prefixed keys are read by
             #    record_provider_outcome elsewhere).
             paused_ids: set[str] = set()
@@ -1997,8 +2003,7 @@ async def _run_port_scan_refresh(
                     # idx_host_failure_state_provider index gets used.
                     paused_rows = c.execute(
                         "SELECT host_id FROM host_failure_state "
-                        "WHERE paused_at IS NOT NULL AND resolved_at IS NULL "
-                        "AND provider = ''"
+                        "WHERE paused = 1 AND provider = ''"
                     ).fetchall()
                 paused_ids = {str(r["host_id"]) for r in paused_rows}
             except (sqlite3.Error, KeyError, TypeError):
@@ -2016,19 +2021,17 @@ async def _run_port_scan_refresh(
                 hid = str(h.get("id") or "").strip()
                 if not hid:
                     continue
+                if h.get("enabled") is False:
+                    skipped["disabled"].append(hid)
+                    continue
                 ps_cfg = as_dict(h.get("port_scan"))
                 # Per-host gate — match the on-demand handler's
                 # forgiving semantics: only skip when the per-host
                 # `enabled` key is EXPLICITLY False. Absent / null
                 # inherits the master toggle (which is already true
                 # at this point — the early return above bails if
-                # the master is off). This avoids the trap where the
-                # schedule fires every tick but skips EVERY host
-                # because there's no SPA UI to opt-in per-host, so
-                # `hosts_config[].port_scan` is `{}` or missing on
-                # every row by default. Operators relying on the
-                # master toggle + on-demand button now also benefit
-                # from the schedule.
+                # the master is off), because `port_scan` is `{}` or
+                # missing on every row until someone turns it off.
                 if "enabled" in ps_cfg and not ps_cfg.get("enabled"):
                     skipped["disabled"].append(hid)
                     continue

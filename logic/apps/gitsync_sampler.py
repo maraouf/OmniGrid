@@ -27,7 +27,7 @@ from logic import tuning as _tuning
 from logic.apps._common import (
     resolve_sample_interval, run_sampler_tick, sampler_instances)
 from logic.coerce import safe_int
-from logic.db import db_conn
+from logic.db import WriteBatch, db_conn
 from logic.tuning import Tunable as _Tunable
 
 _SLUG = "gitsync"
@@ -73,11 +73,12 @@ async def _probe_one(host_id: str, service_idx: int,
            safe_int(data.get("synced_refs")), total_mappings,
            safe_int(data.get("alerts_error")), safe_int(data.get("paused")))
     try:
-        with db_conn() as c:
+        with WriteBatch() as c:
             c.execute(
                 "INSERT OR REPLACE INTO gitsync_samples "
                 "(ts, host_id, service_idx, synced_refs, total_mappings, "
                 "alerts_error, paused) VALUES (?,?,?,?,?,?,?)", row)
+        await asyncio.to_thread(c.apply)
     except Exception as e:  # noqa: BLE001
         print(f"[gitsync_sampler] write {host_id}#{service_idx} failed: {e}")
 

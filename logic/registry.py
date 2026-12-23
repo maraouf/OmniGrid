@@ -18,6 +18,7 @@ import httpx
 from logic import metrics
 from logic.env_keys import EnvKey, env_get
 from logic.external_urls import ExternalURL
+from logic.tls import shared_context
 from logic.url_safety import is_safe_http_url
 
 DOCKERHUB_USER = env_get(EnvKey.DOCKERHUB_USER)
@@ -964,7 +965,7 @@ async def _get_release_notes_impl(image: str) -> dict:
         out = {"ok": False, "error": "could not parse image reference"}
         _release_notes_cache[image] = {"ts": time.time(), "data": out}
         return out
-    async with httpx.AsyncClient(timeout=10.0) as client:
+    async with httpx.AsyncClient(timeout=10.0, verify=await shared_context("http")) as client:
         labels = await _fetch_image_config_labels(client, image)
         source_url = (
             labels.get("org.opencontainers.image.source")

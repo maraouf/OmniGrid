@@ -3360,7 +3360,7 @@ function directives(el, attributes, originalAttributeOverride) {
       if (staticAttributes.find((attr) => attr.name === attribute.name)) {
         return {
           name: `x-bind:${attribute.name}`,
-          value: `"${attribute.value}"`
+          value: JSON.stringify(String(attribute.value))
         };
       }
       return attribute;
@@ -4500,7 +4500,7 @@ function applyBindingsObject(el, obj, original) {
     if (staticAttributes.find((attr) => attr.name === attribute.name)) {
       return {
         name: `x-bind:${attribute.name}`,
-        value: `"${attribute.value}"`
+        value: JSON.stringify(String(attribute.value))
       };
     }
     return attribute;
@@ -4551,7 +4551,7 @@ var Alpine = {
   get transaction() {
     return transaction;
   },
-  version: "3.17.5",
+  version: "3.17.6",
   flushAndStopDeferringMutations,
   dontAutoEvaluateFunctions,
   disableEffectScheduling,

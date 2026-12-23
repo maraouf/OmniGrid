@@ -1425,6 +1425,11 @@ _CONFLICT_FAMILIES: tuple[frozenset[str], ...] = (
     # not block a restart or rollback of the same service — only a second
     # download of the same service.
     frozenset({"prefetch_image"}),
+    # What runs on a whole host: rebooting it halfway through its OS update,
+    # or two updates at once, can leave it unbootable.
+    frozenset({"host_update", "host_reboot", "interface_bounce"}),
+    frozenset({"prune_node"}),
+    frozenset({"cleanup_overlay_network"}),
 )
 
 
@@ -1476,12 +1481,14 @@ def new_op(op_type: str, target_id: str, target_name: str,
                    target_stack=target_stack, actor=actor)
     ops[op.id] = op
     ops_order.insert(0, op.id)
-    # Cap the in-memory log. Completed ops are GC'd first; running ones
-    # hang around regardless of position so /api/ops always shows them.
-    while len(ops_order) > MAX_OPS:
-        dead = ops_order.pop()
-        if ops.get(dead) and ops[dead].status != "running":
-            ops.pop(dead, None)
+    # Cap the in-memory log by dropping the oldest FINISHED ops. A running
+    # one stays whatever its age, so /api/ops always shows it.
+    for old_id in reversed(ops_order[1:]):
+        if len(ops_order) <= MAX_OPS:
+            break
+        if old_id not in ops or ops[old_id].status != "running":
+            ops_order.remove(old_id)
+            ops.pop(old_id, None)
     # SSE — surface the new op so the live panel slides it in
     # immediately rather than waiting for the next 1.5s poll cycle.
     events.publish("op:created", {
@@ -1496,6 +1503,10 @@ def persist_history(op: Operation) -> None:
     """Write a finished op to the ``history`` table and bump the
     Prometheus ops counter. Called from every _do_* handler's
     finally-block so there's a single instrumentation point."""
+    if op.status == "running":
+        # The handler was cancelled (a redeploy) before it could report. Saved
+        # as it was, the row would read "running" for good.
+        op.done("error", "Interrupted: OmniGrid stopped before this finished")
     duration = (op.ended or time.time()) - op.started
     with db_conn() as c:
         cur = c.execute(

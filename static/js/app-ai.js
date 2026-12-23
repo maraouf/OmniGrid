@@ -2226,11 +2226,7 @@ export default {
         this.persistAiConversation();
         closeAndNavigate(() => {
           this.view = 'admin';
-          if (typeof this.setAdminTab === 'function') {
-            this.setAdminTab(result.payload);
-          } else {
-            this.adminTab = result.payload;
-          }
+          this.openAdminTab(result.payload);
         });
         break;
       case 'view':

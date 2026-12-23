@@ -972,8 +972,9 @@ save_mappings = _save_mappings
 
 
 def _lookup_omnigrid_user(telegram_user_id: object) -> Optional[str]:
-    """Return the OmniGrid username for one Telegram user_id, or None
-    if the user hasn't linked yet. Accepts ``object`` so every caller
+    """Return the OmniGrid username for one Telegram user_id, or None if
+    the user hasn't linked yet OR the linked account was deleted or disabled
+    since: a link must never outlive the account it stands for. Accepts ``object`` so every caller
     can pass the raw ``msg["from"]["id"]`` without first coercing it
     (the Telegram API returns numeric ids but pyright + PyCharm widen
     them to ``Any | None`` via the chained ``.get()`` calls)."""
@@ -989,12 +990,19 @@ def _lookup_omnigrid_user(telegram_user_id: object) -> Optional[str]:
     # Mapping schema is `{username, linked_at_ms}` post-migration; legacy
     # entries may still be a bare username string. Coerce to str for the
     # caller — dict values are Any-typed so the type-checker can't narrow.
-    if isinstance(entry, dict):
-        username = entry.get("username")
-        return str(username) if isinstance(username, str) else None
-    if isinstance(entry, str):
-        return entry
-    return None
+    username = entry.get("username") if isinstance(entry, dict) else entry
+    if not isinstance(username, str) or _lookup_user_role(username) is None:
+        return None
+    return username
+
+
+def is_admin_username(username: Optional[str]) -> bool:
+    """True when this OmniGrid account exists, is enabled and is an admin."""
+    return bool(username) and _lookup_user_role(str(username)) == "admin"
+
+
+_ADMIN_ONLY_REPLY = ("🔒 Only an OmniGrid admin can do that. Your linked account "
+                     "is read-only.")
 
 
 def _consume_link_code(code: str) -> Optional[str]:
@@ -1055,15 +1063,16 @@ def _consume_link_code(code: str) -> Optional[str]:
 
 def _lookup_user_role(username: str) -> Optional[str]:
     """Return the OmniGrid role (``admin`` / ``readonly``) for one
-    username, or None when the user can't be found. Read-only DB
-    query; never raises."""
+    username, or None when the user can't be found or is disabled.
+    Read-only DB query; never raises."""
     from logic.db import db_conn
     if not username:
         return None
     try:
         with db_conn() as c:
             row = c.execute(
-                "SELECT role FROM users WHERE username = ?", (username,)
+                "SELECT role FROM users WHERE username = ? AND COALESCE(disabled, 0) = 0",
+                (username,)
             ).fetchone()
     except (sqlite3.DatabaseError, sqlite3.OperationalError):
         return None
@@ -1238,12 +1247,12 @@ def _open_command_names() -> set[str]:
 #                        (`_lookup_omnigrid_user(sender_id)` non-None).
 #                        Published only in per-chat scopes for chats
 #                        listed in `telegram_chat_id`.
-#   "access": "admin"  → currently same wire behaviour as `linked` (the
-#                        Telegram API can't filter setMyCommands per
-#                        user role, only per chat). Future-proofs the
-#                        metadata so a future per-user-scope feature
-#                        can hide admin-only commands from non-admin
-#                        members of a shared chat.
+#   "access": "admin"  → the linked account must also be an admin; the
+#                        dispatcher refuses anyone else. (The `/` menu can't
+#                        hide it per role: Telegram scopes it per chat.)
+#   "admin_with_args"  → a "linked" command that only LISTS when sent bare
+#                        and changes something when given an argument; with
+#                        one it needs an admin too.
 #
 # `_OPEN_COMMANDS` is derived from this metadata at module load so the
 # two never drift. New commands MUST declare `access` explicitly — a
@@ -1351,6 +1360,7 @@ _COMMANDS: dict[str, dict[str, Any]] = {
     },
     "/cleanup": {
         "handler": _cmd_cleanup,
+        "admin_with_args": True,
         "usage": "/cleanup [confirm]",
         "description": "List (or remove with `confirm`) stopped / failed / orphan containers — same surface as the SPA's topbar Cleanup button. SPA tabs auto-refresh as each removal lands.",
         "category": "ops",
@@ -1358,6 +1368,7 @@ _COMMANDS: dict[str, dict[str, Any]] = {
     },
     "/update": {
         "handler": _cmd_update,
+        "admin_with_args": True,
         "usage": "/update [all | <name>] [confirm]",
         "description": "List items with pending updates (no args), update ONE item by name, or `/update all` to pull-and-recreate every item flagged `update_available`.",
         "category": "ops",
@@ -1757,6 +1768,9 @@ async def _handle_callback_query(client: httpx.AsyncClient, cb: dict) -> None:
     if not mapped:
         await _answer_callback(client, cb_id, "Link your OmniGrid account first")
         return
+    if not is_admin_username(mapped):
+        await _answer_callback(client, cb_id, "Only an OmniGrid admin can do that")
+        return
     if not data.startswith("ssr:"):
         await _answer_callback(client, cb_id)
         return
@@ -1855,6 +1869,10 @@ async def _process_update(client: httpx.AsyncClient, update: dict) -> None:
     if isinstance(cb, dict):
         await _handle_callback_query(client, cb)
         return
+    # An edit is not a new request: correcting a typo in an old message must
+    # not run its command a second time.
+    if update.get("edited_message"):
+        return
     ok, reason = _is_authorized(update)
     # Stamp the inbound chat.id onto the contextvar BEFORE any reply
     # path fires (including the unauthorized log line below — though
@@ -1952,6 +1970,11 @@ async def _process_update(client: httpx.AsyncClient, update: dict) -> None:
                 "Use <code>/help</code> for the command list, <code>/whoami</code> "
                 "to see your Telegram user_id."
             )
+            return
+        if ((meta.get("access") == "admin" or (args and meta.get("admin_with_args")))
+                and not is_admin_username(mapped)):
+            print(f"[telegram_listener] refused {head} for non-admin {mapped!r}")
+            await _send_reply(client, _ADMIN_ONLY_REPLY)
             return
     handler = meta.get("handler")
     if handler is None:
@@ -2313,7 +2336,7 @@ async def listener_loop() -> None:
                         params={
                             "offset": offset,
                             "timeout": long_poll_to,
-                            "allowed_updates": '["message","edited_message","callback_query"]',
+                            "allowed_updates": '["message","callback_query"]',
                         },
                     )
                     if r.status_code != 200:

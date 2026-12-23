@@ -148,7 +148,7 @@ export const CURATED_REFRESH_FIELDS = new Set([
   // collapse on missing keeps the drawer card gate cleanly hidden
   // when the master toggle is off OR no scan has run. `last_port_scan_ts`
   // drives the "Last scanned X ago" label.
-  'detected_ports', 'last_port_scan_ts',
+  'detected_ports', 'last_port_scan_ts', 'port_scan_off',
   // HTTP / TLS / DNS probe — seventh host-stats provider. Same
   // overlay-explicit contract as the UPS / printer / dell-* fields:
   // missing keys collapse to null so card gates behave predictably,

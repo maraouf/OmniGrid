@@ -716,7 +716,7 @@ ${expression ? 'Expression: "' + expression + '"\n\n' : ""}`, el);
         if (staticAttributes.find((attr) => attr.name === attribute.name)) {
           return {
             name: `x-bind:${attribute.name}`,
-            value: `"${attribute.value}"`
+            value: JSON.stringify(String(attribute.value))
           };
         }
         return attribute;
@@ -1856,7 +1856,7 @@ ${expression ? 'Expression: "' + expression + '"\n\n' : ""}`, el);
       if (staticAttributes.find((attr) => attr.name === attribute.name)) {
         return {
           name: `x-bind:${attribute.name}`,
-          value: `"${attribute.value}"`
+          value: JSON.stringify(String(attribute.value))
         };
       }
       return attribute;
@@ -1907,7 +1907,7 @@ ${expression ? 'Expression: "' + expression + '"\n\n' : ""}`, el);
     get transaction() {
       return transaction;
     },
-    version: "3.17.5",
+    version: "3.17.6",
     flushAndStopDeferringMutations,
     dontAutoEvaluateFunctions,
     disableEffectScheduling,

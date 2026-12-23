@@ -29,7 +29,7 @@ from typing import Optional
 from logic import tuning as _tuning
 from logic.apps._common import resolve_sample_interval, run_sampler_tick
 from logic.coerce import safe_int
-from logic.db import db_conn
+from logic.db import WriteBatch, db_conn
 from logic.tuning import Tunable as _Tunable
 
 # Both media-server slugs share ONE sampler + ONE table.
@@ -86,11 +86,12 @@ async def _probe_one(host_id: str, service_idx: int,
            safe_int(data.get("sessions_active")), safe_int(data.get("transcodes")),
            safe_int(data.get("bandwidth_bps")))
     try:
-        with db_conn() as c:
+        with WriteBatch() as c:
             c.execute(
                 "INSERT OR REPLACE INTO emby_samples "
                 "(ts, host_id, service_idx, sessions_active, transcodes, "
                 "bandwidth_bps) VALUES (?,?,?,?,?,?)", row)
+        await asyncio.to_thread(c.apply)
     except Exception as e:  # noqa: BLE001
         print(f"[emby_sampler] write {host_id}#{service_idx} failed: {e}")
 

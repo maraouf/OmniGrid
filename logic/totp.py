@@ -37,6 +37,7 @@ import time
 from typing import Optional
 
 import pyotp
+from pyotp.totp import TOTP
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -115,14 +116,14 @@ def verify_code(secret_plain: str, code: str) -> bool:
     if not cleaned.isdigit() or len(cleaned) != 6:
         return False
     try:
-        return pyotp.TOTP(secret_plain).verify(cleaned, valid_window=1)
+        return TOTP(secret_plain).verify(cleaned, valid_window=1)
     except (ValueError, TypeError, binascii.Error):
         return False
 
 
 def provisioning_uri(secret_plain: str, username: str, issuer: str = "OmniGrid") -> str:
     """Standard ``otpauth://`` URI for a QR code."""
-    return pyotp.TOTP(secret_plain).provisioning_uri(
+    return TOTP(secret_plain).provisioning_uri(
         name=username, issuer_name=issuer,
     )
 

@@ -1389,6 +1389,7 @@ async def _run_exec(conn, command: str, stdin_input: Optional[str],
     _run_kwargs: dict[str, Any] = {"request_pty": "force"}
     if stdin_input is not None:
         _run_kwargs["input"] = stdin_input
+    base_result["command_sent"] = True
     proc = await conn.run(command, **_run_kwargs)
     base_result["ok"] = True
     base_result["exit_code"] = proc.exit_status
@@ -2101,6 +2102,7 @@ async def run_command(
         # (or dropped) the session OmniGrid asked for — so credentials, DNS
         # and reachability are all fine, and the cause is on the device.
         base_result["error"] = describe_channel_open_error(resolved.get("host") or host_id, e)
+        base_result["command_sent"] = False  # no session, so it never ran
         print(f"[ssh] run ERROR ChannelOpenError host={resolved.get('host')!r}: "
               f"code={getattr(e, 'code', '?')} reason={getattr(e, 'reason', '') or e!s}")
     except (OSError, asyncssh.DisconnectError, asyncssh.Error) as e:
@@ -2192,9 +2194,11 @@ async def reboot_host(host_id: str, hosts_config: list[dict], *,
     SSH server refuses exec requests).
 
     A successful reboot drops the SSH session before an exit code can be read,
-    so ``ok`` is inferred from run_command's shell-mode success (channel closed /
-    reboot-in-progress phrase) OR a connection-closed error / exit 255 (exec
-    mode). Returns ``{ok, command, error, transcript}`` — ``error`` is an
+    so ``ok`` is inferred: from run_command's shell-mode success (channel closed /
+    reboot-in-progress phrase), or in exec mode from a connection that was lost
+    AFTER the command went out. A connection that failed before that, and a
+    command that came back with an error (no sudo rights, not found), are
+    failures. Returns ``{ok, command, error, transcript}`` — ``error`` is an
     actionable string on failure (incl. the "SSH not enabled / no credentials"
     message run_command returns when the host has no SSH channel). Never raises
     (mirrors run_command's contract)."""
@@ -2206,17 +2210,21 @@ async def reboot_host(host_id: str, hosts_config: list[dict], *,
         shell_mode=bool(resolved.get("shell")),
     )
     err = (result.get("error") or "").lower()
-    # A reboot kills the session before run_command can read an exit code, so a
-    # connection-closed / reset / broken error (exec mode) OR exit 255 counts as
-    # success; shell mode already sets ok=True on the channel close.
-    looks_ok = bool(result.get("ok")) or (
-        ("connection" in err and ("closed" in err or "reset" in err or "broken" in err))
-        or result.get("exit_code") == 255
-    )
+    # 128 and up: the command was killed by a signal, which is what a machine
+    # going down does to it.
+    code = result.get("exit_code")
+    refused = isinstance(code, int) and 0 < code < 128
+    dropped = bool(result.get("command_sent")) and "connection" in err and any(
+        w in err for w in ("closed", "reset", "broken", "lost"))
+    looks_ok = (bool(result.get("ok")) and not refused) or dropped
+    said = " ".join(str(result.get("stderr") or result.get("stdout") or "").split())[:200]
     return {
         "ok": looks_ok,
         "command": cmd,
-        "error": "" if looks_ok else (result.get("error") or "reboot command did not fire"),
+        "error": "" if looks_ok else (
+            result.get("error")
+            or (f"the command failed with exit code {code}" + (f": {said}" if said else "")
+                if refused else "reboot command did not fire")),
         "transcript": str(result.get("stdout") or "").strip(),
     }
 

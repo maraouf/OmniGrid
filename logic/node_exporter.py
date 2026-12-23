@@ -25,6 +25,7 @@ never raise — a dead exporter on one host shouldn't blank the fleet.
 """
 from __future__ import annotations
 
+import math
 import re
 from typing import Optional
 
@@ -86,6 +87,11 @@ _EXCLUDED_NIC_PREFIXES = (
     "vmnet",  # VMware synthetic (vmnet1 / vmnet8)
 )
 _EXCLUDED_NIC_EXACT = {"lo"}
+# Interfaces that carry the traffic of another one underneath: bridges, bonds,
+# VLANs (`eth0.10`), VM taps, Proxmox firewall links and VPN tunnels. They are
+# listed, but left out of the host total as long as a physical port is there
+# to count the same bytes once.
+_STACKED_NIC_RE = re.compile(r"^(?:br\d|vmbr|bond|lagg|tap|tun|fwbr|fwln|fwpr|wg|vlan)|\.")
 
 
 def _is_excluded_nic(name: str) -> bool:
@@ -112,6 +118,8 @@ def _iter_metric_samples(text: str, prefixes: tuple[str, ...]):
         try:
             value = float(m.group("value"))
         except ValueError:
+            continue
+        if not math.isfinite(value):
             continue
         labels = _parse_labels(m.group("labels") or "")
         yield m.group("name"), value, labels
@@ -140,8 +148,9 @@ def parse_network_counters(text: str) -> dict:
 
     Excludes loopback, Docker bridges (``docker*`` / ``br-*`` / ``veth*``),
     Calico / Flannel / CNI plumbing, and VMware synthetic adapters so the
-    ``total_rx`` / ``total_tx`` match the "real" interfaces an operator
-    thinks of (physical NICs + bonds + VLANs on top of them).
+    ``total_rx`` / ``total_tx`` match the traffic that really left the
+    machine. A bridge, bond or VLAN repeats its physical port's bytes, so it
+    is listed but not added to the total (see ``_STACKED_NIC_RE``).
 
     Returns:
         {"interfaces": [{"name": "eth0", "rx_bytes": int, "tx_bytes": int}],
@@ -164,8 +173,11 @@ def parse_network_counters(text: str) -> dict:
             entry["tx_bytes"] = int(value)
 
     interfaces = sorted(per_iface.values(), key=lambda r: r["name"])
-    total_rx = sum(r["rx_bytes"] for r in interfaces)
-    total_tx = sum(r["tx_bytes"] for r in interfaces)
+    counted = [r for r in interfaces if not _STACKED_NIC_RE.search(r["name"])]
+    if not any(r["rx_bytes"] or r["tx_bytes"] for r in counted):
+        counted = interfaces
+    total_rx = sum(r["rx_bytes"] for r in counted)
+    total_tx = sum(r["tx_bytes"] for r in counted)
     return {
         "interfaces": interfaces,
         "total_rx": total_rx,
@@ -411,6 +423,8 @@ def parse_exporter_text(text: str) -> dict:
         try:
             value = float(m.group("value"))
         except ValueError:
+            continue
+        if not math.isfinite(value):
             continue
         # Both metric names are observed in the wild:
         # `node_memory_MemTotal_bytes` is the canonical
@@ -765,7 +779,7 @@ async def probe_node(
                 # target); `urlparse` handles missing port (falls back
                 # to the URL's scheme default 80/443).
                 #
-                # Note on tooling: the image is `python:3.14-slim`
+                # Note on tooling: the image is `python:3.15-slim`
                 # which deliberately ships NO `nc` / `ping` / `curl` /
                 # `telnet` / `ss`. The suggested command uses `python`
                 # (always present in the image) to do an equivalent

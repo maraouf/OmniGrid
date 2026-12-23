@@ -226,7 +226,7 @@
       <span x-show="settings.telegram_bot_token_set"
             class="block fs-xs text-[var(--success)] mb-1"
             x-text="t('settings.secret_input.saved_hint')"></span>
-      <input aria-label="✓ Saved — leave blank to keep, or paste a new value to replace" :aria-label="t('settings.secret_input.saved_hint')" x-model="settings.telegram_bot_token" type="password"
+      <input aria-label="Bot token" :aria-label="t('admin.notifications.telegram_bot_token_label')" x-model="settings.telegram_bot_token" type="password"
              autocomplete="new-password"
              :disabled="isReadonly() || !settings.notify_medium_telegram"
              class="w-full mono fs-xs"

@@ -28,7 +28,7 @@ from logic import tuning as _tuning
 from logic.apps._common import (
     disk_runway_days, resolve_sample_interval, run_sampler_tick, sampler_instances)
 from logic.coerce import safe_float, safe_int
-from logic.db import db_conn
+from logic.db import WriteBatch, db_conn
 from logic.tuning import Tunable as _Tunable
 
 _SLUG = "qbittorrent"
@@ -70,11 +70,12 @@ async def _probe_one(host_id: str, service_idx: int,
            safe_int(data.get("dl_speed")), safe_int(data.get("up_speed")),
            safe_float(data.get("free_space_gb")), safe_int(data.get("torrents_total")))
     try:
-        with db_conn() as c:
+        with WriteBatch() as c:
             c.execute(
                 "INSERT OR REPLACE INTO qbittorrent_samples "
                 "(ts, host_id, service_idx, dl_speed, up_speed, free_space_gb, "
                 "torrents) VALUES (?,?,?,?,?,?,?)", row)
+        await asyncio.to_thread(c.apply)
     except Exception as e:  # noqa: BLE001
         print(f"[qbittorrent_sampler] write {host_id}#{service_idx} failed: {e}")
 

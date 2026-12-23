@@ -412,7 +412,7 @@ export default {
     try {
       const r = await fetch('/api/services/'
         + encodeURIComponent(f.host_id) + '/'
-        + encodeURIComponent(f.service_idx) + '/test-credential', {
+        + encodeURIComponent(f.service_idx) + '/test-credential' + this.chipQuery(f), {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         // `username` is forwarded for apps with multi-field credentials

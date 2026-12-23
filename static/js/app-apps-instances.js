@@ -750,6 +750,7 @@ export default {
       // editor's "✓ Last tested Xm ago" chip; updated optimistically on a
       // passing test in testInstanceCredential.
       last_test_ok_ts: Number(inst.last_test_ok_ts) || 0,
+      chip_ref: inst.chip_ref || '',
       // Non-secret Basic-auth username half (e.g. AdGuard Home). Unlike
       // api_key, the backend returns this in the clear, so it seeds the
       // input directly and round-trips on save.
@@ -1125,11 +1126,22 @@ export default {
     }
   },
 
-  closeInstanceEdit() {
+  async closeInstanceEdit() {
+    if (this.appsInstanceDirty() && !await this.confirmDiscard()) {
+      return;
+    }
     this.appsInstanceEditOpen = false;
     // Drop the Test-connection result so reopening any instance starts clean.
     this.appsInstanceTestResult = null;
     this.appsInstanceTestBusy = false;
+  },
+
+  // `?chip=<ref>` for a write aimed at one app. The API addresses an app by
+  // its position in the host's list, and removing one shifts the rest, so the
+  // server uses this to refuse (409) a write meant for a different app.
+  chipQuery(inst) {
+    const ref = inst && inst.chip_ref;
+    return ref ? '?chip=' + encodeURIComponent(ref) : '';
   },
 
   async saveInstanceEdit() {
@@ -1141,7 +1153,7 @@ export default {
     this.appsInstanceEditError = '';
     try {
       const r = await fetch('/api/services/' + encodeURIComponent(f.host_id)
-        + '/' + encodeURIComponent(f.service_idx), {
+        + '/' + encodeURIComponent(f.service_idx) + this.chipQuery(f), {
         method: 'PATCH',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
@@ -1255,7 +1267,7 @@ export default {
     }
     try {
       const r = await fetch('/api/services/' + encodeURIComponent(inst.host_id)
-        + '/' + encodeURIComponent(inst.service_idx), {method: 'DELETE'});
+        + '/' + encodeURIComponent(inst.service_idx) + this.chipQuery(inst), {method: 'DELETE'});
       if (!r.ok) {
         const j = await r.json().catch(() => ({}));
         throw new Error(this.fmtApiError(j, r.status));
@@ -1371,7 +1383,7 @@ export default {
       for (const inst of rows) {
         try {
           const r = await fetch('/api/services/' + encodeURIComponent(inst.host_id)
-            + '/' + encodeURIComponent(inst.service_idx), {method: 'DELETE'});
+            + '/' + encodeURIComponent(inst.service_idx) + this.chipQuery(inst), {method: 'DELETE'});
           if (!r.ok) {
             const j = await r.json().catch(() => ({}));
             throw new Error(this.fmtApiError(j, r.status));

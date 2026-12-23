@@ -12,7 +12,7 @@ sub-probe outcomes:
      operator can guard against "200 OK but landing page replaced
      with login redirect" regressions.
   3. **TLS cert (https only)** — extract the leaf cert via
-     ``asyncio.open_connection`` + ``ssl.create_default_context``
+     ``asyncio.open_connection`` + a shared TLS context (``logic/tls.py``)
      + ``writer.get_extra_info('ssl_object').getpeercert()`` so we
      can read ``notAfter`` and compute days-until-expiry without a
      third-party dep.
@@ -62,6 +62,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from logic.tls import shared_context
 from logic.url_safety import is_safe_http_url
 
 # Accepted-status-codes default — any code inside the operator-tunable
@@ -278,10 +279,7 @@ async def _tls_probe(hostname: str, port: int, timeout_seconds: float, verify_tl
         out["tls_error"] = "tls: no hostname/port"
         return out
     try:
-        ctx = ssl.create_default_context()
-        if not verify_tls:
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
+        ctx = await shared_context("system" if verify_tls else "unverified")
         # SNI sent in the handshake. Normally the named host; on a no-SNI
         # retry (verify off + the server rejected the named vhost) we pass
         # the resolved IP — Python's ssl omits the SNI extension for an IP
@@ -521,25 +519,10 @@ async def probe_http_health(
     # fails the handshake with modern openssl (SSLV3_ALERT_HANDSHAKE_FAILURE).
     # A permissive context (CERT_NONE + TLS 1.0 floor + SECLEVEL=0) lets the
     # probe reach those boxes. verify=True keeps the strict default.
-    _verify: "ssl.SSLContext | bool"
-    if verify_tls:
-        _verify = True
-    else:
-        _ctx = ssl.create_default_context()
-        _ctx.check_hostname = False
-        _ctx.verify_mode = ssl.CERT_NONE
-        try:
-            _ctx.minimum_version = ssl.TLSVersion.TLSv1
-        except (ValueError, AttributeError):
-            pass
-        try:
-            # SECLEVEL=0 re-enables legacy ciphers + small RSA keys the
-            # old gear presents; safe here because verification is already
-            # off and the probe is read-only.
-            _ctx.set_ciphers("DEFAULT@SECLEVEL=0")
-        except ssl.SSLError:
-            pass
-        _verify = _ctx
+    # SECLEVEL=0 re-enables legacy ciphers + small RSA keys the old gear
+    # presents; safe here because verification is already off and the probe
+    # is read-only.
+    _verify = await shared_context("http" if verify_tls else "legacy")
     try:
         # ``follow_redirects=True`` so 301 / 302 chains land on the
         # final response (typically a 200) — matches the broadened

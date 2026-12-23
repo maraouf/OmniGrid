@@ -6,21 +6,21 @@
 # at module level. Hard-pinned because FastAPI minor versions
 # occasionally tighten Pydantic v2 deprecations that surface in our
 # own request/response models without warning.
-fastapi>=0.141.1
+fastapi>=0.168.4
 # Pydantic is FastAPI's request/response validation engine — pulled in
 # transitively by fastapi but listed explicitly so import-time references
 # (`from pydantic import BaseModel`) don't trip the IDE's
 # `package-not-in-requirements` lint. Floor-pinned to 2.x so the v1-style
 # `.dict()` calls we already migrated stay valid; fastapi's own pin
 # bounds the upper edge.
-pydantic>=2.13.5
+pydantic>=2.14.4
 # ASGI server. The [standard] extras pull in `httptools` + `uvloop` for
 # the production-grade async performance path AND `websockets` for the
 # admin SSH terminal modal (logic/ssh.py drives an xterm-backed PTY
 # over a FastAPI WebSocket). Local dev runs `uvicorn main:app --reload`;
 # prod runs the same single-replica process behind NPM's reverse proxy.
 
-uvicorn[standard]>=0.53.0
+uvicorn[standard]>=0.58.0
 # Async HTTP client used for EVERY outbound call: Portainer REST API
 # (services / containers / stacks / registries proxy), Beszel Hub
 # (Pocketbase auth + paginated fetches), Pulse, Webmin (with cookie
@@ -28,21 +28,21 @@ uvicorn[standard]>=0.53.0
 # with WWW-Authenticate token dance), Apprise webhooks, Open-Meteo
 # weather, OIDC discovery + token exchange, asset inventory's OAuth2
 # client_credentials. We use ONLY async — no sync httpx.Client anywhere.
-httpx>=0.28.1
+httpx>=0.29.0
 # Prometheus client for the operator-facing /metrics endpoint that
 # Grafana scrapes (see docs/grafana_dashboard_omnigrid.example.json).
 # logic/metrics.py defines the singleton REGISTRY plus every Counter /
 # Gauge / Histogram (cache-age gauge, op-result counter, host-probe
 # duration histogram, etc.). Pinned because some 0.x releases reshape
 # the multiprocess collector path we don't use today but might.
-prometheus-client>=0.26.0
+prometheus-client>=0.27.0
 # Password hashing for local-auth users. logic/auth.py uses
 # `bcrypt.hashpw(...)` at user creation + `checkpw(...)` on every
 # login. Pinned at 5.x for the modern hash format and constant-time
 # verification semantics. Note: the prior 4.x line silently rejected
 # passwords longer than 72 bytes with a stack trace; 5.x raises a
 # clearer error which we map to HTTP 400 in the bootstrap path.
-bcrypt>=5.0.0
+bcrypt>=5.1.0
 # multipart/form-data body parser. FastAPI's `Form(...)` and `File(...)`
 # parameter types BOTH require this package — without it the endpoint
 # raises at module import. Used by the avatar upload route, the local
@@ -50,20 +50,20 @@ bcrypt>=5.0.0
 # same parser path), and the bootstrap admin form. Pinned because
 # FastAPI's parameter validation occasionally couples to specific
 # python-multipart versions during major bumps.
-python-multipart>=0.0.32
+python-multipart>=0.0.37
 # .env loader — reads /app/.env (or `ENV_FILE_PATH` override) at
 # startup. main.py's first real line is `load_dotenv("/app/.env",
 # override=False)` so every os.environ.get() in main / logic resolves
 # correctly. The repo is private, so .env is COMMITTED — see
 # CLAUDE.md "Secrets" for the private-repo trade-off + the rotate-
 # everything rule if visibility ever changes.
-python-dotenv>=1.2.3
+python-dotenv>=1.2.4
 # OIDC SSO (Authentik / any OIDC provider) — JWT signature verification
 # against the issuer's JWKS. PyJWT is used instead of authlib: smaller
 # surface, and we already own the discovery + token-exchange httpx calls.
 # The [crypto] extra pulls in the cryptography package needed for RS256 /
 # ES256 verification of id_tokens. See logic/oidc.py.
-PyJWT[crypto]>=2.14.0
+PyJWT[crypto]>=2.15.1
 # Admin SSH console — async-native SSH client used by logic/ssh.py for
 # the host-drawer "Run command" feature. asyncssh handles known-hosts,
 # key parsing, and fingerprint exposure natively so we don't shell out
@@ -74,7 +74,7 @@ PyJWT[crypto]>=2.14.0
 # switches), and an unpinned ">=" let a cache-less image rebuild switch
 # versions silently. Upgrade on purpose and run
 # tests/test_ssh_small_packet_peers.py.
-asyncssh==2.24.2
+asyncssh==2.25.0
 # TOTP-based 2FA for local-auth users. pyotp implements RFC 6238
 # (~150 lines, no native deps); cryptography supplies Fernet for at-rest
 # encryption of TOTP secrets + backup codes (key derived via HKDF-SHA256
@@ -82,14 +82,14 @@ asyncssh==2.24.2
 # secret). cryptography is already pulled in transitively by PyJWT[crypto]
 # / asyncssh, so this is a no-op for the wheel size; pinned explicitly so
 # logic/totp.py has a hard contract on the Fernet API.
-pyotp>=2.10.0
+pyotp>=2.12.5
 # NOTE: this floor is NOT free to move on its own. `webauthn` below pulls in
 # pyOpenSSL, and pyOpenSSL's own cryptography range is what actually bounds
-# us -- 26.3.0 caps at `<50`, 26.4.0 widens to `<51`. A clean build resolves
+# us -- 26.4.0 caps at `<51`, 26.5.1 widens to `<52`. A clean build resolves
 # the newest pyOpenSSL so this floor is satisfiable, but if you raise it
 # again, check pyOpenSSL's range first: an unsatisfiable pair fails the
 # image build, not a test.
-cryptography>=50.0.1
+cryptography>=51.0.1
 # WebAuthn / FIDO2 passkeys as a 2FA factor. Duo Security's
 # `webauthn` package wraps the W3C ceremony in a small, dependency-light
 # API: generate_registration_options / verify_registration_response /
@@ -98,7 +98,7 @@ cryptography>=50.0.1
 # deps. Used from logic/webauthn_helper.py; the module gracefully
 # degrades when this package is missing (boot succeeds, every passkey
 # route returns 503 with a "library not installed" hint).
-webauthn>=3.0.0
+webauthn>=3.1.0
 # Webmin 2.x HTML-scrape fallback. Webmin's ``?xml=1`` and ``?json=1``
 # query params are honoured on different modules by different builds —
 # on 2.630 in particular package-updates / mount / net return the
@@ -129,7 +129,7 @@ icmplib>=3.0.4
 #    dep is added to requirements.txt and the container restarts."
 # (i18n key `settings.host_stats.snmp.unavailable` in static/i18n/en.json,
 # rendered at static/index.html line ~4745 inside the SNMP tab body.)
-# Pin range: >=7.1.26 — operator-floored at the current PyPI latest.
+# Pin range: a floor — operator-floored at the current PyPI latest.
 # Floor pin (rather than `==`) lets pip auto-update on image rebuild
 # so a future security patch on the 7.x line lands without a manual
 # bump. logic/snmp.py uses `await UdpTransportTarget.create(...)` which
@@ -140,9 +140,9 @@ icmplib>=3.0.4
 # legacy `pysnmp.hlapi.asyncio` path — the legacy branch is now
 # unreachable under this pin but kept as defence-in-depth in case
 # pysnmp 8.x reorganises the namespace again.
-pysnmp>=7.1.29
+pysnmp>=7.1.38
 # YAML parser for `logic/stack_drift.py`, which reads the compose file Portainer
 # stores for a stack to tell the operator what a redeploy would change. Already
 # installed transitively by `uvicorn[standard]`; listed explicitly because the
 # code now imports it directly, and a transitive dependency can be dropped.
-pyyaml>=6.0.3
+pyyaml>=6.0.5

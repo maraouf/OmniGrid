@@ -59,6 +59,8 @@ import appSsh from './app-ssh.js?v=__APP_VERSION__';
 import appBackups from './app-backups.js?v=__APP_VERSION__';
 import appSchedules from './app-schedules.js?v=__APP_VERSION__';
 import appUsersAdmin from './app-users-admin.js?v=__APP_VERSION__';
+import appUnsaved from './app-unsaved.js?v=__APP_VERSION__';
+import appPhone from './app-phone.js?v=__APP_VERSION__';
 import appOidc from './app-oidc.js?v=__APP_VERSION__';
 import appPortainer from './app-portainer.js?v=__APP_VERSION__';
 import appDockerNodes from './app-docker-nodes.js?v=__APP_VERSION__';
@@ -160,7 +162,7 @@ function _mergeKeepDescriptors(target, ...sources) {
 }
 
 function app() {
-  return _mergeKeepDescriptors({}, appMinorTools, appTuning, appStats, appOps, appProviders, appHostsGrid, appNotifyAdmin, appTopbar, appHostDrawer, appCommandPalette, appCharts, appHostsEditor, appAi, appAiAdmin, appAiDispatch, appAdmin, appLogs, appHostGroups, appRegistries, appPortainer, appDockerNodes, appOidc, appUsersAdmin, appSchedules, appBackups, appSsh, appNotificationsPopup, appAuth, appTelegram, appAsset, appSse, appKeyboard, appIconResolvers, appI18n, appUtils, appApps, appAppsCard, appAppsDrawer, appAppsData, appAppsInstances, appsPerApp, widgetsHelpers, appSseStream, appViewsHelpers, appDrawerBulk, appDrawerCharts, {
+  return _mergeKeepDescriptors({}, appMinorTools, appTuning, appStats, appOps, appProviders, appHostsGrid, appNotifyAdmin, appTopbar, appHostDrawer, appCommandPalette, appCharts, appHostsEditor, appAi, appAiAdmin, appAiDispatch, appAdmin, appLogs, appHostGroups, appRegistries, appPortainer, appDockerNodes, appOidc, appUsersAdmin, appUnsaved, appPhone, appSchedules, appBackups, appSsh, appNotificationsPopup, appAuth, appTelegram, appAsset, appSse, appKeyboard, appIconResolvers, appI18n, appUtils, appApps, appAppsCard, appAppsDrawer, appAppsData, appAppsInstances, appsPerApp, widgetsHelpers, appSseStream, appViewsHelpers, appDrawerBulk, appDrawerCharts, {
     items: [], stacks: [], nodes: {}, nodesInfo: {},
     // Swarm agent unhealthy banner — populated by `loadStats` from
     // `/api/stats`'s `unhealthy_agents` field. Each entry is
@@ -212,7 +214,26 @@ function app() {
     // a belt-and-braces safety check on top of EventSource's onerror
     // (which doesn't always fire on silent half-open sockets).
     _sseFreshnessTimer: null,
-    view: (['stacks', 'services', 'nodes', 'hosts', 'apps', 'history', 'settings', 'admin', 'stats'].includes(localStorage.getItem('view')) ? localStorage.getItem('view') : 'stacks'),
+    // `view` and `adminTab` are accessors so that EVERY way of leaving an Admin
+    // tab (menu, shortcut, palette, link, Back) asks about unsaved edits first.
+    get view() {
+      return this._view;
+    },
+    set view(v) {
+      if (v !== this._view && !this._holdForUnsaved(() => void (this.view = v))) {
+        this._view = v;
+      }
+    },
+    get adminTab() {
+      return this._adminTab;
+    },
+    set adminTab(tab) {
+      if (tab !== this._adminTab && !this._holdForUnsaved(() => this.openAdminTab(tab))) {
+        this._adminTab = tab;
+      }
+    },
+    _adminTab: 'users',
+    _view: (['stacks', 'services', 'nodes', 'hosts', 'apps', 'history', 'settings', 'admin', 'stats'].includes(localStorage.getItem('view')) ? localStorage.getItem('view') : 'stacks'),
     search: '', statusFilter: '', healthFilter: '',
     sortField: 'name', sortDir: 'asc',
     selected: [],
@@ -913,7 +934,6 @@ function app() {
     // backend's Python tm_wday convention; labels are i18n keys.
     weekdayOrder: [0, 1, 2, 3, 4, 5, 6],
     // Admin view state
-    adminTab: 'users',
     // Admin → Providers provider tabs. Persists in
     // localStorage so the page returns to the operator's view on
     // refresh. Default falls through to the first ENABLED provider on
@@ -1797,6 +1817,12 @@ function app() {
             this.persistAiConversationSync();
           } catch (_) {
           }
+        } else if (this._hostsMissedWhileHidden) {
+          // Host changes that arrived while nobody could see them.
+          this._hostsMissedWhileHidden = false;
+          if (this.view === 'hosts') {
+            this.loadHosts();
+          }
         }
       });
       // The original $watch stays for ASSIGNMENT paths.
@@ -1815,6 +1841,9 @@ function app() {
       });
       this.$watch('view', v => {
         localStorage.setItem('view', v);
+        this.phoneSearchOpen = false;
+        this.phoneToolsOpen = false;
+        this.phoneSelecting = false;
         this._pushRoute();
         // Load admin data lazily — only when the user actually navigates there.
         if (v === 'admin') {
@@ -1832,26 +1861,7 @@ function app() {
         // when the view isn't visible.
         if (v === 'hosts') {
           this.loadHosts();
-          if (this._hostsTimer) {
-            clearInterval(this._hostsTimer);
-          }
-          // Honour the "stats off" master switch — when the
-          // operator picked Off, the host poll's 15s rebuild cycle
-          // (with its brief loading-spinner flash on every row)
-          // is part of the "live updates" they wanted to silence.
-          if (this.statsInterval > 0) {
-            // when SSE is healthy, host:row_updated /
-            // host:failure_state_changed events drive refreshHostRow
-            // directly. The interval still fires (so the freshness
-            // tooltip ticks + we resume polling within one cadence
-            // window if SSE drops), but the work is conditional.
-            this._hostsTimer = setInterval(() => {
-              if (this._sseConnected) {
-                return;
-              }
-              this.loadHosts();
-            }, this.statsInterval * 1000);
-          }
+          this._startHostsTimer();
         } else if (this._hostsTimer) {
           clearInterval(this._hostsTimer);
           this._hostsTimer = null;
@@ -2097,12 +2107,11 @@ function app() {
           this.metricTooltipOpen = null;
         }
       });
-      // Warn when closing / reloading the tab with unsaved Hosts
-      // edits. Browsers ignore a custom string (Chrome shows their
-      // own generic dialog), but the presence of returnValue still
-      // triggers the prompt.
+      // Warn when closing / reloading the tab with unsaved edits. Browsers
+      // ignore a custom string and show their own dialog; setting
+      // returnValue is what triggers it.
       window.addEventListener('beforeunload', (e) => {
-        if (this.hostsConfigDirty) {
+        if (this.unsavedEdits().length) {
           e.preventDefault();
           e.returnValue = '';
         }
@@ -2140,12 +2149,7 @@ function app() {
       // view-watcher does on manual switch.
       if (this.view === 'hosts') {
         this.loadHosts();
-        // Same off-honoring rule as the view-watcher above.
-        if (this.statsInterval > 0) {
-          this._hostsTimer = setInterval(() => {
-            this._pollWrap(this.loadHosts());
-          }, this.statsInterval * 1000);
-        }
+        this._startHostsTimer();
       } else {
         // Pre-fetch hosts ONCE on init even when the operator restored
         // to a non-Hosts view, so the AI palette / sidebar context

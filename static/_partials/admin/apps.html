@@ -218,7 +218,7 @@
       <thead>
       <tr class="text-[var(--text-dim)] border-b border-[var(--border)]">
         <th class="text-start py-2 ps-2 w-[28px]">
-          <input aria-label="Loading…" :aria-label="t('common.loading')" type="checkbox" :checked="appsCatalogAllSelected()"
+          <input aria-label="Select all" type="checkbox" :checked="appsCatalogAllSelected()"
                  x-effect="$el.indeterminate = appsCatalogSelectedCount() > 0 && !appsCatalogAllSelected()"
                  @click.stop="toggleSelectAllCatalog()"
                  :aria-label="t('admin_apps.bulk_select_all') || 'Select all'">
@@ -408,7 +408,7 @@
       <thead>
       <tr class="text-[var(--text-dim)] border-b border-[var(--border)]">
         <th class="text-start py-2 ps-2 w-[28px]">
-          <input aria-label="Loading…" :aria-label="t('common.loading')" type="checkbox" :checked="appsInstancesAllSelected()"
+          <input aria-label="Select all" type="checkbox" :checked="appsInstancesAllSelected()"
                  x-effect="$el.indeterminate = appsInstancesSelectedCount() > 0 && !appsInstancesAllSelected()"
                  @click.stop="toggleSelectAllInstances()"
                  :aria-label="t('admin_apps.bulk_select_all') || 'Select all instances'">
@@ -432,7 +432,7 @@
                      :style="appsInstancesCollapsed[grp.key] ? '' : 'transform: rotate(90deg)'">
                   <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-right"/>
                 </svg>
-                <span x-text="grp.label"></span>
+                <button type="button" class="row-open-btn" :aria-expanded="appsInstancesCollapsed[grp.key] ? 'false' : 'true'" x-text="grp.label"></button>
                 <span class="chip pill-muted fs-3xs" x-text="grp.count"></span>
               </span>
           </td>
@@ -552,10 +552,10 @@
         </td>
       </tr>
       </tbody>
-      <tbody x-show="appsInstancesLoaded && appsInstances.length && appsInstancesSearch.trim() && appsInstancesMatchCount() === 0">
+      <tbody x-show="appsInstancesLoaded && appsInstances.length && (appsInstancesSearch.trim() || appsInstancesExtrasOnly) && appsInstancesMatchCount() === 0">
       <tr>
         <td colspan="8" class="py-6 text-center text-[var(--text-faint)] fs-sm"
-            x-text="t('admin_apps.instances_search_no_match', { q: appsInstancesSearch }) || ('No instances match “' + appsInstancesSearch + '”')"></td>
+            x-text="appsInstancesSearch.trim() ? t('admin_apps.instances_search_no_match', { q: appsInstancesSearch }) : t('admin_apps.instances_filter_no_match')"></td>
       </tr>
       </tbody>
     </table>
@@ -936,7 +936,7 @@
           <thead>
           <tr class="text-[var(--text-dim)] border-b border-[var(--border)]">
             <th class="text-start py-2 ps-2 w-[36px]">
-              <input aria-label="No catalog templates matched. Add custom templates or pin manually via the catalog rows above." :aria-label="t('admin_apps.discover_no_matches')" type="checkbox"
+              <input aria-label="Select all" type="checkbox"
                      @change="toggleAllAppsDiscoverSelections($event.target.checked)"
                      :checked="(appsDiscoverResult.proposals || []).length > 0 && appsDiscoverSelected.size === (appsDiscoverResult.proposals || []).length"
                      :aria-label="t('admin_apps.discover_select_all') || 'Select all'">
@@ -1132,15 +1132,15 @@
           <div class="space-y-1.5">
             <template x-for="(p, pi) in appsInstanceEditForm.ports" :key="p._uid || pi">
               <div class="flex flex-wrap items-center gap-1.5">
-                <input aria-label="No ports — this chip has no reachability ports configured." :aria-label="t('admin_apps.instance_edit_no_ports')" type="number" min="1" max="65535" class="w-[78px] fs-xs" x-model.number="p.port"
+                <input aria-label="Port" :aria-label="t('admin_apps.instance_edit_port')" type="number" min="1" max="65535" class="w-[78px] fs-xs" x-model.number="p.port"
                        :placeholder="t('admin_apps.instance_edit_port') || 'Port'">
-                <select aria-label="No ports — this chip has no reachability ports configured." :aria-label="t('admin_apps.instance_edit_no_ports')" class="fs-xs" x-model="p.protocol">
+                <select aria-label="Protocol" :aria-label="t('admin_apps.instance_edit_protocol')" class="fs-xs" x-model="p.protocol">
                   <option value="tcp">tcp</option>
                   <option value="udp">udp</option>
                   <option value="http">http</option>
                   <option value="https">https</option>
                 </select>
-                <input aria-label="No ports — this chip has no reachability ports configured." :aria-label="t('admin_apps.instance_edit_no_ports')" type="text" maxlength="256" class="flex-1 min-w-[120px] fs-xs" x-model="p.probe_path"
+                <input aria-label="HTTP path (e.g. /health)" :aria-label="t('admin_apps.instance_edit_path')" type="text" maxlength="256" class="flex-1 min-w-[120px] fs-xs" x-model="p.probe_path"
                        :placeholder="t('admin_apps.instance_edit_path') || 'HTTP path (e.g. /health)'">
                 <input aria-label="Expected HTTP status (0 = any 2xx/3xx)" type="number" min="0" max="599" class="w-[64px] fs-xs" x-model.number="p.probe_status"
                        :title="t('admin_apps.instance_edit_status') || 'Expected HTTP status (0 = any 2xx/3xx)'"

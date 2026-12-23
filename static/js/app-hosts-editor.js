@@ -106,8 +106,10 @@ export default {
   // full toolbar line on every visit and are rarely needed.
   hostsConfigBulkOpen: false,
   // Quick-filter chip beside the search: '' (all) | 'disabled' |
-  // 'unmapped' (no provider configured).
+  // 'unmapped' (no provider configured) | 'scan_failed'.
   hostsConfigQuick: '',
+  // Ids of the hosts whose last port scan failed, from the last load.
+  hostsConfigScanFailing: [],
 
   // --- Admin → Hosts: curated host list editor ---
   async loadHostsConfig() {
@@ -160,88 +162,9 @@ export default {
       for (const row of rows) {
         if (row && row.id && !row.webmin_url) {
           row.webmin_url = aliases[row.id] || '';
+          row._webminPending = !this.settingsLoaded;
         }
-        // Ensure every row has an ssh sub-object so Alpine's x-model
-        // doesn't reactively create it piecemeal (which would break
-        // the dirty tracker).
-        if (!row.ssh || typeof row.ssh !== 'object') {
-          row.ssh = {};
-        }
-        // same defensive default for the per-host ping
-        // sub-object so Alpine bindings can read row.ping.enabled
-        // without an undefined-chain on first render.
-        if (!row.ping || typeof row.ping !== 'object') {
-          row.ping = {};
-        }
-        // same defensive default for the per-host SNMP
-        // override sub-object. Bare `snmp_name` (string) is separate
-        // and lives on the row directly; the `snmp` dict is only used
-        // when the operator wants to override the global community /
-        // version / port / v3 keys for THIS host.
-        if (!row.snmp || typeof row.snmp !== 'object') {
-          row.snmp = {};
-        }
-        if (typeof row.snmp_name !== 'string') {
-          row.snmp_name = '';
-        }
-        // Dedicated probe target — defaults to "" so Alpine's
-        // x-model has something concrete to bind to on first render
-        // (avoids the "row.address is undefined" reactive flicker
-        // when the operator types into the field before the API
-        // response shape settles). Same defensive idiom used for
-        // every other free-text field on the row.
-        if (typeof row.address !== 'string') {
-          row.address = '';
-        }
-        // Hydrate the per-host mount-exclusion textarea from the
-        // persisted `snmp.exclude_mounts` array. The editor binds
-        // a virtual `exclude_mounts_text` field (one path per
-        // line, easier to type than maintaining a list); save-
-        // side splits + dedupes back into the array shape the
-        // backend stores. Keeps the underlying array around so
-        // a load-without-edit save round-trips cleanly.
-        if (Array.isArray(row.snmp.exclude_mounts) && !row.snmp.exclude_mounts_text) {
-          row.snmp.exclude_mounts_text = row.snmp.exclude_mounts.join('\n');
-        }
-        if (typeof row.snmp.exclude_mounts_text !== 'string') {
-          row.snmp.exclude_mounts_text = '';
-        }
-        // Hydrate the per-host HTTP-probe URL textarea from the
-        // persisted `http_probe.urls` array. Same virtual-string-
-        // field pattern as `snmp.exclude_mounts_text` above. The
-        // old `:value="urls.join('\n')"` + `@input` round-trip ate
-        // every Enter key because `.split('\n').filter(Boolean)`
-        // dropped the trailing empty element of `"a\n"` → array
-        // `["a"]` → re-render → "a" (no newline) → cursor jump.
-        // Storing the raw textarea string here + parsing it on
-        // save lets Alpine's `x-model` handle DOM state natively
-        // without any per-keystroke round-trip.
-        if (!row.http_probe || typeof row.http_probe !== 'object') {
-          row.http_probe = {};
-        }
-        if (Array.isArray(row.http_probe.urls) && !row.http_probe.urls_text) {
-          row.http_probe.urls_text = row.http_probe.urls.join('\n');
-        }
-        if (typeof row.http_probe.urls_text !== 'string') {
-          row.http_probe.urls_text = '';
-        }
-        // accepted_status_codes uses the SAME virtual-string pattern as
-        // urls_text: the input binds x-model to a raw `_text` string so
-        // typing never round-trips through the int array. The old
-        // :value="...Array.isArray(codes)? codes.join(',') : ''" + @input
-        // shape stored the typed STRING into accepted_status_codes, the
-        // Array.isArray() check then failed, and :value re-rendered ''
-        // -> the field cleared on every keystroke. Parsed back to an int
-        // array on save.
-        if (typeof row.http_probe.accepted_status_codes_text !== 'string') {
-          if (Array.isArray(row.http_probe.accepted_status_codes)) {
-            row.http_probe.accepted_status_codes_text = row.http_probe.accepted_status_codes.join(',');
-          } else if (typeof row.http_probe.accepted_status_codes === 'string') {
-            row.http_probe.accepted_status_codes_text = row.http_probe.accepted_status_codes;
-          } else {
-            row.http_probe.accepted_status_codes_text = '';
-          }
-        }
+        this._hydrateHostsConfigRow(row);
         // Stamp a stable per-row uid the first time we see this
         // row. Used as the x-for :key so DOM elements never tear
         // down + re-mount mid-typing (which loses input focus and
@@ -262,6 +185,7 @@ export default {
         // in saveHostsConfig). Client-only, like every `_` field.
         row._origId = row.id;
       }
+      this.hostsConfigScanFailing = Array.isArray(d.port_scan_failing) ? d.port_scan_failing : [];
       this.hostsConfig = rows;
       // Invalidate filtered-list cache — see saveHostsConfig
       // for the full rationale. Cache key doesn't notice an array
@@ -295,6 +219,92 @@ export default {
       }
     }
   },
+  // Fill in the sub-objects and text fields the editor's inputs bind to,
+  // on a plain row from the API or from an import file.
+  _hydrateHostsConfigRow(row) {
+    // Ensure every row has an ssh sub-object so Alpine's x-model
+    // doesn't reactively create it piecemeal (which would break
+    // the dirty tracker).
+    if (!row.ssh || typeof row.ssh !== 'object') {
+      row.ssh = {};
+    }
+    // same defensive default for the per-host ping
+    // sub-object so Alpine bindings can read row.ping.enabled
+    // without an undefined-chain on first render.
+    if (!row.ping || typeof row.ping !== 'object') {
+      row.ping = {};
+    }
+    // same defensive default for the per-host SNMP
+    // override sub-object. Bare `snmp_name` (string) is separate
+    // and lives on the row directly; the `snmp` dict is only used
+    // when the operator wants to override the global community /
+    // version / port / v3 keys for THIS host.
+    if (!row.snmp || typeof row.snmp !== 'object') {
+      row.snmp = {};
+    }
+    if (typeof row.snmp_name !== 'string') {
+      row.snmp_name = '';
+    }
+    // Dedicated probe target — defaults to "" so Alpine's
+    // x-model has something concrete to bind to on first render
+    // (avoids the "row.address is undefined" reactive flicker
+    // when the operator types into the field before the API
+    // response shape settles). Same defensive idiom used for
+    // every other free-text field on the row.
+    if (typeof row.address !== 'string') {
+      row.address = '';
+    }
+    // Hydrate the per-host mount-exclusion textarea from the
+    // persisted `snmp.exclude_mounts` array. The editor binds
+    // a virtual `exclude_mounts_text` field (one path per
+    // line, easier to type than maintaining a list); save-
+    // side splits + dedupes back into the array shape the
+    // backend stores. Keeps the underlying array around so
+    // a load-without-edit save round-trips cleanly.
+    if (Array.isArray(row.snmp.exclude_mounts) && !row.snmp.exclude_mounts_text) {
+      row.snmp.exclude_mounts_text = row.snmp.exclude_mounts.join('\n');
+    }
+    if (typeof row.snmp.exclude_mounts_text !== 'string') {
+      row.snmp.exclude_mounts_text = '';
+    }
+    // Hydrate the per-host HTTP-probe URL textarea from the
+    // persisted `http_probe.urls` array. Same virtual-string-
+    // field pattern as `snmp.exclude_mounts_text` above. The
+    // old `:value="urls.join('\n')"` + `@input` round-trip ate
+    // every Enter key because `.split('\n').filter(Boolean)`
+    // dropped the trailing empty element of `"a\n"` → array
+    // `["a"]` → re-render → "a" (no newline) → cursor jump.
+    // Storing the raw textarea string here + parsing it on
+    // save lets Alpine's `x-model` handle DOM state natively
+    // without any per-keystroke round-trip.
+    if (!row.http_probe || typeof row.http_probe !== 'object') {
+      row.http_probe = {};
+    }
+    if (Array.isArray(row.http_probe.urls) && !row.http_probe.urls_text) {
+      row.http_probe.urls_text = row.http_probe.urls.join('\n');
+    }
+    if (typeof row.http_probe.urls_text !== 'string') {
+      row.http_probe.urls_text = '';
+    }
+    // accepted_status_codes uses the SAME virtual-string pattern as
+    // urls_text: the input binds x-model to a raw `_text` string so
+    // typing never round-trips through the int array. The old
+    // :value="...Array.isArray(codes)? codes.join(',') : ''" + @input
+    // shape stored the typed STRING into accepted_status_codes, the
+    // Array.isArray() check then failed, and :value re-rendered ''
+    // -> the field cleared on every keystroke. Parsed back to an int
+    // array on save.
+    if (typeof row.http_probe.accepted_status_codes_text !== 'string') {
+      if (Array.isArray(row.http_probe.accepted_status_codes)) {
+        row.http_probe.accepted_status_codes_text = row.http_probe.accepted_status_codes.join(',');
+      } else if (typeof row.http_probe.accepted_status_codes === 'string') {
+        row.http_probe.accepted_status_codes_text = row.http_probe.accepted_status_codes;
+      } else {
+        row.http_probe.accepted_status_codes_text = '';
+      }
+    }
+    return row;
+  },
   // Fill each row's editor-only `webmin_url` from settings.webmin_aliases.
   // Used after the host list and the settings load in parallel: rows
   // hydrated before the settings landed have no URL yet. When the editor
@@ -304,9 +314,14 @@ export default {
     const aliases = (this.settings && this.settings.webmin_aliases) || {};
     let changed = false;
     for (const row of (this.hostsConfig || [])) {
-      if (row && row.id && !row.webmin_url && aliases[row.id]) {
-        row.webmin_url = aliases[row.id];
-        changed = true;
+      // Only a row that was filled before the settings arrived. Any other
+      // blank address was cleared by the operator.
+      if (row && row._webminPending) {
+        row._webminPending = false;
+        if (row.id && !row.webmin_url && aliases[row.id]) {
+          row.webmin_url = aliases[row.id];
+          changed = true;
+        }
       }
     }
     if (changed && !this.hostsConfigDirty) {
@@ -392,7 +407,48 @@ export default {
       return typeof this.curatedHostProviderChips === 'function'
         && this.curatedHostProviderChips(row).length === 0;
     }
+    if (kind === 'scan_failed') {
+      // Turned off but not saved yet still counts, so the rows just
+      // changed don't disappear from under the operator.
+      return row.enabled !== false && this.hostPortScanFailing(row)
+        && (this.hostPortScanOn(row) || !!row._portScanEdited);
+    }
     return true;
+  },
+  // Did this host's last port scan fail?
+  hostPortScanFailing(row) {
+    return !!(row && row._origId && (this.hostsConfigScanFailing || []).includes(row._origId));
+  },
+  // Port scan follows the master switch unless the host turned it off.
+  hostPortScanOn(row) {
+    return !(row && row.port_scan && row.port_scan.enabled === false);
+  },
+  setHostPortScan(idx, on) {
+    const row = this.hostsConfig && this.hostsConfig[idx];
+    if (!row || this.isReadonly()) {
+      return;
+    }
+    const cfg = {...(row.port_scan || {})};
+    delete cfg.enabled;
+    if (!on) {
+      cfg.enabled = false;
+    }
+    row.port_scan = cfg;
+    // The save sends this block only for rows changed here.
+    row._portScanEdited = true;
+    this.markHostRowDirty(idx);
+  },
+  // Turn port scan on or off for every row passing the search and filter.
+  bulkSetPortScan(on) {
+    if (this.isReadonly()) {
+      return;
+    }
+    const rows = this.filteredHostsConfig().filter(({row}) => this.hostPortScanOn(row) !== on);
+    for (const {idx} of rows) {
+      this.setHostPortScan(idx, on);
+    }
+    const key = !rows.length ? 'port_scan_bulk_noop' : (on ? 'port_scan_bulk_on_done' : 'port_scan_bulk_off_done');
+    this.showToast(this.t('admin_hosts.' + key, {count: rows.length}));
   },
   // Row count per quick-filter chip, for the chip labels.
   hostsConfigQuickCount(kind) {
@@ -676,7 +732,7 @@ export default {
     const body = {
       version: 1,
       exported_at: new Date().toISOString(),
-      hosts: this.hostsConfig || [],
+      hosts: JSON.parse(this._hostsConfigSnapshot()),
     };
     const blob = new Blob([JSON.stringify(body, null, 2)],
       {type: 'application/json'});
@@ -791,42 +847,49 @@ export default {
           httpProbe.verify_tls = false;
         }
       }
-      const out = {
-        id: String(h.id || h.name || '').trim(),
-        label: String(h.label || '').trim() || String(h.id || h.name || ''),
-        ne_url: String(h.ne_url || '').trim(),
-        beszel_name: String(h.beszel_name || '').trim(),
-        pulse_name: String(h.pulse_name || '').trim(),
-        url: String(h.url || '').trim(),
-        icon: String(h.icon || '').trim(),
-        enabled: h.enabled !== false,
-      };
-      // Always stamp `http_probe: {}` even when the import file
-      // carried no http_probe block — the per-host editor's textarea
-      // binds `x-model="row.http_probe.urls_text"` and crashes if the
-      // sub-dict is missing. Empty {} is functionally identical to
-      // missing for the save round-trip (saveHostsConfig only emits
-      // http_probe keys for explicit overrides).
-      if (httpProbe && Object.keys(httpProbe).length) {
+      // Everything the file carries for the host survives, minus the
+      // editor's own `_` bookkeeping.
+      const out = {};
+      for (const k of Object.keys(h)) {
+        if (k.charAt(0) !== '_') {
+          out[k] = h[k];
+        }
+      }
+      out.id = String(h.id || h.name || '').trim();
+      for (const k of ['label', 'ne_url', 'beszel_name', 'pulse_name', 'url', 'icon']) {
+        if (k in h || k === 'label') {
+          out[k] = String(h[k] || '').trim();
+        }
+      }
+      out.enabled = h.enabled !== false;
+      if (httpProbe) {
         out.http_probe = httpProbe;
-      } else {
-        out.http_probe = {};
       }
       return out;
     };
-    const cleanIncoming = incoming.map(norm).filter(h => h.id);
-    if (mode === 'replace') {
-      this.hostsConfig = cleanIncoming;
-    } else {
-      const byId = {};
-      for (const row of existing) {
-        byId[row.id] = row;
-      }
-      for (const row of cleanIncoming) {
-        byId[row.id] = row;
-      }  // overwrite on id collision
-      this.hostsConfig = Object.values(byId);
+    const cleanIncoming = incoming.filter(h => h && typeof h === 'object')
+      .map(norm).filter(h => h.id);
+    // A host already in the list keeps its identity, and in a merge also
+    // every setting the file says nothing about. `_fromFile` makes the save
+    // send the apps the file carries; normally it leaves them alone.
+    const merged = new Map();
+    for (const row of existing) {
+      merged.set(row.id || row._uid, mode === 'replace' ? null : row);
     }
+    const known = new Map(existing.map(row => [row.id, row]));
+    for (const inc of cleanIncoming) {
+      const cur = known.get(inc.id);
+      const row = this._hydrateHostsConfigRow(
+        (cur && mode !== 'replace') ? {...cur, ...inc} : {...inc});
+      row._uid = (cur && cur._uid) || this._mintRowUid();
+      if (cur && cur._origId) {
+        row._origId = cur._origId;
+      }
+      row._fromFile = true;
+      merged.set(inc.id, row);
+    }
+    this.hostsConfig = Array.from(merged.values()).filter(Boolean);
+    this.rebuildHostsConfigOrder();
     // Invalidate filtered-list cache — array identity swap
     // doesn't move the cache key.
     this._filteredHostsConfigCache.key = '';
@@ -994,14 +1057,16 @@ export default {
     }
   },
 
-  addHostRow() {
-    // Pre-fill custom_number with the next unused integer so a fresh
-    // row slots into the catalogue sequence without manual thought.
-    // Operator can still overwrite / clear it.
+  // The next unused custom number, so a new or copied row slots into the
+  // sequence without a clash. It can still be overwritten or cleared.
+  _nextHostNumber() {
     const existing = (this.hostsConfig || [])
       .map(r => parseInt(r.custom_number, 10))
       .filter(n => Number.isFinite(n) && n > 0);
-    const nextNum = existing.length ? Math.max(...existing) + 1 : 1;
+    return existing.length ? Math.max(...existing) + 1 : 1;
+  },
+  addHostRow() {
+    const nextNum = this._nextHostNumber();
     const newUid = this._mintRowUid();
     // Open the new row EXPLICITLY. `isHostConfigExpanded` only treats a
     // row as open by default while its id is empty, so without this the
@@ -1120,21 +1185,30 @@ export default {
       return;
     }
     const copy = {
-      ...src,
+      // Its own nested settings too: the editor changes some of them in
+      // place, which would otherwise change the original as well.
+      ...JSON.parse(JSON.stringify(src)),
       id: (src.id ? 'copy-of-' + src.id : ''),
       label: (src.label ? src.label + ' (copy)' : ''),
+      // Two hosts may not share a number, so the source's was refused on Save.
+      custom_number: this._nextHostNumber(),
       enabled: false,
       // Own identity: the spread copied the source's `_uid`, and two
       // rows sharing one x-for key render as one. Opened like a new row
       // so renaming the id doesn't collapse it mid-typing.
       _uid: this._mintRowUid(),
       _new: true,
+      // Not a stored host itself; the save takes the source's apps and
+      // passwords, which the browser never receives.
+      _origId: '',
+      _copyOf: src._origId || src._copyOf || '',
     };
     this.hostsConfigExpanded = {...this.hostsConfigExpanded, [copy._uid]: true};
     this.hostsConfig.splice(idx + 1, 0, copy);
     this.rebuildHostsConfigOrder();
     this.hostsTestResults = {};
     this.hostsConfigDirty = true;
+    this.focusHostsConfigRow(copy.id);
   },
   async saveHostsConfig() {
     // Clear any inline errors from a prior save attempt before
@@ -1284,10 +1358,13 @@ export default {
           sshOut.port = p;
         }
       }
-      // Passwords are write-only — any non-empty string overwrites.
-      // Empty = "no override" (fall back to global default password).
+      // Passwords are write-only — any non-empty string overwrites. Empty
+      // keeps the stored one unless the operator pressed Clear, which goes
+      // back to the global default password.
       if (typeof sshIn.password === 'string' && sshIn.password !== '') {
         sshOut.password = sshIn.password;
+      } else if (sshIn.clear_password) {
+        sshOut.clear_password = true;
       }
       // Per-host reboot override (Telegram /restart). Blank = fall back to
       // the global default / `sudo reboot`. `restart_input` may legitimately
@@ -1522,7 +1599,26 @@ export default {
         delete snmpOut.enabled;
         delete httpOut.enabled;
       }
+      // The stored host this row came from. The server uses it to keep
+      // what isn't edited here (apps, port-scan override, saved
+      // passwords), including across a rename.
+      const origId = h._origId || h._copyOf || '';
+      const own = {};
+      if (origId) {
+        own.orig_id = origId;
+      }
+      if (!origId || h._fromFile) {
+        for (const k of ['services', 'port_scan', 'ip']) {
+          if (h[k]) {
+            own[k] = h[k];
+          }
+        }
+      }
+      if (h._portScanEdited) {
+        own.port_scan = h.port_scan || {};
+      }
       return {
+        ...own,
         id: (h.id || '').trim(),
         // Empty label is INTENTIONAL — `hostDisplayName(h)` falls
         // back to `assetForHost(h).name`. Don't auto-fill
@@ -1552,15 +1648,6 @@ export default {
         ssh: sshOut,
         ping: pingOut,
         http_probe: httpOut,
-        // Pass `services[]` through unchanged. The Hosts editor does
-        // NOT manage the apps / services chip strip — that surface
-        // lives in Admin → Apps. Without this field on the POST
-        // payload, the backend's `_clean_host_services(None)` returns
-        // `[]` and silently wipes the operator's pinned apps on
-        // every Hosts save (operator-reported: "app section gets
-        // cleared when I save hosts"). Keep the list as-is so the
-        // round-trip is a no-op for this editor.
-        services: Array.isArray(h.services) ? h.services : [],
         enabled: h.enabled !== false,
       };
     });
@@ -1576,6 +1663,10 @@ export default {
       }
     }
     this.hostsConfigSaving = true;
+    // What is being sent: anything that differs from this once the answer
+    // arrives was typed while the save was running.
+    const sent = this._hostsConfigSnapshot();
+    const sentIds = new Map((this.hostsConfig || []).map(h => [h._uid, (h.id || '').trim()]));
     try {
       const r = await fetch('/api/hosts/config', {
         method: 'POST',
@@ -1587,6 +1678,7 @@ export default {
         throw new Error(this.fmtApiError(j, r.status));
       }
       const d = await r.json();
+      const editedMeanwhile = this._hostsConfigSnapshot() !== sent;
       // Capture the previous id→_uid map BEFORE replacing the
       // array. Server-side rows don't carry `_uid` (it's a
       // client-only key), so a naive replace would strip every
@@ -1620,40 +1712,24 @@ export default {
       // the previous one when the id matches; mint fresh otherwise).
       for (const row of savedRows) {
         row.webmin_url = webminAliases[row.id] || '';
-        if (!row.ssh || typeof row.ssh !== 'object') {
-          row.ssh = {};
-        }
-        // Re-hydrate the virtual textarea string fields from the
-        // backend-cleaned arrays. The POST response REPLACES hostsConfig
-        // with fresh rows carrying http_probe.urls / snmp.exclude_mounts
-        // but NOT the urls_text / exclude_mounts_text the <textarea>
-        // x-models bind to (those are client-only virtual fields that
-        // only loadHostsConfig() stamped). Without this, a saved row's
-        // URLs (correctly persisted server-side) VANISH from the textarea
-        // immediately after Save — operator-reported "probe URLs cleared
-        // on save". Mirror the loadHostsConfig hydration so both
-        // row-build paths produce the same in-memory shape.
-        if (!row.http_probe || typeof row.http_probe !== 'object') {
-          row.http_probe = {};
-        }
-        row.http_probe.urls_text = Array.isArray(row.http_probe.urls)
-          ? row.http_probe.urls.join('\n')
-          : (typeof row.http_probe.urls_text === 'string' ? row.http_probe.urls_text : '');
-        // Same re-derivation for the accepted-status-codes CSV string so
-        // the field doesn't clear after Save (mirrors the urls_text fix).
-        row.http_probe.accepted_status_codes_text = Array.isArray(row.http_probe.accepted_status_codes)
-          ? row.http_probe.accepted_status_codes.join(',')
-          : (typeof row.http_probe.accepted_status_codes_text === 'string' ? row.http_probe.accepted_status_codes_text : '');
-        if (!row.snmp || typeof row.snmp !== 'object') {
-          row.snmp = {};
-        }
-        row.snmp.exclude_mounts_text = Array.isArray(row.snmp.exclude_mounts)
-          ? row.snmp.exclude_mounts.join('\n')
-          : (typeof row.snmp.exclude_mounts_text === 'string' ? row.snmp.exclude_mounts_text : '');
+        this._hydrateHostsConfigRow(row);
         row._uid = oldUidById[row.id] || this._mintRowUid();
         row._origId = row.id;
       }
-      this.hostsConfig = savedRows;
+      if (editedMeanwhile) {
+        // Keep the rows as they are on screen; only note which of them
+        // are stored now. The list stays marked as unsaved.
+        for (const row of (this.hostsConfig || [])) {
+          const storedAs = row && sentIds.get(row._uid);
+          if (storedAs) {
+            row._origId = storedAs;
+            row._fromFile = false;
+            row._portScanEdited = false;
+          }
+        }
+      } else {
+        this.hostsConfig = savedRows;
+      }
       // Invalidate the filtered-list cache: the
       // cache key is `filter + length + order.length`, which DOESN'T
       // change when the array elements are replaced via `=`. Without
@@ -1668,31 +1744,53 @@ export default {
       this._filteredHostsConfigCache.key = '';
       this._filteredHostsConfigCache.value = null;
       this.rebuildHostsConfigOrder();
-      this._revealHostsConfigRow(followUid);
+      if (!editedMeanwhile) {
+        this._revealHostsConfigRow(followUid);
+      }
       // Persist the derived webmin_aliases in settings so the probe
       // pipeline can read it next gather — ONLY when they changed. This
       // POST used to run on every Save: a second full settings write
       // inside the Save spinner, server-side cache resets, and a
       // settings reload in every other open tab, for a map that almost
       // never changes.
-      if (!this._sameWebminAliases(webminAliases, this.settings && this.settings.webmin_aliases)) {
-        await fetch('/api/settings', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({webmin_aliases: webminAliases}),
-        }).catch(() => {
-        });
+      // Without the settings the rows' addresses were never filled in, so
+      // what was collected here would erase the stored ones.
+      let webminError = '';
+      if (!this.settingsLoaded && Object.keys(webminAliases).length) {
+        webminError = this.t('admin_hosts.webmin_settings_not_loaded');
+      } else if (this.settingsLoaded && !this._sameWebminAliases(webminAliases, this.settings.webmin_aliases)) {
+        try {
+          const w = await fetch('/api/settings', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({webmin_aliases: webminAliases}),
+          });
+          if (!w.ok) {
+            throw new Error(await this.fmtResponseError(w));
+          }
+          this.settings.webmin_aliases = webminAliases;
+        } catch (err) {
+          webminError = err.message;
+        }
       }
-      if (this.settings) {
-        this.settings.webmin_aliases = webminAliases;
+      if (webminError) {
+        // The hosts are stored, their Webmin addresses are not. Staying
+        // unsaved keeps Save available for another try.
+        this.hostsConfigDirty = true;
+        this.showToast(this.t('admin_hosts.webmin_save_failed', {error: webminError}), 'error');
+      } else if (editedMeanwhile) {
+        this._hostsConfigBaseline = sent;
+        this.hostsConfigDirty = true;
+        this.showToast(this.t('admin_hosts.saved_edits_pending', {count: d.count}), 'info');
+      } else {
+        this.hostsConfigDirty = false;
+        // Re-capture baseline AFTER the save's post-processing
+        // (per-row uid reseeding + sub-field normalisation) so a
+        // subsequent mutation diffs against the just-saved shape —
+        // not the previous-pre-save baseline.
+        this._captureHostsConfigBaseline();
+        this.showToast(this.t('admin_hosts.saved_n', {count: d.count}), 'success');
       }
-      this.hostsConfigDirty = false;
-      // Re-capture baseline AFTER the save's post-processing
-      // (per-row uid reseeding + sub-field normalisation) so a
-      // subsequent mutation diffs against the just-saved shape —
-      // not the previous-pre-save baseline.
-      this._captureHostsConfigBaseline();
-      this.showToast(this.t('admin_hosts.saved_n', {count: d.count}), 'success');
       // Refresh the Hosts tab data unconditionally — was previously
       // gated on ``this.view === 'hosts'`` so an Admin → Hosts save
       // followed by switching to the Hosts page rendered with a

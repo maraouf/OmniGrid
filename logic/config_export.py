@@ -30,11 +30,12 @@ What's NOT in the snapshot (intentional)
 
 Secrets
 ───────
-Every settings key whose name ends with one of the canonical secret
-suffixes (`_password`, `_token`, `_api_key`, `_secret`, `_private_key`,
-`_passphrase`) is REDACTED to the literal string ``"__OMITTED__"`` in
-the export. On import, redacted entries are SKIPPED — the existing
-DB value is preserved. This lets operators commit the snapshot to a
+Every setting whose name ends in a secret suffix (``_SECRET_SUFFIXES``) is
+REDACTED to the literal string ``"__OMITTED__"`` in the export, and so is
+every field with such a name INSIDE a JSON setting (an app's API key in
+``hosts_config``, a registry password). On import a redacted value keeps
+what the database already holds; inside a list the entry is found by its
+id / host / app, not by its position. This lets operators commit the snapshot to a
 private git repo without leaking credentials, AND lets a restore
 re-apply non-secret config without disturbing the operator's secret
 material.
@@ -129,8 +130,9 @@ safe_path = _safe_path
 # writes the literal sentinel below in place of the value; the import
 # treats the sentinel as "preserve existing DB value, don't touch".
 _SECRET_SUFFIXES: tuple[str, ...] = (
-    "_password", "_token", "_api_key", "_secret",
-    "_private_key", "_passphrase",
+    "password", "token", "api_key", "secret", "private_key", "passphrase",
+    # SNMP credentials and a Docker node's client key.
+    "community", "auth_key", "priv_key", "tls_key",
 )
 _REDACTION_SENTINEL = "__OMITTED__"
 
@@ -141,6 +143,60 @@ def _is_secret_key(key: str) -> bool:
         return False
     s = key.lower()
     return any(s.endswith(suffix) for suffix in _SECRET_SUFFIXES)
+
+
+def _redact(value):
+    """A copy of a parsed JSON value with every secret field blanked out."""
+    if isinstance(value, dict):
+        return {k: (_REDACTION_SENTINEL if v and _is_secret_key(k) and not isinstance(v, bool)
+                    else _redact(v)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact(v) for v in value]
+    return value
+
+
+def _parse_container(value):
+    """The dict / list held in a settings string, or None for a plain value."""
+    if not isinstance(value, str) or value.lstrip()[:1] not in ("[", "{"):
+        return None
+    try:
+        parsed = json.loads(value)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, (dict, list)) else None
+
+
+def _entry_key(entry):
+    """What identifies one entry of a settings list."""
+    if not isinstance(entry, dict):
+        return None
+    for field in ("id", "host"):
+        if entry.get(field):
+            return field, str(entry[field])
+    return "app", str(entry.get("catalog_id") or ""), str(entry.get("name") or ""), str(entry.get("url") or "")
+
+
+def _keep_secrets(new, current, missing: list):
+    """Put the stored secrets back into a redacted value. Names every secret
+    that has no stored counterpart in ``missing`` and leaves it empty."""
+    if isinstance(new, dict):
+        have = current if isinstance(current, dict) else {}
+        out = {}
+        for k, v in new.items():
+            if v == _REDACTION_SENTINEL:
+                v = have.get(k) or ""
+                if not v:
+                    missing.append(k)
+            else:
+                v = _keep_secrets(v, have.get(k), missing)
+            out[k] = v
+        return out
+    if isinstance(new, list):
+        by_key = {}
+        for entry in (current if isinstance(current, list) else []):
+            by_key.setdefault(_entry_key(entry), entry)
+        return [_keep_secrets(v, by_key.get(_entry_key(v)), missing) for v in new]
+    return new
 
 
 # ----- Build snapshot -------------------------------------------------------
@@ -185,7 +241,10 @@ def build_snapshot() -> dict:
             if _is_secret_key(key):
                 settings_out[key] = _REDACTION_SENTINEL
             else:
-                settings_out[key] = val
+                parsed = _parse_container(val)
+                safe = _redact(parsed) if parsed is not None else None
+                # Untouched values keep their exact stored text.
+                settings_out[key] = val if safe == parsed else json.dumps(safe)
         snap["settings"] = dict(sorted(settings_out.items()))
 
         # ----- schedules ------------------------------------------------
@@ -225,7 +284,8 @@ def apply_snapshot(payload: dict) -> SnapshotApplyResult:
     Semantics:
       - ``settings``: per-key UPSERT. Redacted entries (sentinel
         ``__OMITTED__``) are SKIPPED — the existing value is preserved.
-      - ``schedules``: REPLACE-ALL. Drop every row, re-insert from the
+      - ``schedules``: REPLACE-ALL, when the snapshot has the key at all (a
+        hand-trimmed file must not delete what it doesn't mention). Drop every row, re-insert from the
         snapshot. Schedules are operator-named and the snapshot is the
         whole truth — partial overlays would leave stale rows the
         operator would have to hunt.
@@ -276,6 +336,17 @@ def apply_snapshot(payload: dict) -> SnapshotApplyResult:
                 value_str = json.dumps(value, separators=(",", ":"))
             else:
                 value_str = str(value)
+            if _REDACTION_SENTINEL in value_str:
+                parsed = _parse_container(value_str)
+                if parsed is not None:
+                    row = c.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+                    missing: list = []
+                    value_str = json.dumps(_keep_secrets(
+                        parsed, _parse_container(row["value"]) if row else None, missing))
+                    if missing:
+                        result["warnings"].append(
+                            f"settings: {key}: {len(missing)} secret(s) were not in the file or "
+                            f"here and must be entered again")
             c.execute(
                 "INSERT INTO settings(key, value) VALUES (?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -284,7 +355,8 @@ def apply_snapshot(payload: dict) -> SnapshotApplyResult:
             result["settings_applied"] += 1
 
         # ----- schedules (replace-all) ---------------------------------
-        c.execute("DELETE FROM schedules")
+        if "schedules" in payload:
+            c.execute("DELETE FROM schedules")
         now = int(time.time())
         for s in schedules:
             if not isinstance(s, dict):
@@ -327,7 +399,8 @@ def apply_snapshot(payload: dict) -> SnapshotApplyResult:
 
         # ----- ai_memory (replace-all) ---------------------------------
         try:
-            c.execute("DELETE FROM ai_memory")
+            if "ai_memory" in payload:
+                c.execute("DELETE FROM ai_memory")
         except sqlite3.OperationalError:
             # Table doesn't exist yet — nothing to clear, the inserts
             # below will likely also fail (caught + reported per-row).
@@ -354,6 +427,8 @@ def apply_snapshot(payload: dict) -> SnapshotApplyResult:
                 result["warnings"].append(f"ai_memory: insert failed: {e}")
                 break  # Table missing — no point continuing.
 
+    from logic.cache_reset import drop_all_caches
+    drop_all_caches()
     return result
 
 

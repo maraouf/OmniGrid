@@ -52,8 +52,9 @@ in :data:`NOTIFY_PLACEHOLDERS` (curated whitelist) — see
 import asyncio
 import json
 import time
+from datetime import datetime
 from urllib.parse import quote
-from typing import Optional
+from typing import Any, Awaitable, Callable, Optional
 
 import httpx
 
@@ -484,6 +485,22 @@ def _unplaceable_message(service: str, err: str, running: int) -> str:
             f"placement constraints and resource reservations against the nodes.{serving}")
 
 
+# How Swarm says it stopped a rollout, and what to tell the operator.
+_HALTED_ROLLOUT = {
+    "paused": "Swarm paused the update after a task failed",
+    "rollback_completed": "The new version failed and Swarm rolled back to the previous one",
+    "rollback_paused": "The new version failed and Swarm could not finish rolling back",
+}
+
+
+def _docker_ts(value) -> float:
+    """Epoch seconds of a Docker timestamp; 0.0 when absent or unreadable."""
+    try:
+        return datetime.fromisoformat(str(value)[:19] + "+00:00").timestamp()
+    except ValueError:
+        return 0.0
+
+
 async def _await_stack_convergence(
     client: httpx.AsyncClient, stack: dict, op: "Operation",
 ) -> Optional[str]:
@@ -500,8 +517,9 @@ async def _await_stack_convergence(
 
     Convergence signal: for every service whose
     ``com.docker.stack.namespace`` label matches this stack's name,
-    check ``UpdateStatus.State``. While ANY shows ``"updating"``, keep
-    polling. Two consecutive clean polls debounce against the brief gap
+    check ``UpdateStatus.State``. While ANY shows ``"updating"`` (or a
+    rollback under way), keep polling; one that Swarm paused or rolled back
+    during this op is a failure at once. Two consecutive clean polls debounce against the brief gap
     between services in a multi-service stack rolling one at a time.
 
     Polling cadence + timeout are operator-tunable via
@@ -534,6 +552,7 @@ async def _await_stack_convergence(
     # scheduler's brief gap while an old task releases its slot.
     running_by_svc: dict[str, int] = {}
     unplaceable_prev: dict[str, str] = {}
+    seen_updating: set[str] = set()
     op.log(f"Waiting for stack convergence (timeout={timeout_s:g}s, poll={poll_s:g}s)…")
     op.set_phase("waiting", stack_name)
     while time.time() < deadline:
@@ -571,10 +590,20 @@ async def _await_stack_convergence(
             in_stack_count += 1
             us = svc.get("UpdateStatus") or {}
             state = (us.get("State") or "").strip().lower()
-            if state == "updating":
+            svc_name = (spec.get("Name") or "").strip()
+            svc_msg = (us.get("Message") or "").strip()
+            if state in _HALTED_ROLLOUT and (
+                svc_name in seen_updating or _docker_ts(us.get("StartedAt")) >= op.started - 30
+            ):
+                # Swarm gave up on THIS update. An older "paused" that the
+                # redeploy didn't touch is not this op's failure.
+                running, _ = await _rollout_task_state(client, str(svc.get("ID") or ""))
+                counts = {svc_name: running} if running >= 0 else {}
+                return (f"{_HALTED_ROLLOUT[state]}: {svc_name}" + (f" ({svc_msg[:200]})" if svc_msg else "")
+                        + (f". {_serving_note([(svc_name, svc_msg)], counts)}" if state == "paused" else "."))
+            if state in ("updating", "rollback_started"):
                 any_updating = True
-                svc_name = (spec.get("Name") or "").strip()
-                svc_msg = (us.get("Message") or "").strip()
+                seen_updating.add(svc_name)
                 if svc_name:
                     stuck_services.append((svc_name, svc_msg))
                     if svc.get("ID"):
@@ -1489,98 +1518,134 @@ def _extract_container_create_inputs(
     return cfg, host_cfg, networks, first_network_name, extra_networks, networking_config
 
 
+async def _swap_container(
+    call: Callable[..., Awaitable[tuple[int, Any, str]]], op: "Operation", *,
+    container_id: str, old_name: str,
+    cfg: dict, host_cfg: dict, networking_config: dict, extra_networks: list,
+    log_prefix: str = "",
+) -> str:
+    """Replace a container with one built from ``cfg`` / ``host_cfg`` and
+    return the new container's id.
+
+    The old container is renamed and stopped, and removed only once the new
+    one is running. If anything fails before that, the half-made one is
+    deleted and the old one gets its name back and is started again, so a
+    refused create no longer leaves nothing running.
+
+    ``call(method, path, body)`` performs one Docker API request and returns
+    ``(status, json, body snippet)``; it hides whether Portainer or a direct
+    connection carries it. ``Hostname`` is left out of the create request
+    because the old one is the old container's id.
+    """
+    pfx = log_prefix
+    aside = f"{old_name}-old-{container_id[:12]}"
+    op.set_phase("swapping", old_name)
+    st, _j, snip = await call("POST", f"/containers/{container_id}/rename?name={quote(aside, safe='')}")
+    # 404: already gone, so there is nothing to keep or put back.
+    gone = st == 404
+    if st >= 400 and not gone:
+        raise RuntimeError(f"rename HTTP {st}: {snip[:300]}")
+    new_id = ""
+    try:
+        if not gone:
+            op.log(f"{pfx}Stopping old container…")
+            st, _j, snip = await call("POST", f"/containers/{container_id}/stop?t=10")
+            # 304 = already stopped.
+            if st >= 400 and st != 404:
+                raise RuntimeError(f"stop HTTP {st}: {snip[:300]}")
+        op.log(f"{pfx}Creating new container '{old_name}'…")
+        st, created, snip = await call(
+            "POST", f"/containers/create?name={quote(old_name, safe='')}",
+            {**{k: v for k, v in cfg.items() if k != "Hostname"},
+             "HostConfig": host_cfg, "NetworkingConfig": networking_config})
+        if st >= 400:
+            raise RuntimeError(f"create HTTP {st}: {snip[:300]}")
+        new_id = (created.get("Id") or "") if isinstance(created, dict) else ""
+        if not new_id:
+            raise RuntimeError("create returned no container Id")
+        op.log(f"{pfx}Created {new_id[:12]}")
+        for net_name, endpoint in extra_networks:
+            st, _j, snip = await call(
+                "POST", f"/networks/{quote(str(net_name), safe='')}/connect",
+                {"Container": new_id, "EndpointConfig": endpoint or {}})
+            if st >= 400:
+                op.log(f"{pfx}warn: network connect '{net_name}' HTTP {st}: {snip[:200]}", "warning")
+        op.log(f"{pfx}Starting new container…")
+        st, _j, snip = await call("POST", f"/containers/{new_id}/start")
+        if st >= 400:
+            raise RuntimeError(f"start HTTP {st}: {snip[:300]}")
+    except (Exception, asyncio.CancelledError):
+        if not gone:
+            await _put_container_back(call, op, container_id=container_id,
+                                      old_name=old_name, new_id=new_id, log_prefix=pfx)
+        raise
+    if not gone:
+        op.log(f"{pfx}Removing old container…")
+        try:
+            st, _j, snip = await call("DELETE", f"/containers/{container_id}?force=true&v=false")
+        except Exception as e:  # noqa: BLE001 — the new container is already serving
+            st, snip = 599, str(e)
+        if st >= 400 and st != 404:
+            op.log(f"{pfx}warn: the old container is still there as '{aside}' "
+                   f"(HTTP {st}: {snip[:200]}); remove it by hand", "warning")
+    return new_id
+
+
+async def _put_container_back(
+    call: Callable[..., Awaitable[tuple[int, Any, str]]], op: "Operation", *,
+    container_id: str, old_name: str, new_id: str, log_prefix: str,
+) -> None:
+    """Undo a failed swap: drop the new container, restore and start the old.
+
+    Never raises; the failure that led here is the one to report.
+    """
+    try:
+        if not new_id:
+            # A create whose answer never arrived may still have worked, and
+            # what it made holds the name. It was never started, which tells
+            # it apart from anything else that could be called this.
+            st, found, _s = await call("GET", f"/containers/{quote(old_name, safe='')}/json")
+            if st < 400 and isinstance(found, dict) and not (found.get("State") or {}).get("Running"):
+                new_id = str(found.get("Id") or "")
+        if new_id and new_id != container_id:
+            await call("DELETE", f"/containers/{new_id}?force=true&v=false")
+        named, _j, _s = await call("POST", f"/containers/{container_id}/rename?name={quote(old_name, safe='')}")
+        st, _j, snip = await call("POST", f"/containers/{container_id}/start")
+    except Exception as e:  # noqa: BLE001
+        named, st, snip = 0, 599, str(e)
+    if st >= 400:
+        op.log(f"{log_prefix}The old container could not be started again "
+               f"(HTTP {st}: {snip[:200]}). Start {container_id[:12]} by hand.", "error")
+    elif named >= 400:
+        op.log(f"{log_prefix}The old container is running again, but could not get its name back "
+               f"(HTTP {named}). Rename {container_id[:12]} to '{old_name}' by hand.", "error")
+    else:
+        op.log(f"{log_prefix}The old container is running again under its own name", "warning")
+
+
 async def _stop_remove_create_connect_start(
     client: httpx.AsyncClient, op: "Operation", *,
     node: Optional[str], container_id: str, old_name: str,
     cfg: dict, host_cfg: dict, networking_config: dict, extra_networks: list,
     log_prefix: str = "",
 ) -> str:
-    """Stop the old container, remove it, create a new one from
-    ``cfg`` / ``host_cfg`` / ``networking_config``, reconnect any
-    ``extra_networks`` post-create, then start. Returns the new
-    container's id.
-
-    ``log_prefix`` is prepended to every operator-visible log line so
-    the manual-fallback path can keep its `[fallback] ` prefix; the
-    retag path passes the empty string. Stop / remove tolerate 304 +
-    404 (already-stopped / already-gone) — only 5xx fails.
-    `Hostname` is stripped from the create payload because Docker
-    rejects re-using the old container's id-hostname; the new
-    container picks one up from its own id."""
-    pfx = log_prefix
-    # ---- Stop the old container --------------------------------------
-    op.set_phase("swapping", old_name)
-    op.log(f"{pfx}Stopping old container…")
-    r = await client.post(
-        f"{portainer.PORTAINER_URL}/api/endpoints/"
-        f"{portainer.PORTAINER_ENDPOINT_ID}"
-        f"/docker/containers/{container_id}/stop?t=10",
-        headers=portainer.headers(agent_target=node),
-    )
-    # 304 = already stopped, OK; 404 = already gone, OK; >= 500 fails.
-    if r.status_code >= 500:
-        raise RuntimeError(f"stop HTTP {r.status_code}: {r.text[:300]}")
-
-    # ---- Remove the old container ------------------------------------
-    op.log(f"{pfx}Removing old container…")
-    r = await client.delete(
-        f"{portainer.PORTAINER_URL}/api/endpoints/"
-        f"{portainer.PORTAINER_ENDPOINT_ID}"
-        f"/docker/containers/{container_id}?force=true&v=false",
-        headers=portainer.headers(agent_target=node),
-    )
-    if r.status_code >= 500:
-        raise RuntimeError(f"remove HTTP {r.status_code}: {r.text[:300]}")
-
-    # ---- Create new ---------------------------------------------------
-    create_body = {
-        **{k: v for k, v in cfg.items() if k != "Hostname"},
-        "HostConfig": host_cfg,
-        "NetworkingConfig": networking_config,
-    }
-    op.log(f"{pfx}Creating new container '{old_name}'…")
-    r = await client.post(
-        f"{portainer.PORTAINER_URL}/api/endpoints/"
-        f"{portainer.PORTAINER_ENDPOINT_ID}"
-        f"/docker/containers/create?name={old_name}",
-        headers=portainer.headers(agent_target=node),
-        json=create_body,
-    )
-    if r.status_code >= 400:
-        raise RuntimeError(f"create HTTP {r.status_code}: {r.text[:300]}")
-    new_container_id = (r.json() or {}).get("Id") or ""
-    if not new_container_id:
-        raise RuntimeError("create returned no container Id")
-    op.log(f"{pfx}Created {new_container_id[:12]}")
-
-    # ---- Reconnect extra networks ------------------------------------
-    for net_name, endpoint in extra_networks:
-        connect_body = {
-            "Container": new_container_id,
-            "EndpointConfig": endpoint or {},
-        }
-        r = await client.post(
+    """``_swap_container`` through Portainer, aimed at the container's node."""
+    async def call(method: str, path: str, body: Optional[dict] = None) -> tuple[int, Any, str]:
+        r = await client.request(
+            method,
             f"{portainer.PORTAINER_URL}/api/endpoints/"
-            f"{portainer.PORTAINER_ENDPOINT_ID}"
-            f"/docker/networks/{net_name}/connect",
-            headers=portainer.headers(agent_target=node),
-            json=connect_body,
-        )
-        if r.status_code >= 400:
-            op.log(f"{pfx}warn: network connect '{net_name}' "
-                   f"HTTP {r.status_code}: {r.text[:200]}", "warning")
+            f"{portainer.PORTAINER_ENDPOINT_ID}/docker{path}",
+            headers=portainer.headers(agent_target=node), json=body)
+        try:
+            data = r.json()
+        except ValueError:
+            data = None
+        return r.status_code, data, r.text[:300]
 
-    # ---- Start --------------------------------------------------------
-    op.log(f"{pfx}Starting new container…")
-    r = await client.post(
-        f"{portainer.PORTAINER_URL}/api/endpoints/"
-        f"{portainer.PORTAINER_ENDPOINT_ID}"
-        f"/docker/containers/{new_container_id}/start",
-        headers=portainer.headers(agent_target=node),
-    )
-    if r.status_code >= 400:
-        raise RuntimeError(f"start HTTP {r.status_code}: {r.text[:300]}")
-    return new_container_id
+    return await _swap_container(
+        call, op, container_id=container_id, old_name=old_name, cfg=cfg,
+        host_cfg=host_cfg, networking_config=networking_config,
+        extra_networks=extra_networks, log_prefix=log_prefix)
 
 
 def _bump_force_update(svc: dict, op: "Operation") -> tuple[dict, int]:
@@ -1797,37 +1862,10 @@ async def _recreate_container_direct(op: Operation, container_id: str, node: dic
         await image_pull.ensure_image_direct(cli, op, target_image_ref)
         cfg, host_cfg, _n, _f, extra_networks, networking_config = (
             _extract_container_create_inputs(inspect, target_image_ref))
-        op.set_phase("swapping", old_name)
-        op.log("[direct] Stopping old container…")
-        st, _b, snip = await cli.post(f"/containers/{container_id}/stop?t=10")
-        if st >= 500:
-            raise RuntimeError(f"stop HTTP {st}: {snip[:200]}")
-        op.log("[direct] Removing old container…")
-        st, _b, snip = await cli.delete(f"/containers/{container_id}?force=true&v=false")
-        if st >= 500:
-            raise RuntimeError(f"remove HTTP {st}: {snip[:200]}")
-        create_body = {**{k: v for k, v in cfg.items() if k != "Hostname"},
-                       "HostConfig": host_cfg, "NetworkingConfig": networking_config}
-        op.log(f"[direct] Creating new container '{old_name}'…")
-        st, created, snip = await cli.post(
-            f"/containers/create?name={quote(old_name, safe='')}", create_body)
-        if st >= 400:
-            raise RuntimeError(f"create HTTP {st}: {snip[:200]}")
-        new_id = (created.get("Id") or "") if isinstance(created, dict) else ""
-        if not new_id:
-            raise RuntimeError("create returned no container Id")
-        op.log(f"[direct] Created {new_id[:12]}")
-        for net_name, endpoint in extra_networks:
-            st, _b, snip = await cli.post(
-                f"/networks/{quote(str(net_name), safe='')}/connect",
-                {"Container": new_id, "EndpointConfig": endpoint or {}})
-            if st >= 400:
-                op.log(f"[direct] warn: network connect '{net_name}' "
-                       f"HTTP {st}: {snip[:150]}", "warning")
-        op.log("[direct] Starting new container…")
-        st, _b, snip = await cli.post(f"/containers/{new_id}/start")
-        if st >= 400:
-            raise RuntimeError(f"start HTTP {st}: {snip[:200]}")
+        await _swap_container(
+            cli.request, op, container_id=container_id, old_name=old_name,
+            cfg=cfg, host_cfg=host_cfg, networking_config=networking_config,
+            extra_networks=extra_networks, log_prefix="[direct] ")
 
 
 def _retag_image_string(
@@ -2628,6 +2666,8 @@ async def do_prune_node(op: Operation, hostname: str) -> dict:
         "containers": 0, "images": 0, "networks": 0, "volumes": 0,
         "space_reclaimed": 0,  # bytes
     }
+    steps: list[str] = []
+    failed: list[str] = []
     try:
         op.log(f"Starting docker prune on node '{hostname}' "
                "(stopped containers, dangling images, unused networks + volumes, build cache)")
@@ -2640,9 +2680,11 @@ async def do_prune_node(op: Operation, hostname: str) -> dict:
                 one failing sub-call (e.g. volumes/prune with nothing
                 eligible) shouldn't abort the rest of the pass.
                 """
+                steps.append(label)
                 try:
                     r = await client.post(f"{portainer.PORTAINER_URL}{path}", headers=h)
                     if r.status_code >= 400:
+                        failed.append(f"{label} (HTTP {r.status_code})")
                         op.log(f"{label}: HTTP {r.status_code} — {r.text[:200]}", "error")
                         return
                     j = r.json() if r.content else {}
@@ -2660,6 +2702,7 @@ async def do_prune_node(op: Operation, hostname: str) -> dict:
                     totals["space_reclaimed"] += reclaimed
                     op.log(f"{label}: removed {deleted}, reclaimed {reclaimed:,} B")
                 except (httpx.HTTPError, OSError, ValueError, KeyError) as prune_err:
+                    failed.append(f"{label} ({type(prune_err).__name__})")
                     op.log(f"{label}: {prune_err}", "error")
 
             # Order matches `docker system prune`: containers first (frees
@@ -2675,6 +2718,8 @@ async def do_prune_node(op: Operation, hostname: str) -> dict:
             await _prune(f"{ep}/volumes/prune", "volumes/prune (unused)", "volumes")
             await _prune(f"{ep}/build/prune", "builder/prune", None)
 
+        if len(failed) == len(steps):
+            raise RuntimeError("Nothing was pruned, every step failed: " + ", ".join(failed))
         op.done("success")
         await notify(
             f"🧹 Prune complete on {hostname}",
@@ -2682,8 +2727,9 @@ async def do_prune_node(op: Operation, hostname: str) -> dict:
             f"{totals['containers']} containers / "
             f"{totals['images']} images / "
             f"{totals['networks']} networks / "
-            f"{totals['volumes']} volumes",
-            "success",
+            f"{totals['volumes']} volumes"
+            + (f". These steps failed: {', '.join(failed)}" if failed else ""),
+            "warning" if failed else "success",
             event="prune_success", actor_username=op.actor,
             target_kind="host", target_id=hostname,
             metadata={"reclaimed_bytes": totals["space_reclaimed"], **totals},

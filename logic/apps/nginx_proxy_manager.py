@@ -173,8 +173,8 @@ def _totp_now(secret: str) -> str:
     if not s:
         return ""
     try:
-        import pyotp
-        return str(pyotp.TOTP(s).now())
+        from pyotp.totp import TOTP
+        return str(TOTP(s).now())
     except (ValueError, TypeError, ImportError):
         return ""
 

@@ -512,6 +512,22 @@ def _find_host_idx(hosts: list, host_id: str) -> int:
     return -1
 
 
+def _refuse_moved_chip(chip: Any, request: Request) -> None:
+    """409 when the caller meant another app than the one now at this position.
+
+    ``?chip=<ref>`` carries the ``chip_ref`` the page was showing. Removing an
+    app shifts every later one down, so a page loaded before that would
+    otherwise edit, run or remove its neighbour. Optional: a caller that
+    doesn't send it is served by position alone.
+    """
+    from logic.service_catalog import chip_ref
+    expected = (request.query_params.get("chip") or "").strip()
+    if expected and expected != chip_ref(chip):
+        raise HTTPException(
+            409, "This app has moved or was removed since the page was loaded. "
+                 "Refresh the list and try again.")
+
+
 # noinspection DuplicatedCode
 @app.patch("/api/services/{host_id}/{service_idx}")
 async def api_service_edit(host_id: str, service_idx: int, payload: dict[str, Any],
@@ -534,6 +550,7 @@ async def api_service_edit(host_id: str, service_idx: int, payload: dict[str, An
     chip = chips[service_idx]
     if not isinstance(chip, dict):
         raise HTTPException(400, "service entry malformed")
+    _refuse_moved_chip(chip, request)
     if "name" in payload:
         v = (payload.get("name") or "").strip()
         chip["name"] = v[:64] if v else ""
@@ -635,7 +652,8 @@ async def api_service_edit(host_id: str, service_idx: int, payload: dict[str, An
         if v:
             chip["tmdb_api_key"] = v[:512]
         # blank → keep current (no pop).
-    for _tf in ("tmdb_base_url", "tmdb_image_base_url"):
+    # `standby_gateways` is OPNsense's list of failover gateway names.
+    for _tf in ("tmdb_base_url", "tmdb_image_base_url", "standby_gateways"):
         if _tf in payload:
             v = (payload.get(_tf) or "").strip()
             if v:
@@ -749,7 +767,8 @@ async def api_service_edit(host_id: str, service_idx: int, payload: dict[str, An
     if fi >= 0:
         svcs = fresh[fi].get("services") or []
         if 0 <= service_idx < len(svcs) and isinstance(svcs[service_idx], dict):
-            out_chip = svcs[service_idx]
+            from main_pkg.hosts_routes import mask_chip_secrets
+            out_chip = mask_chip_secrets(svcs[service_idx])
     return {"ok": True, "host_id": host_id, "service_idx": service_idx, "chip": out_chip}
 
 
@@ -837,9 +856,12 @@ async def api_service_test_credential(host_id: str, service_idx: int,
     400 ("no test path for this app"). Audited via the standard
     ``services_test`` op_type so the operator can trace probe
     attempts in History."""
+    from logic.service_catalog import chip_ref
     host_row, chip, mod = _resolve_chip_app_module(host_id, service_idx)
     if mod is None or not hasattr(mod, "test_credential"):
         raise HTTPException(400, "no test path for this app")
+    _refuse_moved_chip(chip, request)
+    tested_ref = chip_ref(chip)
     candidate_key = (payload.get("api_key") or "").strip()
     # Overlay the LIVE editor URL (when the operator typed / changed the
     # instance URL but hasn't saved yet) onto a chip copy so the per-app
@@ -879,7 +901,10 @@ async def api_service_test_credential(host_id: str, service_idx: int,
             if tidx >= 0:
                 svcs = hosts[tidx].get("services") or []
                 if (isinstance(svcs, list) and 0 <= service_idx < len(svcs)
-                    and isinstance(svcs[service_idx], dict)):
+                    and isinstance(svcs[service_idx], dict)
+                    # The probe was awaited; an app removed meanwhile
+                    # shifts the list under this position.
+                    and chip_ref(svcs[service_idx]) == tested_ref):
                     svcs[service_idx]["last_test_ok_ts"] = int(_time.time())
                     _persist_host_services(hosts, tidx, svcs)
         except Exception:  # noqa: BLE001
@@ -1045,8 +1070,7 @@ async def api_service_image_proxy(host_id: str, service_idx: int,
     _hit = await asyncio.to_thread(image_cache.get, url, _cache_tag)
     if _hit is not None:
         return Response(content=_hit[0], media_type=_hit[1],
-                        headers={"Cache-Control": "public, max-age=604800, immutable",
-                                 "X-OmniGrid-Cache": "hit"})
+                        headers=image_cache.image_headers("hit"))
     # Manual redirect loop (follow_redirects=False) so EACH hop's host is
     # re-validated before following — the module hook only validated hop 1, so a
     # 30x off an allowlisted host is otherwise an SSRF escape (a redirect to a LAN
@@ -1131,8 +1155,7 @@ async def api_service_image_proxy(host_id: str, service_idx: int,
         ctype = sniffed
     await asyncio.to_thread(image_cache.put, url, body, ctype, _cache_tag)
     return Response(content=body, media_type=ctype,
-                    headers={"Cache-Control": "public, max-age=604800, immutable",
-                             "X-OmniGrid-Cache": "miss"})
+                    headers=image_cache.image_headers("miss"))
 
 
 @app.post("/api/services/{host_id}/{service_idx}/skill/{skill_id}")
@@ -1155,6 +1178,7 @@ async def api_service_run_skill(host_id: str, service_idx: int, skill_id: str,
     print(f"[app_skill] INFO web skill request host={host_id} svc_idx={service_idx} "
           f"skill={skill_id} actor={_actor_from(request)}")
     host_row, chip, mod = _resolve_chip_app_module(host_id, service_idx)
+    _refuse_moved_chip(chip, request)
     if mod is None or not hasattr(mod, "run_skill"):
         print(f"[app_skill] warning: web skill skipped — no skills for app at "
               f"host={host_id} svc_idx={service_idx} (skill={skill_id})")
@@ -1178,11 +1202,13 @@ async def api_service_run_skill(host_id: str, service_idx: int, skill_id: str,
     # SweetAlert / fleet-card SweetAlert).
     skill_arg = ""
     skill_confirm = False
+    skill_poll = False
     try:
         _body = await request.json()
         if isinstance(_body, dict):
             skill_arg = str(_body.get("arg") or "").strip()[:512]
             skill_confirm = bool(_body.get("confirm"))
+            skill_poll = bool(_body.get("poll"))
     except (ValueError, TypeError, UnicodeDecodeError):
         skill_arg = ""
     # Defence-in-depth: a destructive skill (e.g. an *arr remove, an AdGuard /
@@ -1196,6 +1222,17 @@ async def api_service_run_skill(host_id: str, service_idx: int, skill_id: str,
         print(f"[app_skill] warning: web skill {skill_id!r} BLOCKED — destructive "
               f"skill needs confirm=true (host={host_id} svc_idx={service_idx})")
         raise HTTPException(409, f"destructive skill '{skill_id}' requires confirmation")
+
+    def _audit_skill(outcome: str) -> None:
+        with db_conn() as _c:
+            _ops_mod.write_admin_audit(
+                _c, "services_skill",
+                target_kind="host", target_name=host_id, target_id=host_id,
+                actor=_actor_from(request),
+                message=(f"Ran skill '{skill_id}' on service_idx={service_idx} "
+                         f"of {host_id} ({outcome})"),
+            )
+
     # Wall-clock budget UNDER the reverse-proxy proxy_read_timeout (same
     # rationale as the app-data route): a slow skill (e.g. a live status fetch
     # behind a stalled upstream) fails with OmniGrid's OWN logged 504 instead
@@ -1215,6 +1252,7 @@ async def api_service_run_skill(host_id: str, service_idx: int, skill_id: str,
               f"host={host_id} svc_idx={service_idx} budget={_budget:.0f}s "
               f"(upstream too slow — raised our own 504 before the reverse "
               f"proxy could emit an unlogged gateway timeout)")
+        _audit_skill(f"timed out after {_budget:.0f}s, it may still have run")
         raise HTTPException(
             504, f"skill '{skill_id}' exceeded {_budget:.0f}s budget")
     except ValueError as e:  # unknown skill id reaching the module
@@ -1229,14 +1267,10 @@ async def api_service_run_skill(host_id: str, service_idx: int, skill_id: str,
         result = {"ok": True}
     print(f"[app_skill] INFO web skill {skill_id!r} host={host_id} svc_idx={service_idx} "
           f"-> ok={result.get('ok')} detail={result.get('detail')}")
-    with db_conn() as _c:
-        _ops_mod.write_admin_audit(
-            _c, "services_skill",
-            target_kind="host", target_name=host_id, target_id=host_id,
-            actor=_actor_from(request),
-            message=(f"Ran skill '{skill_id}' on service_idx={service_idx} "
-                     f"of {host_id} (ok={result.get('ok')})"),
-        )
+    # The page re-checks a long run every few seconds; "still going" is not a
+    # new action. The first run and the final answer are both recorded.
+    if not (skill_poll and result.get("pending")):
+        _audit_skill(f"ok={result.get('ok')}")
     return result
 
 
@@ -1260,6 +1294,7 @@ async def api_service_unpin(host_id: str, service_idx: int, request: Request, _a
     chips = hosts[target_idx].get("services") or []
     if not isinstance(chips, list) or service_idx < 0 or service_idx >= len(chips):
         raise HTTPException(404, f"service_idx {service_idx} out of range for host {host_id}")
+    _refuse_moved_chip(chips[service_idx], request)
     removed = chips.pop(service_idx)
     removed_name = (removed.get("name") if isinstance(removed, dict) else None) or f"service_idx={service_idx}"
     _persist_host_services(hosts, target_idx, chips)
@@ -1287,13 +1322,14 @@ async def api_service_unpin(host_id: str, service_idx: int, request: Request, _a
 
 
 @app.get("/api/apps")
-async def api_apps_list(force: bool = False):
+async def api_apps_list(user: CurrentUser, force: bool = False):
     """Cross-host aggregate view, readable by any signed-in role (a read-only
     API token included — the same footing as the hosts and items reads, so a
     down app can be diagnosed without an admin session). Returns one row per
     distinct app (grouped by catalog_id or name) with every host that
     runs an instance + per-instance status. Credentials never appear in it:
-    per-instance secrets are reduced to ``*_set`` flags.
+    per-instance secrets are reduced to ``*_set`` flags, and the login names
+    are left out for anyone but an administrator.
 
     Served from a short-TTL (8s) cache in `list_apps()` so a burst of
     page loads / polls doesn't re-run the heavy `service_samples`
@@ -1320,6 +1356,10 @@ async def api_apps_list(force: bool = False):
     """
     from logic import service_catalog as _sc
     apps = await asyncio.to_thread(_sc.list_apps, force)
+    if user.role != "admin":
+        # Copies: the list is cached and shared with administrators.
+        apps = [{**a, "instances": [{k: v for k, v in i.items() if k != "username"}
+                                    for i in a.get("instances") or []]} for a in apps]
     return {"apps": apps}
 
 
@@ -1561,6 +1601,7 @@ async def api_service_probe_now(host_id: str, service_idx: int, request: Request
     chip = chips[service_idx]
     if not isinstance(chip, dict):
         raise HTTPException(400, "service entry malformed")
+    _refuse_moved_chip(chip, request)
     # Resolve the probe target via the SAME shared helper the lifespan
     # sampler + Apps debug endpoint use, so the manual probe-now path
     # can't drift from them (the address fallback + multi-port handling
@@ -2052,7 +2093,7 @@ async def api_item_diagnose(raw_id: str, _user: AuthedUser, tail: int = 200):
 
 
 @app.get("/api/services/{host_id}/{service_idx}/history")
-async def api_service_history(host_id: str, service_idx: int, *,
+def api_service_history(host_id: str, service_idx: int, *,
                               hours: int = 24,
                               port: Optional[int] = None,
                               _admin: AdminUser):

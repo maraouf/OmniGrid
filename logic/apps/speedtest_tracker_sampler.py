@@ -26,7 +26,7 @@ from typing import Any, Optional
 
 from logic import tuning as _tuning
 from logic.apps._common import resolve_sample_interval, sampler_instances
-from logic.db import db_conn, prune_rows_older_than
+from logic.db import WriteBatch, db_conn, prune_rows_older_than
 from logic.sampler_loop import lifespan_sampler_loop
 from logic.tuning import Tunable as _Tunable
 
@@ -98,13 +98,14 @@ async def _probe_one(host_id: str, service_idx: int,
     if not rows:
         return
     try:
-        with db_conn() as c:
+        with WriteBatch() as c:
             c.executemany(
                 "INSERT OR IGNORE INTO speedtest_samples "
                 "(ts, host_id, service_idx, download, upload, ping, jitter, "
                 "packet_loss) VALUES (?,?,?,?,?,?,?,?)",
                 rows,
             )
+        await asyncio.to_thread(c.apply)
     except Exception as e:  # noqa: BLE001
         print(f"[speedtest_sampler] write {host_id}#{service_idx} failed: {e}")
 

@@ -656,6 +656,26 @@ def _migration_008_relax_auth_source_check(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)")
 
 
+def _migration_009_drop_duplicate_ts_indexes(conn: sqlite3.Connection) -> None:
+    """Drop every plain ``(ts)`` index the table's own primary key repeats.
+
+    A ``PRIMARY KEY (ts, ...)`` already seeks a ``WHERE ts < ?``, so the extra
+    index only cost a write per sample. Decided from each table's real keys:
+    where the key starts with another column, or there is none, it stays.
+    """
+    tables = [r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
+    for table in tables:
+        key = sorted((r[5], r[1]) for r in conn.execute(f'PRAGMA table_info("{table}")') if r[5])
+        if not key or key[0][1] != "ts":
+            continue
+        for row in conn.execute(f'PRAGMA index_list("{table}")').fetchall():
+            name, unique, origin, partial = row[1], row[2], row[3], row[4]
+            columns = [r[2] for r in conn.execute(f'PRAGMA index_info("{name}")')]
+            if origin == "c" and not unique and not partial and columns == ["ts"]:
+                conn.execute(f'DROP INDEX "{name}"')
+
+
 MIGRATIONS: List[Tuple[int, str, MigrationFn]] = [
     (1, "flip_ssh_per_host_to_opt_in", _migration_001_flip_ssh_per_host_to_opt_in),
     (2, "split_provider_host_pk", _migration_002_split_provider_host_pk),
@@ -665,4 +685,5 @@ MIGRATIONS: List[Tuple[int, str, MigrationFn]] = [
     (6, "service_catalog_extras_opt_in", _migration_006_service_catalog_extras_opt_in),
     (7, "rename_user_location_keys", _migration_007_rename_user_location_keys),
     (8, "relax_auth_source_check", _migration_008_relax_auth_source_check),
+    (9, "drop_duplicate_ts_indexes", _migration_009_drop_duplicate_ts_indexes),
 ]

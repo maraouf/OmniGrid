@@ -1,6 +1,6 @@
 """Shared numeric-coercion helpers for INSERT-row builders.
 
-Dependency-free leaf module (imports only ``typing``) so every sampler /
+Dependency-free leaf module (standard library only) so every sampler /
 parser can import it without risking an import cycle. This is the
 consolidation of the previously per-module ``_safe_int`` / ``_safe_float``
 / ``_int_or_none`` / ``_float_or_none`` helpers that were duplicated
@@ -28,6 +28,7 @@ _safe_int``) so existing call sites don't change.
 """
 from __future__ import annotations
 
+import math
 from typing import Any, Optional
 
 
@@ -37,7 +38,7 @@ def safe_int(v: Any, default: int = 0) -> int:
         return default
     try:
         return int(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: infinity
         return default
 
 
@@ -46,9 +47,10 @@ def safe_float(v: Any, default: float = 0.0) -> float:
     if v is None:
         return default
     try:
-        return float(v)
+        n = float(v)
     except (TypeError, ValueError):
         return default
+    return n if math.isfinite(n) else default
 
 
 def int_or_none(v: Any) -> Optional[int]:
@@ -58,7 +60,7 @@ def int_or_none(v: Any) -> Optional[int]:
         return None
     try:
         return int(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: infinity
         return None
 
 
@@ -67,9 +69,10 @@ def float_or_none(v: Any) -> Optional[float]:
     if v is None:
         return None
     try:
-        return float(v)
+        n = float(v)
     except (TypeError, ValueError):
         return None
+    return n if math.isfinite(n) else None
 
 
 def as_list(v: Any) -> list:

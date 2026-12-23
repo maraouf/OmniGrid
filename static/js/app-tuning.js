@@ -847,7 +847,8 @@ export default {
     return JSON.stringify(out);
   },
   tuningDirty() {
-    return this._tuningBaseline !== this._tuningSnapshot();
+    // Nothing loaded yet means nothing edited yet.
+    return this.tuningLoaded && this._tuningBaseline !== this._tuningSnapshot();
   },
   // Operator-readable order: sort the tunable rows alphabetically
   // by their resolved (translated) label so the form scans like a

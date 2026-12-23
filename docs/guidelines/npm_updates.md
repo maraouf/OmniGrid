@@ -2,7 +2,8 @@
 
 ## How the front-end deps ship
 
-npm is used on the DEV MACHINE ONLY. The server never runs npm or node.
+npm is used on the DEV MACHINE ONLY. The server never runs npm or node. The CSS linter
+(Stylelint 18) needs Node 22.22, 24.15 or 26 and later; an older Node fails with a stack trace.
 
 - `package.json` + `package-lock.json` — committed, dev-only metadata (the deploy workflow excludes
   them from rsync).
@@ -34,10 +35,10 @@ Apprise-pings on findings — it is a passive monitor, no auto-fix.
 | `@tailwindcss/browser`        | v4.x    | Tailwind v4's in-browser JIT runtime. Replaces the retired v3 Play CDN.  |
 | `alpinejs`                    | 3.x     | Reactive SPA component framework.                                        |
 | `sweetalert2`                 | 11.x    | Confirm / prompt modals.                                                 |
-| `@xterm/xterm`                | 5.x     | Terminal renderer used by the SSH console drawer.                        |
+| `@xterm/xterm`                | 6.x     | Terminal renderer used by the SSH console drawer.                        |
 | `@xterm/addon-fit`            | 0.x     | xterm fit-to-container addon.                                            |
 | `@xterm/addon-web-links`      | 0.x     | xterm clickable-URL addon.                                               |
-| `qrcode-generator`            | 1.x     | TOTP enrolment QR code rendering (Settings → Security card).             |
+| `qrcode-generator`            | 2.x     | TOTP enrolment QR code rendering (Settings → Security card).             |
 | `flag-icons`                  | 7.x     | Country-flag SVGs for the Public-IP widget (built dynamically from the geolocated 2-letter country code). |
 
 When adding a new dep that needs serving, ALSO add its dist path to `_NPM_ALLOWED` in

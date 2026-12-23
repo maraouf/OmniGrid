@@ -362,7 +362,7 @@ def _prune_old_samples() -> int:
     cutoff = int(time.time() - days * 86400)
     try:
         # Chunked delete (writer lock released per chunk) instead of one big
-        # DELETE — same predicate, bounded lock-hold, seeks idx_host_http_samples_ts.
+        # DELETE — same predicate, bounded lock-hold, seeks the primary key.
         return prune_rows_older_than("host_http_samples", cutoff)
     except (sqlite3.Error, OSError) as e:
         print(f"[http_probe_sampler] prune skipped: {e}")

@@ -948,7 +948,7 @@ async def api_hosts_port_scan(
 
 
 @app.get("/api/history/port-scan/{scan_id}/ports")
-async def api_history_port_scan_ports(
+def api_history_port_scan_ports(
     scan_id: str,
     _admin: AdminUser,
 ):
@@ -1312,7 +1312,7 @@ def _shape_notification_row(r) -> dict:
 
 
 @app.get("/api/notifications")
-async def api_notifications_list(
+def api_notifications_list(
     limit: int = 50,
     offset: int = 0,
     unread_only: bool = False,
@@ -1420,26 +1420,32 @@ async def api_notifications_mark_read(
 async def api_notifications_mark_all_read(
     request: Request,
     _admin: AdminUser,
+    event: Optional[str] = None,
 ):
-    """Mark every unread notification as read. Returns the count that
-    was flipped so the SPA can show a "Marked N as read" toast and the
-    badge zeros out atomically.
+    """Mark every unread notification as read, or only those of one ``event``
+    type. Returns how many were flipped, for the "Marked N as read" toast, and
+    how many of any type are still unread, for the badge.
     """
     now = int(time.time())
     with db_conn() as c:
         cur = c.execute(
-            "UPDATE notifications SET read_at = ? WHERE read_at IS NULL", (now,),
+            "UPDATE notifications SET read_at = ? "
+            "WHERE read_at IS NULL AND (? IS NULL OR event = ?)", (now, event, event),
         )
         count = int(cur.rowcount or 0)
+        unread_count = int(c.execute(
+            "SELECT COUNT(*) AS n FROM notifications WHERE read_at IS NULL"
+        ).fetchone()["n"])
     try:
         _events.publish(
             "notification:read",
-            {"id": None, "read_at": now, "unread_count": 0, "bulk": True},
+            {"id": None, "read_at": now, "unread_count": unread_count, "bulk": True,
+             "event": event},
             client_id=_request_client_id(request),
         )
     except Exception as _e:  # noqa: BLE001
         print(f"[notify] read-all SSE publish dropped: {_e}")
-    return {"count": count, "unread_count": 0}
+    return {"count": count, "unread_count": unread_count}
 
 
 @app.delete("/api/notifications/{nid}")
@@ -2039,8 +2045,7 @@ async def api_image_proxy(url: str):
     _hit = await asyncio.to_thread(image_cache.get, url)
     if _hit is not None:
         return Response(content=_hit[0], media_type=_hit[1],
-                        headers={"Cache-Control": "public, max-age=604800, immutable",
-                                 "X-OmniGrid-Cache": "hit"})
+                        headers=image_cache.image_headers("hit"))
     # follow_redirects=False: TMDB serves images directly, and NOT following a
     # redirect keeps the host-allowlist airtight (a redirect off TMDB to an
     # internal host can't be followed + cached — SSRF defence-in-depth). The
@@ -2064,8 +2069,7 @@ async def api_image_proxy(url: str):
         raise HTTPException(413, "upstream image too large")
     await asyncio.to_thread(image_cache.put, url, body, ctype)
     return Response(content=body, media_type=ctype,
-                    headers={"Cache-Control": "public, max-age=604800, immutable",
-                             "X-OmniGrid-Cache": "miss"})
+                    headers=image_cache.image_headers("miss"))
 
 
 def _known_internal_favicon_hosts() -> set:
@@ -2122,6 +2126,7 @@ async def api_widget_favicon(url: str):
     from urllib.parse import urlsplit  # noqa: PLC0415
     from logic import url_safety as _us  # noqa: PLC0415
     from logic import favicon_cache as _fc  # noqa: PLC0415
+    from logic.image_cache import image_headers  # noqa: PLC0415
     u = (url or "").strip()
     if not _us.is_safe_http_url(u):
         raise HTTPException(400, "url must be an absolute http(s) URL")
@@ -2142,11 +2147,10 @@ async def api_widget_favicon(url: str):
         raise HTTPException(
             403, "refusing to fetch a favicon for a private/internal host that "
                  "isn't in your hosts list")
-    _hdr = {"Cache-Control": "public, max-age=604800, immutable"}
     hit = await asyncio.to_thread(_fc.get, u)
     if hit is not None:
         return Response(content=hit[0], media_type=hit[1],
-                        headers={**_hdr, "X-OmniGrid-Cache": "hit"})
+                        headers=image_headers("hit"))
     if await asyncio.to_thread(_fc.is_miss, u):
         raise HTTPException(404, "no favicon for this site")
     result = await _fc.fetch_favicon(u, allow_host=_allow)
@@ -2156,7 +2160,7 @@ async def api_widget_favicon(url: str):
     body, ctype = result
     await asyncio.to_thread(_fc.put, u, body, ctype)
     return Response(content=body, media_type=ctype,
-                    headers={**_hdr, "X-OmniGrid-Cache": "miss"})
+                    headers=image_headers("miss"))
 
 
 # noinspection PyTypeChecker,PyUnresolvedReferences

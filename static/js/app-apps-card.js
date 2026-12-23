@@ -777,7 +777,7 @@ export default {
     try {
       const results = await this._fanOutBounded(targets, async (tgt) => {
         const r = await fetch('/api/services/' + encodeURIComponent(tgt.host_id)
-          + '/' + encodeURIComponent(tgt.service_idx) + '/probe', {method: 'POST'});
+          + '/' + encodeURIComponent(tgt.service_idx) + '/probe' + this.chipQuery(tgt), {method: 'POST'});
         if (!r.ok) {
           const j = await r.json().catch(() => ({}));
           return {ok: false, error: j.detail || ('HTTP ' + r.status)};

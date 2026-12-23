@@ -40,7 +40,25 @@ import time
 from typing import Any, Iterable, Optional
 from urllib.parse import urlparse
 
-from logic.db import db_conn, iter_curated_hosts
+from logic.db import db_conn, invalidate_settings_cache, iter_curated_hosts
+
+
+def chip_ref(chip: Any) -> str:
+    """What an app chip IS, independent of where it sits in the host's list.
+
+    Its catalog template (a host can't hold the same one twice), else its
+    name. The API addresses chips by position, and a position means a
+    different app once an earlier one is removed, so callers send this along
+    and the server refuses a mismatch. Empty when the chip has neither.
+    """
+    if not isinstance(chip, dict):
+        return ""
+    cid = _coerce_int(chip.get("catalog_id"))
+    if cid is not None:
+        return f"c{cid}"
+    name = str(chip.get("name") or "").strip().lower()
+    return f"n:{name}" if name else ""
+
 
 # --------------------------------------------------------------------------
 # Built-in catalog seed — ~15 essential templates the MVP ships with.
@@ -1316,7 +1334,8 @@ def seed_builtins(force: bool = False) -> int:
                     # back the seed inserts. SPA misses one cross-tab
                     # notification — recoverable on next poll.
                     pass
-            return inserted
+        invalidate_settings_cache()
+        return inserted
     except (sqlite3.Error, OSError) as e:
         print(f"[service_catalog] seed_builtins skipped: {e}")
         return 0
@@ -1617,6 +1636,7 @@ def list_apps(force_refresh: bool = False) -> list[dict[str, Any]]:
                 "host_label": host_label,
                 "host_address": host_address,
                 "service_idx": idx,
+                "chip_ref": chip_ref(svc),
                 # Carry the catalog slug onto the instance (not just the
                 # parent group) so the App drawer's per-instance skill
                 # lookup (`appInstanceSkills(inst)`) can resolve which
@@ -1773,6 +1793,7 @@ def iter_instances() -> Iterable[dict[str, Any]]:
                 "host_label": host_label,
                 "host_address": host_address,
                 "service_idx": idx,
+                "chip_ref": chip_ref(svc),
                 "catalog_id": cid_int,
                 "catalog_name": tpl_name or None,
                 "catalog_slug": tpl_slug or None,

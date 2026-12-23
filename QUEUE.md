@@ -1,3 +1,5 @@
 # Queue
-Trimmed 2026-12-19: finished items removed — they are in git history (`git log -p -- QUEUE.md`, last full copy at `ed9ed26a`).
-Last updated: 2026-12-19 — items 33–39 released; no open items.
+Trimmed 2026-12-23: finished items removed — they are in git history (`git log -p -- QUEUE.md`, last full copy at `d3d9f6ec`).
+- [!] 77. BLOCKED: `vpn2` is down since mid-November — needs: the owner suspects the Raspberry Pi's PoE HAT and will try a new one; then resume its paused checks
+- [!] 78. BLOCKED: `bosest20` is down — needs: the owner checks at home whether it is unplugged; then resume its web check
+Last updated: 2026-12-23 — released; 77 and 78 wait on the owner.

@@ -48,6 +48,7 @@ from main import *  # noqa: E402,F401,F403
 # lookup), so they're safe + they silence the IDE in every scope.
 from main import (  # noqa: E402,F401 — explicit for IDE; runtime via the * above
     AdminUser,
+    CurrentUser,
     HTTPException,
     Request,
     Settings,
@@ -72,9 +73,11 @@ from main import (  # noqa: E402,F401 — explicit for IDE; runtime via the * ab
     get_setting_bool,
     oidc,
     set_setting,
+    sqlite3,
     tuning,
 )
 from logic import oidc_providers as _oidc_providers
+from logic.db import after_settings_commit
 
 
 def _oidc_provider_block(a: dict, request, p) -> dict:
@@ -169,9 +172,30 @@ async def api_get_settings_version(_u: AdminUser):
     return {"version": get_settings_version()}
 
 
+def _hide_logins(out: dict) -> dict:
+    """Blank the SNMP community and every login name for a non-admin reader.
+
+    A community string IS the SNMP password, and the login names are half of
+    each credential; only an administrator can edit them.
+    """
+    out["snmp"] = {**out["snmp"], "default_community": "", "v3_user": "",
+                   "default_community_set": bool(out["snmp"]["default_community"])}
+    for block, field in (("beszel", "identity"), ("webmin", "user"), ("ssh", "user")):
+        out[block] = {**out[block], field: ""}
+    out["host_groups"] = [{**g, "ssh": {**g["ssh"], "user": ""}} for g in out["host_groups"]]
+    out["registry_credentials"] = [{**r, "username": ""} for r in out["registry_credentials"]]
+    return out
+
+
 @app.get("/api/settings")
-async def api_get_settings(request: Request):
+async def api_get_settings(request: Request, user: CurrentUser):
     """Return the full settings snapshot for the Admin / Settings forms."""
+    out = _settings_snapshot(request)
+    return out if user.role == "admin" else _hide_logins(out)
+
+
+def _settings_snapshot(request: Request) -> dict:
+    """Every setting the forms show, with secrets reduced to ``*_set`` flags."""
     from logic import portainer as _portainer
     from logic.db import get_settings_version
     # Late import — admin_stats_routes is loaded AFTER settings_routes
@@ -737,9 +761,13 @@ async def api_set_settings(
     # `str(...)` narrows Pydantic's `dict[str, Any]` key view to `list[str]`.
     touched: list[str] = sorted(str(k) for k in s.model_dump(exclude_unset=True).keys())
     old_vals: dict = {k: get_setting(k) for k in touched} if touched else {}
-    with defer_settings_version_bump():
-        with batch_settings_writes():
-            result = await _api_set_settings_inner(s, request, _portainer)
+    try:
+        with defer_settings_version_bump():
+            with batch_settings_writes():
+                result = await _api_set_settings_inner(s, request, _portainer)
+    except (sqlite3.Error, OSError) as e:
+        print(f"[settings] error: save not stored: {type(e).__name__}: {e}")
+        raise HTTPException(503, "Settings were not saved: the database is busy. Try again.") from e
     # Audit row — record the per-key old -> new delta. Secret-suffix keys
     # are REDACTED to "(secret updated)" (the value is never written to the
     # audit trail); long blobs truncate; unchanged values are skipped.
@@ -1557,6 +1585,10 @@ async def _api_set_settings_inner(s: "SettingsIn", request: Request, _portainer)
         set_setting(Settings.PULSE_TOKEN, "")
     if s.clear_webmin_password:
         set_setting(Settings.WEBMIN_PASSWORD, "")
+    # The app reads these through their own caches, so a clear has to drop
+    # them like any other change does.
+    portainer_changed = bool(s.clear_portainer_api_key)
+    auth_changed = bool(s.clear_oidc_client_secret or s.clear_oidc_unifiedsso_client_secret)
     if s.clear_portainer_api_key:
         set_setting(Settings.PORTAINER_API_KEY, "")
     if s.clear_oidc_client_secret:
@@ -1932,7 +1964,7 @@ async def _api_set_settings_inner(s: "SettingsIn", request: Request, _portainer)
         # rows stay red until the TTL lapses — the change looks ineffective.
         try:
             from logic import registry as _registry_mod
-            _registry_mod.invalidate_auth_caches()
+            after_settings_commit(_registry_mod.invalidate_auth_caches)
         except Exception as e:  # noqa: BLE001
             print(f"[settings] registry cache invalidation failed: {e}")
 
@@ -2066,125 +2098,120 @@ async def _api_set_settings_inner(s: "SettingsIn", request: Request, _portainer)
         if _v is not None and str(_v).strip():
             set_setting(ai_provider_api_key_key(_ai_name), str(_v).strip())
 
-    _cache["ts"] = 0  # force the next gather to re-read alias settings
+    # --- Portainer connection -----------------------------------------
+    if s.portainer_url is not None:
+        set_setting(Settings.PORTAINER_URL, (s.portainer_url or "").rstrip("/"))
+        portainer_changed = True
+    if s.portainer_endpoint_id is not None:
+        set_setting(Settings.PORTAINER_ENDPOINT_ID, str(int(s.portainer_endpoint_id)))
+        portainer_changed = True
+    if s.portainer_verify_tls is not None:
+        set_setting(Settings.PORTAINER_VERIFY_TLS, "true" if s.portainer_verify_tls else "false")
+        portainer_changed = True
+    # Empty / whitespace-only = "keep current" (same pattern as
+    # oidc_client_secret). Admins clear the value by a different
+    # route if ever needed.
+    if s.portainer_api_key is not None and s.portainer_api_key.strip() != "":
+        set_setting(Settings.PORTAINER_API_KEY, s.portainer_api_key)
+        portainer_changed = True
 
-    auth_changed = False
-    portainer_changed = False
-    with db_conn() as c:
-        # --- Portainer connection -----------------------------------------
-        if s.portainer_url is not None:
-            set_setting(Settings.PORTAINER_URL, (s.portainer_url or "").rstrip("/"))
-            portainer_changed = True
-        if s.portainer_endpoint_id is not None:
-            set_setting(Settings.PORTAINER_ENDPOINT_ID, str(int(s.portainer_endpoint_id)))
-            portainer_changed = True
-        if s.portainer_verify_tls is not None:
-            set_setting(Settings.PORTAINER_VERIFY_TLS, "true" if s.portainer_verify_tls else "false")
-            portainer_changed = True
-        # Empty / whitespace-only = "keep current" (same pattern as
-        # oidc_client_secret). Admins clear the value by a different
-        # route if ever needed.
-        if s.portainer_api_key is not None and s.portainer_api_key.strip() != "":
-            set_setting(Settings.PORTAINER_API_KEY, s.portainer_api_key)
-            portainer_changed = True
+    # --- OIDC ---------------------------------------------------------
+    if s.oidc_enabled is not None:
+        auth.set_auth_setting(None, "oidc_enabled",
+                              "true" if s.oidc_enabled else "false")
+        auth_changed = True
+    if s.oidc_issuer_url is not None:
+        auth.set_auth_setting(None, "oidc_issuer_url", s.oidc_issuer_url.strip())
+        auth_changed = True
+    if s.oidc_client_id is not None:
+        auth.set_auth_setting(None, "oidc_client_id", s.oidc_client_id.strip())
+        auth_changed = True
+    if s.oidc_redirect_uri is not None:
+        auth.set_auth_setting(None, "oidc_redirect_uri", s.oidc_redirect_uri.strip())
+        auth_changed = True
+    if s.oidc_scopes is not None:
+        auth.set_auth_setting(None, "oidc_scopes", s.oidc_scopes.strip())
+        auth_changed = True
+    if s.oidc_admin_group is not None:
+        auth.set_auth_setting(None, "oidc_admin_group", s.oidc_admin_group.strip())
+        # Without flipping auth_changed here, the cached
+        # admin-group claim survives until restart even though
+        # the DB has the new value. `auto_provision_authentik`
+        # would keep matching incoming OIDC logins against the
+        # OLD group and route the wrong users to admin/readonly.
+        # See in notes/code_review_2026-04-25.md.
+        auth_changed = True
+    if s.oidc_verify_tls is not None:
+        auth.set_auth_setting(None, "oidc_verify_tls",
+                              "true" if s.oidc_verify_tls else "false")
+        auth_changed = True
+    if s.oidc_group_case_sensitive is not None:
+        auth.set_auth_setting(None, "oidc_group_case_sensitive",
+                              "true" if s.oidc_group_case_sensitive else "false")
+        auth_changed = True
+    if s.oidc_login_hosts is not None:
+        auth.set_auth_setting(None, "oidc_login_hosts", s.oidc_login_hosts.strip())
+        auth_changed = True
+    if s.oidc_unifiedsso_login_hosts is not None:
+        auth.set_auth_setting(None, "oidc_unifiedsso_login_hosts", s.oidc_unifiedsso_login_hosts.strip())
+        auth_changed = True
+    if s.oidc_end_session is not None:
+        auth.set_auth_setting(None, "oidc_end_session",
+                              "true" if s.oidc_end_session else "false")
+        auth_changed = True
+    if s.oidc_unifiedsso_end_session is not None:
+        auth.set_auth_setting(None, "oidc_unifiedsso_end_session",
+                              "true" if s.oidc_unifiedsso_end_session else "false")
+        auth_changed = True
+    for _fld, _key in (("oidc_unifiedsso_app_url", "oidc_unifiedsso_app_url"),
+                       ("oidc_unifiedsso_app_url_lan", "oidc_unifiedsso_app_url_lan")):
+        _v = getattr(s, _fld)
+        if _v is None:
+            continue
+        _v = _v.strip().rstrip("/")
+        if _v and not _v.lower().startswith(("http://", "https://")):
+            raise HTTPException(status_code=400,
+                                detail=f"{_fld} must be an http(s) URL (got {_v!r})")
+        auth.set_auth_setting(None, _key, _v)
+        auth_changed = True
+    # Client secret: keep-current-if-blank.
+    if s.oidc_client_secret is not None and s.oidc_client_secret.strip() != "":
+        auth.set_auth_setting(None, "oidc_client_secret", s.oidc_client_secret)
+        auth_changed = True
 
-        # --- OIDC ---------------------------------------------------------
-        if s.oidc_enabled is not None:
-            auth.set_auth_setting(c, "oidc_enabled",
-                                  "true" if s.oidc_enabled else "false")
-            auth_changed = True
-        if s.oidc_issuer_url is not None:
-            auth.set_auth_setting(c, "oidc_issuer_url", s.oidc_issuer_url.strip())
-            auth_changed = True
-        if s.oidc_client_id is not None:
-            auth.set_auth_setting(c, "oidc_client_id", s.oidc_client_id.strip())
-            auth_changed = True
-        if s.oidc_redirect_uri is not None:
-            auth.set_auth_setting(c, "oidc_redirect_uri", s.oidc_redirect_uri.strip())
-            auth_changed = True
-        if s.oidc_scopes is not None:
-            auth.set_auth_setting(c, "oidc_scopes", s.oidc_scopes.strip())
-            auth_changed = True
-        if s.oidc_admin_group is not None:
-            auth.set_auth_setting(c, "oidc_admin_group", s.oidc_admin_group.strip())
-            # Without flipping auth_changed here, the cached
-            # admin-group claim survives until restart even though
-            # the DB has the new value. `auto_provision_authentik`
-            # would keep matching incoming OIDC logins against the
-            # OLD group and route the wrong users to admin/readonly.
-            # See in notes/code_review_2026-04-25.md.
-            auth_changed = True
-        if s.oidc_verify_tls is not None:
-            auth.set_auth_setting(c, "oidc_verify_tls",
-                                  "true" if s.oidc_verify_tls else "false")
-            auth_changed = True
-        if s.oidc_group_case_sensitive is not None:
-            auth.set_auth_setting(c, "oidc_group_case_sensitive",
-                                  "true" if s.oidc_group_case_sensitive else "false")
-            auth_changed = True
-        if s.oidc_login_hosts is not None:
-            auth.set_auth_setting(c, "oidc_login_hosts", s.oidc_login_hosts.strip())
-            auth_changed = True
-        if s.oidc_unifiedsso_login_hosts is not None:
-            auth.set_auth_setting(c, "oidc_unifiedsso_login_hosts", s.oidc_unifiedsso_login_hosts.strip())
-            auth_changed = True
-        if s.oidc_end_session is not None:
-            auth.set_auth_setting(c, "oidc_end_session",
-                                  "true" if s.oidc_end_session else "false")
-            auth_changed = True
-        if s.oidc_unifiedsso_end_session is not None:
-            auth.set_auth_setting(c, "oidc_unifiedsso_end_session",
-                                  "true" if s.oidc_unifiedsso_end_session else "false")
-            auth_changed = True
-        for _fld, _key in (("oidc_unifiedsso_app_url", "oidc_unifiedsso_app_url"),
-                           ("oidc_unifiedsso_app_url_lan", "oidc_unifiedsso_app_url_lan")):
-            _v = getattr(s, _fld)
-            if _v is None:
-                continue
-            _v = _v.strip().rstrip("/")
-            if _v and not _v.lower().startswith(("http://", "https://")):
-                raise HTTPException(status_code=400,
-                                    detail=f"{_fld} must be an http(s) URL (got {_v!r})")
-            auth.set_auth_setting(c, _key, _v)
-            auth_changed = True
-        # Client secret: keep-current-if-blank.
-        if s.oidc_client_secret is not None and s.oidc_client_secret.strip() != "":
-            auth.set_auth_setting(c, "oidc_client_secret", s.oidc_client_secret)
-            auth_changed = True
-
-        # --- OIDC: UnifiedSSO (second provider, role-claim admin mode) -----
-        if s.oidc_unifiedsso_enabled is not None:
-            auth.set_auth_setting(c, "oidc_unifiedsso_enabled",
-                                  "true" if s.oidc_unifiedsso_enabled else "false")
-            auth_changed = True
-        if s.oidc_unifiedsso_issuer_url is not None:
-            auth.set_auth_setting(c, "oidc_unifiedsso_issuer_url", s.oidc_unifiedsso_issuer_url.strip())
-            auth_changed = True
-        if s.oidc_unifiedsso_client_id is not None:
-            auth.set_auth_setting(c, "oidc_unifiedsso_client_id", s.oidc_unifiedsso_client_id.strip())
-            auth_changed = True
-        if s.oidc_unifiedsso_redirect_uri is not None:
-            auth.set_auth_setting(c, "oidc_unifiedsso_redirect_uri", s.oidc_unifiedsso_redirect_uri.strip())
-            auth_changed = True
-        if s.oidc_unifiedsso_scopes is not None:
-            auth.set_auth_setting(c, "oidc_unifiedsso_scopes", s.oidc_unifiedsso_scopes.strip())
-            auth_changed = True
-        if s.oidc_unifiedsso_verify_tls is not None:
-            auth.set_auth_setting(c, "oidc_unifiedsso_verify_tls",
-                                  "true" if s.oidc_unifiedsso_verify_tls else "false")
-            auth_changed = True
-        if s.oidc_unifiedsso_admin_role_claim is not None:
-            auth.set_auth_setting(c, "oidc_unifiedsso_admin_role_claim",
-                                  s.oidc_unifiedsso_admin_role_claim.strip())
-            auth_changed = True
-        if s.oidc_unifiedsso_admin_role_value is not None:
-            auth.set_auth_setting(c, "oidc_unifiedsso_admin_role_value",
-                                  s.oidc_unifiedsso_admin_role_value.strip())
-            auth_changed = True
-        # Client secret: keep-current-if-blank.
-        if s.oidc_unifiedsso_client_secret is not None and s.oidc_unifiedsso_client_secret.strip() != "":
-            auth.set_auth_setting(c, "oidc_unifiedsso_client_secret", s.oidc_unifiedsso_client_secret)
-            auth_changed = True
+    # --- OIDC: UnifiedSSO (second provider, role-claim admin mode) -----
+    if s.oidc_unifiedsso_enabled is not None:
+        auth.set_auth_setting(None, "oidc_unifiedsso_enabled",
+                              "true" if s.oidc_unifiedsso_enabled else "false")
+        auth_changed = True
+    if s.oidc_unifiedsso_issuer_url is not None:
+        auth.set_auth_setting(None, "oidc_unifiedsso_issuer_url", s.oidc_unifiedsso_issuer_url.strip())
+        auth_changed = True
+    if s.oidc_unifiedsso_client_id is not None:
+        auth.set_auth_setting(None, "oidc_unifiedsso_client_id", s.oidc_unifiedsso_client_id.strip())
+        auth_changed = True
+    if s.oidc_unifiedsso_redirect_uri is not None:
+        auth.set_auth_setting(None, "oidc_unifiedsso_redirect_uri", s.oidc_unifiedsso_redirect_uri.strip())
+        auth_changed = True
+    if s.oidc_unifiedsso_scopes is not None:
+        auth.set_auth_setting(None, "oidc_unifiedsso_scopes", s.oidc_unifiedsso_scopes.strip())
+        auth_changed = True
+    if s.oidc_unifiedsso_verify_tls is not None:
+        auth.set_auth_setting(None, "oidc_unifiedsso_verify_tls",
+                              "true" if s.oidc_unifiedsso_verify_tls else "false")
+        auth_changed = True
+    if s.oidc_unifiedsso_admin_role_claim is not None:
+        auth.set_auth_setting(None, "oidc_unifiedsso_admin_role_claim",
+                              s.oidc_unifiedsso_admin_role_claim.strip())
+        auth_changed = True
+    if s.oidc_unifiedsso_admin_role_value is not None:
+        auth.set_auth_setting(None, "oidc_unifiedsso_admin_role_value",
+                              s.oidc_unifiedsso_admin_role_value.strip())
+        auth_changed = True
+    # Client secret: keep-current-if-blank.
+    if s.oidc_unifiedsso_client_secret is not None and s.oidc_unifiedsso_client_secret.strip() != "":
+        auth.set_auth_setting(None, "oidc_unifiedsso_client_secret", s.oidc_unifiedsso_client_secret)
+        auth_changed = True
 
     # Tuning knobs. Each field is keep-if-None / clear-if-blank /
     # bounds-check-and-store-if-provided. Bounds come from
@@ -2232,16 +2259,18 @@ async def _api_set_settings_inner(s: "SettingsIn", request: Request, _portainer)
             )
         set_setting(_k, str(_n))
 
+    # Every cache below is dropped once the rows are stored, not here: a
+    # request answered in between would fill it with the old values again.
     if auth_changed:
-        auth.invalidate_auth_settings_cache()
+        after_settings_commit(auth.invalidate_auth_settings_cache)
         # Discovery / JWKS cache also drops so the next flow picks up the
         # new issuer URL without waiting out the TTL.
-        oidc.invalidate_cache()
+        after_settings_commit(oidc.invalidate_cache)
     if portainer_changed:
-        _portainer.invalidate_portainer_cache()
-        # Force a fresh gather on the next /api/items so the dashboard
-        # reflects the new Portainer target without a manual refresh.
-        _cache["ts"] = 0
+        after_settings_commit(_portainer.invalidate_portainer_cache)
+    # Force a fresh gather on the next /api/items so the dashboard reflects a
+    # new Portainer target or alias without a manual refresh.
+    after_settings_commit(lambda: _cache.update(ts=0))
     # Provider settings touched? Drop the host-provider state cache so
     # the next /api/hosts/one/{id} re-reads with the new credentials /
     # source / aliases instead of serving up to 10s of stale auth_failed
@@ -2286,19 +2315,22 @@ async def _api_set_settings_inner(s: "SettingsIn", request: Request, _portainer)
         # name LOAD_GLOBAL leaks" — late-import is the safe pattern
         # for non-underscore cross-module names too.
         from main_pkg.apps_routes import invalidate_host_provider_cache as _invalidate
-        _invalidate()
+        after_settings_commit(_invalidate)
     # Broadcast a settings-changed signal so other tabs can refresh
     # without polling. Self-filter via the originating tab's
     # X-OmniGrid-Client-Id header so this tab doesn't loop the event
     # back as a redundant /api/settings re-fetch.
-    try:
-        _events.publish(
-            "settings:updated",
-            {"version": _settings_version_for_payload()},
-            client_id=_request_client_id(request),
-        )
-    except Exception as e: # noqa: BLE001
-        print(f"[events] settings:updated publish failed: {e}")
+    def _announce() -> None:
+        try:
+            _events.publish(
+                "settings:updated",
+                {"version": _settings_version_for_payload()},
+                client_id=_request_client_id(request),
+            )
+        except Exception as e: # noqa: BLE001
+            print(f"[events] settings:updated publish failed: {e}")
+
+    after_settings_commit(_announce)
     return {"status": "ok"}
 
 

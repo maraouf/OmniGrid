@@ -303,12 +303,45 @@ def save_host_snapshots(nodes_info: dict) -> int:
     except Exception as e:  # noqa: BLE001
         print(f"[gather] save_host_snapshots failed: {e}")
         return 0
-    # Bust the read-side cache so the next caller sees the freshest
-    # snapshots immediately after a write. Pre-fix the cache
-    # was time-based only and could serve a stale map for up to TTL.
-    _snapshots_cache["map"] = None
-    _snapshots_cache["ts"] = 0.0
+    _cache_saved_snapshots(rows)
     return len(rows)
+
+
+def _cache_saved_snapshots(rows: list[tuple]) -> None:
+    """Put just-saved ``(host, ts, blob)`` rows into the read cache. Dropping
+    the cache instead made the next reader load and parse EVERY host's blob,
+    once per host refreshed. A new map each time: others may be reading the
+    current one."""
+    current = _snapshots_cache.get("map")
+    if isinstance(current, dict):
+        _snapshots_cache["map"] = {
+            **current,
+            **{host: {"ts": ts, "data": json.loads(blob)} for host, ts, blob in rows},
+        }
+
+
+def remember_stale_since(host: str, since: dict) -> None:
+    """Store when each field of an unreachable host stopped being live, and
+    nothing else: the snapshot keeps its own date.
+
+    The stale-age limit counts from these times. Saved only together with a
+    live value, as they used to be, they were forgotten on every look at a
+    host that was down, and its old figures were shown without end."""
+    snap = load_host_snapshots().get(host)
+    if not snap or not since:
+        return
+    known = snap["data"].get("_meta_stale_since") or {}
+    if all(k in known for k in since):
+        return
+    blob = json.dumps({**snap["data"], "_meta_stale_since": {**since, **known}}, default=str)
+    try:
+        with db_conn() as c:
+            c.execute("UPDATE host_snapshots SET data = ? WHERE host = ? AND ts = ?",
+                      (blob, host, snap["ts"]))
+    except Exception as e:  # noqa: BLE001
+        print(f"[gather] remember_stale_since failed: {e}")
+        return
+    _cache_saved_snapshots([(host, snap["ts"], blob)])
 
 
 # Short-TTL cache for ``load_host_snapshots``. The SPA fans out
@@ -321,6 +354,12 @@ def save_host_snapshots(nodes_info: dict) -> int:
 # save). TTL is admin-tunable — `tuning_host_snapshots_cache_ttl_seconds`
 # (default 5s, range 0–300s; 0 disables the cache for debugging).
 _snapshots_cache: dict = {"map": None, "ts": 0.0}
+
+
+def forget_cached_snapshots() -> None:
+    """Make the next reader go back to Portainer and to the database."""
+    _cache["ts"] = 0
+    _snapshots_cache.update(map=None, ts=0.0)
 
 
 def load_host_snapshots() -> dict[str, dict]:
@@ -3110,7 +3149,7 @@ async def _gather_impl() -> None:
         # + swallowed inside the helper; the gather must never break on
         # a snapshot write.
         try:
-            save_items_snapshot()
+            await asyncio.to_thread(save_items_snapshot)
         except Exception as e:  # noqa: BLE001
             print(f"[gather] save_items_snapshot failed: {e}")
         # Flush the registry digest RESULT cache to SQLite so a container

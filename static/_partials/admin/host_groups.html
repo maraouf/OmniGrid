@@ -401,7 +401,7 @@
     <div class="flex items-center gap-2 text-[var(--text-dim)]">
       <span x-text="t('pagination.page_n_of_m', { page: Math.min(hostGroupsPage, hostGroupsTotalPages()), total: hostGroupsTotalPages() })"></span>
       <span class="text-[var(--text-faint)]"
-            x-text="'· ' + sortedGroupsForEditor().length + ' total'"></span>
+            x-text="t('pagination.total_count', {count: sortedGroupsForEditor().length})"></span>
     </div>
     <div class="flex items-center gap-1.5">
       <button type="button" @click="hostGroupsGoToPage(1)"
@@ -413,8 +413,7 @@
       <button type="button" @click="hostGroupsPrevPage()"
               :disabled="hostGroupsPage <= 1"
               :class="hostGroupsPage <= 1 ? 'opacity-40 cursor-not-allowed' : ''"
-              class="btn btn-soft fs-xs px-2.5">‹ Prev
-      </button>
+              class="btn btn-soft fs-xs px-2.5" x-text="t('pagination.prev')"></button>
       <label>
         <input type="number" min="1" :max="hostGroupsTotalPages()"
                :value="Math.min(hostGroupsPage, hostGroupsTotalPages())"
@@ -425,8 +424,7 @@
       <button type="button" @click="hostGroupsNextPage()"
               :disabled="hostGroupsPage >= hostGroupsTotalPages()"
               :class="hostGroupsPage >= hostGroupsTotalPages() ? 'opacity-40 cursor-not-allowed' : ''"
-              class="btn btn-soft fs-xs px-2.5">Next ›
-      </button>
+              class="btn btn-soft fs-xs px-2.5" x-text="t('pagination.next')"></button>
       <button type="button" @click="hostGroupsGoToPage(hostGroupsTotalPages())"
               :disabled="hostGroupsPage >= hostGroupsTotalPages()"
               :class="hostGroupsPage >= hostGroupsTotalPages() ? 'opacity-40 cursor-not-allowed' : ''"

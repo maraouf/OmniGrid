@@ -54,6 +54,21 @@ CACHE_DIR = os.path.join(_DATA_DIR, "image_cache")
 _PRUNE_PROBABILITY = 0.03
 
 
+def image_headers(cache_state: str) -> dict:
+    """Response headers for every image OmniGrid serves on another site's behalf.
+
+    The bytes come from outside but are served from OmniGrid's own origin, and
+    an SVG can carry a script. In an ``<img>`` that script never runs; opened
+    as a page it would run with the viewer's session. The policy below stops
+    it there, and ``nosniff`` keeps a mislabelled body from becoming HTML."""
+    return {
+        "Cache-Control": "public, max-age=604800, immutable",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+        "X-Content-Type-Options": "nosniff",
+        "X-OmniGrid-Cache": cache_state,
+    }
+
+
 def _ttl() -> int:
     """Image-proxy cache freshness window in seconds (tunable)."""
     return tuning_int(Tunable.IMAGE_PROXY_CACHE_TTL_SECONDS)

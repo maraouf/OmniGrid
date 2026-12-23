@@ -93,7 +93,7 @@
               <span class="chip" x-text="u.auth_source"></span>
             </td>
             <td class="px-4 py-2">
-              <span class="pill" :class="u.role==='admin' ? 'pill-primary' : 'pill-muted'" x-text="u.role"></span>
+              <span class="pill" :class="u.role==='admin' ? 'pill-primary' : 'pill-muted'" x-text="tOr('settings.profile.role_' + u.role, u.role)"></span>
             </td>
             <td class="px-4 py-2">
                       <span class="pill" :class="u.disabled ? 'pill-error' : 'pill-success'"
@@ -231,7 +231,7 @@
           </tr>
         </template>
         <tr x-show="users.length===0">
-          <td colspan="7" class="text-center py-8 text-[var(--text-faint)]" x-text="t('empty.no_users')"></td>
+          <td colspan="8" class="text-center py-8 text-[var(--text-faint)]" x-text="t('empty.no_users')"></td>
         </tr>
         </tbody>
       </table>

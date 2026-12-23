@@ -131,9 +131,10 @@
   /* Text */
   --text: #e2e8f0;
   --text-dim: #94a3b8;
-  --text-faint: #64748b;
+  --text-faint: #7c8ba1;
   --text-on-primary: #ffffff;
   --text-on-warning: #1a0e00;
+  --text-on-success: #052e16;
 
   /* Accents */
   --primary: #3b82f6;
@@ -159,7 +160,7 @@
   --pill-unknown-fg: #94a3b8;
   --pill-ignored-bg: rgb(100, 116, 139, .10);
   --pill-ignored-br: rgb(100, 116, 139, .20);
-  --pill-ignored-fg: #64748b;
+  --pill-ignored-fg: #7c8ba1;
   --pill-offline-bg: rgb(100, 116, 139, .12);
   --pill-offline-br: rgb(100, 116, 139, .25);
   --pill-offline-fg: #94a3b8;
@@ -544,11 +545,15 @@
   --text-faint: #64748b;
   --text-on-primary: #ffffff;
   --text-on-warning: #1a0e00;
+  --text-on-success: #052e16;
   --primary: #2563eb;
   --primary-hov: #1d4ed8;
   --primary-soft: rgb(37, 99, 235, .08);
   --success: #16a34a;
   --warning: #d97706;
+  /* The same two as TEXT, dark enough to read on white. */
+  --success-text: #15803d;
+  --warning-text: #b45309;
   --danger: #dc2626;
   --info: #4f46e5;
   --pill-update-bg: rgb(217, 119, 6, .10);
@@ -562,13 +567,13 @@
   --pill-error-fg: #b91c1c;
   --pill-unknown-bg: rgb(100, 116, 139, .08);
   --pill-unknown-br: rgb(100, 116, 139, .25);
-  --pill-unknown-fg: #94a3b8;
+  --pill-unknown-fg: #475569;
   --pill-ignored-bg: rgb(100, 116, 139, .06);
   --pill-ignored-br: rgb(100, 116, 139, .20);
   --pill-ignored-fg: #64748b;
   --pill-offline-bg: rgb(100, 116, 139, .08);
   --pill-offline-br: rgb(100, 116, 139, .25);
-  --pill-offline-fg: #94a3b8;
+  --pill-offline-fg: #475569;
   /* Warning pill — amber, light-theme tuned darker for contrast. */
   --pill-warning-bg: rgb(217, 119, 6, .10);
   --pill-warning-br: rgb(217, 119, 6, .30);
@@ -667,7 +672,7 @@
   --log-tag-host-net-sampler: #0f766e;
   --log-tag-ssh: #be185d;
   --log-tag-portainer: #0369a1;
-  --log-tag-i18n: #94a3b8;
+  --log-tag-i18n: #475569;
   --log-tag-ops: #b45309;
   --log-tag-schedules: #6d28d9;
   --log-tag-gather: #0e7490;
@@ -1945,20 +1950,22 @@ button.health-chip:hover {
   border-radius: var(--r-sm);
 }
 
-/* follow-up — clickable chips must meet the touch-target rule on
- * phones (CLAUDE.md mandates --touch-target-min for mobile interactive
- * elements). The base .chip is 11px font + 2px·6px padding (~18px tall)
- * which is comfortable on desktop but below tap target on mobile. Only
- * applied to BUTTON chips so static .chip badges (read-only state) keep
- * their compact density. The `.filter-chip` sibling has its own mobile
- * padding rule at line 1197 — kept separate to preserve filter-bar
- * density. */
+/* A chip you can tap keeps its chip size on a phone and takes the missing
+ * height as invisible area around it. Drawing the chip itself at
+ * --touch-target-min turned every strip of chips into a wall of tall boxes. */
 @media (max-width: 768px) {
   button.chip {
-    min-height: var(--touch-target-min);
-    padding-block: var(--s-3);
+    position: relative;
     display: inline-flex;
     align-items: center;
+    min-height: 30px;
+    padding-inline: var(--s-4);
+  }
+
+  button.chip::after {
+    content: '';
+    position: absolute;
+    inset: -7px 0;
   }
 }
 
@@ -2057,21 +2064,6 @@ button.health-chip:hover {
 
 .filter-chip.active .count {
   color: var(--text-dim);
-}
-
-/* Mobile density — chips wrap aggressively at iPhone width;
-   tighter padding + smaller font shaves a row or two from the filter
-   bar so content reaches the fold sooner. Desktop unaffected. */
-@media (max-width: 640px) {
-  .filter-chip {
-    padding: var(--s-2) var(--s-4);
-    font-size: var(--fs-xs);
-  }
-
-  .filter-chip .count {
-    font-size: var(--fs-3xs);
-    margin-inline-start: var(--s-1);
-  }
 }
 
 /* ---------------------------------------------------------------------------
@@ -3306,6 +3298,20 @@ details summary::-webkit-details-marker {
 
 .spark.crit {
   color: var(--danger);
+}
+
+/* Small coloured text on a white card needs a darker green and amber than a
+   filled bar does. */
+:root[data-theme="light"] .text-\[var\(--success\)\] {
+  color: var(--success-text);
+}
+
+:root[data-theme="light"] .text-\[var\(--warning\)\] {
+  color: var(--warning-text);
+}
+
+.spark.info {
+  color: var(--info);
 }
 
 /* Full-width sparkline modifier — extends the legacy `.spark` chrome
@@ -6527,6 +6533,80 @@ body.ai-pinned > .og-app-shell--ai-pinned {
   color: var(--text-on-primary);
 }
 
+/* Colour key of the Hosts list. */
+.hosts-legend {
+  position: absolute;
+  z-index: 50;
+  inset-block-start: calc(100% + var(--s-1));
+  inset-inline-end: 0;
+  width: 320px;
+  max-width: calc(100vw - 2.5rem);
+  max-height: 70vh;
+  overflow-y: auto;
+  padding: var(--s-4);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  font-size: var(--fs-xs);
+}
+
+/* The button sits at the start of its row on a phone. */
+@media (max-width: 768px) {
+  .hosts-legend {
+    inset-inline: 0 auto;
+  }
+}
+
+.hosts-legend h3 {
+  margin-block-end: var(--s-1);
+  font-weight: 600;
+}
+
+.hosts-legend ul {
+  margin-block-end: var(--s-3);
+}
+
+.hosts-legend li {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding-block: 2px;
+  color: var(--text-dim);
+}
+
+.hosts-legend p {
+  color: var(--text-faint);
+}
+
+.hosts-legend-sample {
+  display: inline-flex;
+  flex: 0 0 48px;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-1);
+}
+
+.hosts-legend .host-drift-chip {
+  margin-inline-start: 0;
+}
+
+/* "12 of 84 shown · filter ✕ · Clear all" under a list's filter controls. */
+.active-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+  margin-block-end: var(--s-2);
+  color: var(--text-dim);
+  font-size: var(--fs-xs);
+}
+
+.active-filter-label {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Chip-legend row swatch — matches the chip's visual size + shape
    so the legend reads as "this colour means X" at a glance. The
    `.chip-legend-swatch` modifier collapses the text padding the
@@ -6787,6 +6867,26 @@ body.ai-pinned > .og-app-shell--ai-pinned {
   user-select: none;
 }
 
+.ptable thead th.sortable button {
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+}
+
+/* The name inside a clickable row or group heading. It is a real button so the
+   row can be reached and opened from the keyboard; its click bubbles to the
+   row's own handler, so the row behaves the same for the mouse. */
+.row-open-btn {
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: inherit;
+}
+
 .ptable thead th.sortable:hover {
   color: var(--text-dim);
 }
@@ -6811,6 +6911,22 @@ body.ai-pinned > .og-app-shell--ai-pinned {
 
 .ptable tr.group-row:hover td {
   background: var(--surface-3);
+}
+
+/* Day heading between the rows of the History table. */
+.ptable tr.history-day th {
+  padding: var(--s-2) var(--s-3);
+  background: var(--surface-2);
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  text-align: start;
+}
+
+.history-day-summary {
+  margin-inline: var(--s-2);
+  color: var(--text-dim);
+  font-weight: 400;
 }
 
 .ptable tr.item-row td {
@@ -7473,6 +7589,7 @@ body.ai-pinned > .og-app-shell--ai-pinned {
 }
 
 .swal2-confirm,
+.swal2-deny,
 .swal2-cancel {
   border-radius: var(--r-lg) !important;
   /* LOW-CSS — token-driven button padding. The 18px horizontal pad
@@ -7833,7 +7950,7 @@ body.ai-pinned > .og-app-shell--ai-pinned {
 
 .incidents-heatmap-dow {
   width: 36px;
-  padding-right: var(--s-2);
+  padding-inline-end: var(--s-2);
   text-align: end;
 }
 
@@ -8030,8 +8147,8 @@ input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
 [role="button"]:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--primary-soft);
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
   border-color: var(--primary);
 }
 
@@ -9594,11 +9711,11 @@ select.field-invalid {
    hierarchy reads at a glance — top-level uses the primary accent in
    a soft tint, sub-groups stay neutral (they're already indented). */
 .host-group-card--top {
-  border-left: 3px solid color-mix(in srgb, var(--primary) 60%, transparent);
+  border-inline-start: 3px solid color-mix(in srgb, var(--primary) 60%, transparent);
 }
 
 .host-group-card--sub {
-  border-left: 3px solid color-mix(in srgb, var(--text-faint) 30%, transparent);
+  border-inline-start: 3px solid color-mix(in srgb, var(--text-faint) 30%, transparent);
 }
 
 /* Inline `?` help-icon for tight form labels — replaces verbose hint
@@ -13716,7 +13833,7 @@ select.field-invalid {
 .apps-widget-tile-decoration {
   position: absolute;
   top: -8px;
-  right: -8px;
+  inset-inline-end: -8px;
   width: 64px;
   height: 64px;
   color: var(--widget-accent);
@@ -15365,4 +15482,570 @@ a.apps-port-pill--link:hover .apps-port-num {
 .backend-offline-banner svg {
   color: currentcolor;
   flex-shrink: 0;
+}
+
+/* ---------------------------------------------------------------------------
+   Phone layout, below 640px (Tailwind's `sm`).
+
+   One header row, one row of filters that scrolls sideways, the list, and the
+   pages in a tab bar under the thumb. `.phone-only` / `.desk-only` swap whole
+   pieces of markup; a desktop screen gets none of the rules below.
+   --------------------------------------------------------------------------- */
+@media (min-width: 640px) {
+  .phone-only {
+    display: none !important;
+  }
+}
+
+.app-toast {
+  bottom: calc(var(--mobile-nav-height) + env(safe-area-inset-bottom, 0px) + var(--s-6));
+}
+
+.user-menu {
+  width: 220px;
+}
+
+@media (max-width: 639px) {
+  /* The dark theme's block above sets every token too; a plain `:root` here
+     would lose to it. */
+  :root,
+  :root[data-theme="dark"] {
+    --mobile-nav-height: 56px;
+    --app-footer-clearance: calc(var(--mobile-nav-height) + env(safe-area-inset-bottom, 0px) + var(--s-4));
+
+    /* The dense desktop sizes are too small at arm's length. */
+    --fs-3xs-half: 10.5px;
+    --fs-3xs: 11px;
+    --fs-2xs: 11.5px;
+    --fs-xs: 12px;
+    --fs-sm: 13px;
+    --fs-md: 14px;
+    --fs-lg: 15px;
+    --fs-xl: 16px;
+  }
+
+  .desk-only {
+    display: none !important;
+  }
+
+  /* Header --------------------------------------------------------------- */
+  .app-header {
+    position: sticky;
+    gap: 0 var(--s-4);
+    padding: var(--s-2) var(--s-5);
+    min-height: 52px;
+  }
+
+  .phone-title {
+    font-size: var(--fs-display-sm);
+    font-weight: 600;
+    line-height: 1.2;
+  }
+
+  .phone-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--s-1);
+    margin-inline-start: auto;
+  }
+
+  .phone-icon-btn {
+    position: relative;
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: var(--touch-target-min);
+    height: var(--touch-target-min);
+    border: 0;
+    border-radius: var(--r-xl);
+    background: none;
+    color: var(--text-dim);
+  }
+
+  .phone-icon-btn[aria-expanded='true'] {
+    background: var(--surface-2);
+    color: var(--text);
+  }
+
+  /* This page is filtered by a search that is folded away. */
+  .phone-icon-dot {
+    position: absolute;
+    top: 9px;
+    inset-inline-end: 9px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--primary);
+  }
+
+  .phone-search {
+    position: absolute;
+    inset: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: var(--s-2);
+    height: 52px;
+    padding-inline: var(--s-5) var(--s-2);
+    background: var(--surface);
+  }
+
+  /* 16px: iOS zooms the page in on a field with smaller text. */
+  .phone-search input,
+  .user-menu-prefs select {
+    font-size: var(--fs-display-xs);
+  }
+
+  .phone-search input {
+    flex: 1;
+    min-width: 0;
+    height: 40px;
+  }
+
+  .user-menu {
+    width: min(300px, calc(100vw - 2 * var(--s-5)));
+    max-height: calc(100dvh - 72px - var(--mobile-nav-height));
+    overflow-y: auto;
+  }
+
+  .user-menu-item {
+    min-height: var(--touch-target-min);
+    font-size: var(--fs-lg);
+  }
+
+  .user-menu-prefs {
+    padding: var(--s-3) var(--s-5);
+    border-block: 1px solid var(--border);
+  }
+
+  .user-menu-prefs label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s-5);
+    min-height: var(--touch-target-min);
+    font-size: var(--fs-lg);
+  }
+
+  .user-menu-prefs select {
+    max-width: 60%;
+  }
+
+  .user-menu-foot {
+    display: flex;
+    flex-direction: column;
+    padding: var(--s-4) var(--s-5);
+    border-top: 1px solid var(--border);
+    color: var(--text-faint);
+    font-size: var(--fs-xs);
+  }
+
+  /* Tab bar --------------------------------------------------------------- */
+  .tabbar {
+    position: sticky;
+    bottom: 0;
+    z-index: 30;
+    display: flex;
+    margin-top: auto;
+    padding-bottom: env(safe-area-inset-bottom, 0);
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+  }
+
+  .tabbar-item {
+    position: relative;
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    min-width: 0;
+    height: var(--mobile-nav-height);
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-dim);
+    font-size: var(--fs-3xs);
+    font-weight: 500;
+    line-height: 1.2;
+  }
+
+  .tabbar-item.is-active {
+    color: var(--primary);
+    font-weight: 600;
+  }
+
+  /* A bar on the edge as well as the colour, so the current page does not
+     depend on telling two hues apart. */
+  .tabbar-item.is-active::before {
+    content: '';
+    position: absolute;
+    top: -1px;
+    width: 28px;
+    height: 2px;
+    background: var(--primary);
+  }
+
+  .tabbar-badge {
+    position: absolute;
+    top: 3px;
+    inset-inline-start: calc(50% + 4px);
+    height: 16px;
+    margin: 0;
+    padding: 0 var(--s-2);
+    border-radius: var(--r-pill);
+  }
+
+  /* Its job is the header's assistant button here. */
+  .ai-sidebar-launcher {
+    display: none;
+  }
+
+  /* Page ------------------------------------------------------------------ */
+  .app-main {
+    padding: var(--s-5);
+  }
+
+  .items-bulk-bar,
+  .hosts-bulk-bar {
+    position: fixed;
+    top: auto;
+    bottom: var(--app-footer-clearance);
+    inset-inline: var(--s-4);
+    z-index: 35;
+    flex-wrap: wrap;
+    gap: var(--s-4);
+    max-width: none;
+    margin: 0;
+    padding: var(--s-4) var(--s-5);
+    transform: none;
+  }
+
+  .items-bulk-bar .btn {
+    padding-inline: var(--s-4);
+  }
+
+  .hosts-bulk-bar-count {
+    flex-basis: 100%;
+  }
+
+  /* Filters: one row that scrolls sideways, with the page's options button
+     held at its end. */
+  .filterbar,
+  .chip-scroll {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .filterbar::-webkit-scrollbar,
+  .chip-scroll::-webkit-scrollbar {
+    display: none;
+  }
+
+  .filterbar {
+    margin-inline: calc(-1 * var(--s-5));
+    width: calc(100% + 2 * var(--s-5));
+    max-width: none;
+    padding: 0 var(--s-5);
+  }
+
+  .filterbar > *,
+  .filterbar > [role='radiogroup'],
+  .chip-scroll > * {
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+  }
+
+  .filterbar-end {
+    position: sticky;
+    inset-inline-end: calc(-1 * var(--s-5));
+    border-radius: 0;
+    background: var(--surface);
+  }
+
+  .filter-chip {
+    min-height: 34px;
+    padding-inline: var(--s-5);
+    font-size: var(--fs-sm);
+  }
+
+  /* A filter with nothing behind it is a dead end; the room is better spent. */
+  .filter-chip.is-zero:not(.active) {
+    display: none;
+  }
+
+  .phone-toolrow {
+    flex: 1 1 100%;
+    gap: var(--s-3);
+    min-width: 0;
+  }
+
+  /* Wide enough to keep the row to itself and the options button; what the
+     button opens starts on the next one. */
+  .phone-toolrow > .chip-scroll {
+    flex: 1 1 calc(100% - 44px - var(--s-3));
+    min-width: 0;
+    padding-block: var(--s-3);
+  }
+
+  .phone-tools.is-open > div {
+    flex-wrap: wrap;
+  }
+
+  .phone-tools.is-open .btn {
+    padding-inline: var(--s-4);
+  }
+
+  /* Time, stream and level on one line, the message below at full width. */
+  .log-line {
+    flex-wrap: wrap;
+    column-gap: var(--s-4);
+    row-gap: 0;
+    padding-block: var(--s-2);
+  }
+
+  .log-line .log-body {
+    flex: 1 1 100%;
+  }
+
+  .log-line-sep {
+    display: none;
+  }
+
+  .phone-tools:not(.is-open) {
+    display: none;
+  }
+
+  .phone-tools.is-open select,
+  select.phone-tools.is-open,
+  input.phone-tools.is-open {
+    flex: 1 1 40%;
+    min-width: 0;
+    min-height: 40px;
+  }
+
+  .history-page {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .history-page > .history-filters {
+    order: -1;
+  }
+
+  /* Tables as lists --------------------------------------------------------
+     `.ptable-list` turns each table row into one list row. A cell shows only
+     when it carries a `cell-*` class; the rest of the columns are one tap away
+     in the drawer. */
+  .ptable-list,
+  .ptable-list tbody {
+    display: block;
+  }
+
+  .ptable-list thead {
+    display: none;
+  }
+
+  .ptable-list tr {
+    display: flex;
+    align-items: center;
+    gap: var(--s-4);
+    min-height: 54px;
+    padding: var(--s-4) var(--s-5);
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+  }
+
+  .ptable-list tr.item-row.sel {
+    background: var(--primary-soft);
+  }
+
+  .ptable-list tr td {
+    display: none;
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+
+  .ptable-list tr.item-row.sel td,
+  .ptable-list tr.group-row td,
+  .ptable-list tr.group-row:hover td {
+    border: 0;
+    background: none;
+  }
+
+  .ptable-list tr td[class*='cell-'] {
+    display: block;
+    flex-shrink: 0;
+    width: auto;
+  }
+
+  .ptable-list tr td.cell-main {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .ptable-list .cell-main .row-open-btn {
+    overflow: hidden;
+    font-size: var(--fs-lg);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ptable-list .cell-sub {
+    overflow: hidden;
+    color: var(--text-faint);
+    font-family: var(--font-sans);
+    font-size: var(--fs-xs);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ptable-list .cell-chev {
+    order: 1;
+  }
+
+  .ptable-list .cell-state:not(:has(> .pill:not([style*='none']), > div > .pill:not([style*='none']))) {
+    display: none;
+  }
+
+  .ptable-list .cell-time {
+    color: var(--text-faint);
+    font-size: var(--fs-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ptable-list .cell-check input {
+    width: 22px;
+    height: 22px;
+  }
+
+  .app-main:not(.is-selecting) .ptable-list .cell-check,
+  .app-main:not(.is-selecting) .hosts-row-select {
+    display: none;
+  }
+
+  .ptable-list .cell-action .btn {
+    padding: var(--s-3) var(--s-5);
+    font-size: var(--fs-sm);
+  }
+
+  /* The dot already says "fine". Only the exceptions get a word. */
+  .ptable-list .item-row .pill-healthy,
+  .ptable-list .item-row .pill-ok {
+    display: none;
+  }
+
+  .ptable-list tr.history-day {
+    min-height: 0;
+    padding-block: var(--s-3);
+    background: var(--surface-2);
+  }
+
+  .ptable-list tr.history-day th {
+    display: block;
+    padding: 0;
+    border: 0;
+  }
+
+  /* Hosts and nodes -------------------------------------------------------- */
+  .hosts-row-select {
+    width: 22px;
+    height: 22px;
+  }
+
+  .host-mobile-card-head {
+    min-height: 0;
+  }
+
+  .host-mobile-providers button.chip {
+    min-height: 26px;
+    font-size: var(--fs-2xs);
+  }
+
+  .host-mobile-card-metric .name {
+    display: inline-block;
+    margin: 0;
+    margin-inline-end: var(--s-2);
+    text-transform: none;
+  }
+
+  /* Every host card repeats this; Colour key in the options says the same. */
+  .host-mobile-providers .chip-strip-legend-btn {
+    display: none;
+  }
+
+  .user-action-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .apps-card-instance-link {
+    width: 36px;
+    height: 36px;
+    margin-block: calc(-1 * var(--s-3));
+  }
+
+  .stale-field-list {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  /* An app card's status and buttons sit side by side: stacked, they set the
+     card's height on their own. */
+  .apps-card .apps-card-pills {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--s-2);
+  }
+
+  .apps-card .apps-card-pills > * {
+    min-height: 30px;
+  }
+
+  .apps-card .apps-card-pills > button {
+    min-width: 36px;
+  }
+
+  /* A dialog too full for a floating card takes the screen. */
+  .phone-sheet {
+    padding: 0;
+  }
+
+  .phone-sheet > div {
+    height: 100%;
+    max-height: none;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .node-metrics {
+    padding: var(--s-5);
+  }
+
+  .node-metrics > div .justify-between {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .node-metrics .mono {
+    font-size: var(--fs-xs);
+  }
+
+  /* No double-tap gesture on a control: two quick taps are two taps. */
+  button,
+  a,
+  input,
+  select,
+  label,
+  [role="button"],
+  [role="checkbox"] {
+    touch-action: manipulation;
+  }
 }

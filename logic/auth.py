@@ -205,13 +205,19 @@ def get_auth_settings(conn: sqlite3.Connection) -> dict:
     return _auth_settings_cache
 
 
-def set_auth_setting(conn: sqlite3.Connection, key: str, value: str) -> None:
-    """Write one auth setting to the DB. Caller is responsible for calling
+def set_auth_setting(conn: Optional[sqlite3.Connection], key: str, value: str) -> None:
+    """Write one auth setting to the DB. With no connection it goes through
+    ``set_setting``, and so is stored (or refused) together with the rest of
+    an admin Save. Caller is responsible for calling
     invalidate_auth_settings_cache() after the transaction commits so the
     middleware picks it up on the next request.
     """
     if key not in _AUTH_SETTING_KEYS:
         raise ValueError(f"unknown auth setting: {key}")
+    if conn is None:
+        from logic.db import set_setting
+        set_setting(key, value)
+        return
     conn.execute(
         "INSERT INTO settings(key, value) VALUES (?, ?) "
         "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -1772,6 +1778,24 @@ def _username_key(ip: str, username: Optional[str]) -> Optional[str]:
     return f"{ip}|{(username or '').lower().strip()}"
 
 
+# One more bucket per account, whatever address the caller claims. The address
+# comes from X-Forwarded-For, which a client can forge, and a new address per
+# attempt never fills the other two buckets. Its limit is higher so that a
+# stranger can't lock somebody out with a handful of wrong guesses.
+_ACCOUNT_KEY = "account:"
+_ACCOUNT_LIMIT_FACTOR = 10
+
+
+def _limiter_keys(ip: str, username: Optional[str]) -> list[str]:
+    """Every bucket one login attempt counts against."""
+    keys = [ip]
+    uk = _username_key(ip, username)
+    if uk:
+        keys.append(uk)
+        keys.append(_ACCOUNT_KEY + str(username).strip().lower())
+    return keys
+
+
 def rate_limit_check(ip: str, username: Optional[str] = None) -> None:
     """Raise 429 if THIS IP or the (ip, username) tuple is locked out.
 
@@ -1780,11 +1804,7 @@ def rate_limit_check(ip: str, username: Optional[str] = None) -> None:
     Now both buckets are checked; lockout fires when either trips.
     """
     now = time.time()
-    keys = [ip]
-    uk = _username_key(ip, username)
-    if uk:
-        keys.append(uk)
-    for k in keys:
+    for k in _limiter_keys(ip, username):
         rec = _login_attempts.get(k)
         if not rec:
             continue
@@ -1803,10 +1823,6 @@ def rate_limit_record_failure(ip: str, username: Optional[str] = None) -> None:
     """Increment both the IP bucket AND the (ip, username) bucket.
     Lockouts on either bucket independently — same window + threshold."""
     now = time.time()
-    keys = [ip]
-    uk = _username_key(ip, username)
-    if uk:
-        keys.append(uk)
     # resolve per-call so a Save in Admin → Config takes effect
     # immediately without a restart. tuning_int caches via the
     # auth-settings cache, so this is sub-microsecond per call.
@@ -1815,13 +1831,14 @@ def rate_limit_record_failure(ip: str, username: Optional[str] = None) -> None:
     window = _tuning.tuning_int(Tunable.RATE_LIMIT_WINDOW_SECONDS)
     max_failures = _tuning.tuning_int(Tunable.RATE_LIMIT_MAX_FAILURES)
     lockout = _tuning.tuning_int(Tunable.RATE_LIMIT_LOCKOUT_SECONDS)
-    for k in keys:
+    for k in _limiter_keys(ip, username):
+        limit = max_failures * _ACCOUNT_LIMIT_FACTOR if k.startswith(_ACCOUNT_KEY) else max_failures
         rec = _login_attempts.get(k) or {"failures": 0, "window_start": now, "locked_until": 0.0}
         # Roll the window if the oldest failure is beyond the window.
         if now - rec["window_start"] > window:
             rec = {"failures": 0, "window_start": now, "locked_until": 0.0}
         rec["failures"] += 1
-        if rec["failures"] >= max_failures:
+        if rec["failures"] >= limit:
             rec["locked_until"] = now + lockout
         _login_attempts[k] = rec
 
@@ -1830,10 +1847,8 @@ def rate_limit_clear(ip: str, username: Optional[str] = None) -> None:
     """Clear BOTH buckets on success so a successful login resets the
     user's bucket too — otherwise an attacker who knows the username
     could keep tripping the (ip, username) bucket from a clean IP."""
-    _login_attempts.pop(ip, None)
-    uk = _username_key(ip, username)
-    if uk:
-        _login_attempts.pop(uk, None)
+    for k in _limiter_keys(ip, username):
+        _login_attempts.pop(k, None)
 
 
 # ----------------------------------------------------------------------------
@@ -2002,7 +2017,9 @@ def make_auth_middleware(db_conn_factory):
         if (
             request.method in ("POST", "PUT", "PATCH", "DELETE")
             and user is not None
-            and not _is_auth_optional(path)
+            # /api/me is auth-optional only so that its GET can answer
+            # "not signed in"; its writes change the account.
+            and (not _is_auth_optional(path) or path.startswith("/api/me/"))
             and not _is_bearer_request(request)
             # Beacon endpoints — `navigator.sendBeacon` cannot set
             # custom headers, so the X-CSRF-Token double-submit

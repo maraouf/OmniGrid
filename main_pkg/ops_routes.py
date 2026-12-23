@@ -87,9 +87,13 @@ if _TYPE_CHECKING:
     # admin-required write routes (3 sites in this file).
     from logic import schedules  # noqa: F401
 import asyncio
+import datetime as _dt
 import json
 import time
 from typing import Optional
+from zoneinfo import ZoneInfo
+
+from logic.ops import OP_TYPES
 
 
 # Load .env BEFORE any os.getenv() calls (including those done at import time
@@ -972,26 +976,20 @@ async def api_events(request: Request):
     )
 
 
-def _history_query(
+# The action types a day heading counts as "updates": something was moved to a
+# newer version. `user_update`, `settings_update` and friends are edits.
+_HISTORY_UPDATE_TYPES = ("update_stack", "update_container", "host_update")
+
+
+def _history_where(
     stack: Optional[str], op_type: Optional[str], status: Optional[str],
     actor: Optional[str], q: Optional[str],
     since: Optional[float], until: Optional[float],
-    limit: int,
-    offset: int = 0,
-    *,
-    with_total: bool = False,
     target_kind: Optional[str] = None,
-):
-    """Shared builder for filterable history queries. All filters are
-    optional; missing ones degrade gracefully to an unfiltered scan.
-
-    When ``with_total=True`` the return value is ``(rows, total)`` —
-    ``total`` is the unpaginated COUNT(*) for the same WHERE clause,
-    used by the SPA's server-side pager. Default ``with_total=False``
-    preserves the legacy list-only return shape so the export endpoints
-    don't pay the extra query.
-    """
-    where, params = [], []
+) -> tuple[str, list]:
+    """``(" WHERE …" or "", params)`` for the history filters. All optional."""
+    where: list[str] = []
+    params: list = []
     if stack:
         # Match ops whose recorded target_stack is this stack, plus historical
         # rows (pre-column) where target_name happens to equal it.
@@ -1024,16 +1022,77 @@ def _history_query(
         where.append(
             "(target_name LIKE ? ESCAPE '\\' "
             "OR target_id LIKE ? ESCAPE '\\' "
-            "OR error LIKE ? ESCAPE '\\')"
+            "OR error LIKE ? ESCAPE '\\' "
+            "OR actor LIKE ? ESCAPE '\\' "
+            # The page shows `ssh_run` as "ssh run"; both spellings match.
+            "OR op_type LIKE ? ESCAPE '\\' "
+            "OR REPLACE(op_type, '_', ' ') LIKE ? ESCAPE '\\')"
         )
-        params.extend([like, like, like])
+        params.extend([like] * 6)
     if since is not None:
         where.append("ts >= ?")
         params.append(since)
     if until is not None:
         where.append("ts <= ?")
         params.append(until)
-    where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+    return (" WHERE " + " AND ".join(where)) if where else "", params
+
+
+def _history_days(rows: list, tz: str, where_sql: str, params: list) -> list[dict]:
+    """Totals for every calendar day the page touches, newest first:
+    ``{day, total, updates, failed}``. ``tz`` is the viewer's own IANA zone, so
+    the days are the ones on their screen; an unknown zone answers ``[]``.
+
+    Counted in the database, not from ``rows``: the first and last day of a page
+    usually continue on the neighbouring one.
+    """
+    try:
+        zone = ZoneInfo(tz)
+    except (KeyError, ValueError, OSError):
+        return []
+    days = sorted(
+        {_dt.datetime.fromtimestamp(float(r["ts"]), zone).date() for r in rows}, reverse=True)
+    marks = ",".join("?" * len(_HISTORY_UPDATE_TYPES))
+    sql = (
+        "SELECT COUNT(*) AS total, "
+        f"COALESCE(SUM(status = 'success' AND op_type IN ({marks})), 0) AS updates, "
+        "COALESCE(SUM(status = 'error'), 0) AS failed "
+        f"FROM history{where_sql}{' AND' if where_sql else ' WHERE'} ts >= ? AND ts < ?"
+    )
+    out = []
+    with db_conn() as c:
+        for day in days:
+            start = _dt.datetime.combine(day, _dt.time.min, zone)
+            end = _dt.datetime.combine(day + _dt.timedelta(days=1), _dt.time.min, zone)
+            row = c.execute(
+                sql, [*_HISTORY_UPDATE_TYPES, *params, start.timestamp(), end.timestamp()],
+            ).fetchone()
+            out.append({"day": day.isoformat(), "total": int(row["total"]),
+                        "updates": int(row["updates"]), "failed": int(row["failed"])})
+    return out
+
+
+def _history_query(
+    stack: Optional[str], op_type: Optional[str], status: Optional[str],
+    actor: Optional[str], q: Optional[str],
+    since: Optional[float], until: Optional[float],
+    limit: int,
+    offset: int = 0,
+    *,
+    with_total: bool = False,
+    target_kind: Optional[str] = None,
+):
+    """Shared builder for filterable history queries. All filters are
+    optional; missing ones degrade gracefully to an unfiltered scan.
+
+    When ``with_total=True`` the return value is ``(rows, total)`` —
+    ``total`` is the unpaginated COUNT(*) for the same WHERE clause,
+    used by the SPA's server-side pager. Default ``with_total=False``
+    preserves the legacy list-only return shape so the export endpoints
+    don't pay the extra query.
+    """
+    where_sql, params = _history_where(
+        stack, op_type, status, actor, q, since, until, target_kind)
     eff_limit = max(1, min(limit, 5000))
     eff_offset = max(0, int(offset or 0))
     data_sql = f"SELECT * FROM history{where_sql} ORDER BY ts DESC LIMIT ? OFFSET ?"
@@ -1056,7 +1115,7 @@ def _history_query(
 
 
 @app.get("/api/history")
-async def api_history(
+def api_history(
     limit: int = 100,
     offset: int = 0,
     stack: Optional[str] = None,
@@ -1067,8 +1126,13 @@ async def api_history(
     since: Optional[float] = None,
     until: Optional[float] = None,
     target_kind: Optional[str] = None,
+    tz: Optional[str] = None,
 ):
-    """Return paginated history rows with optional filters."""
+    """Return paginated history rows with optional filters.
+
+    ``tz`` (an IANA zone name) adds ``days``: the totals of each calendar day on
+    this page, under the same filters.
+    """
     rows, total = _history_query(
         stack, op_type, status, actor, q, since, until,
         limit, offset=offset, with_total=True,
@@ -1077,6 +1141,11 @@ async def api_history(
     return {
         "history": rows,
         "total": total,
+        # Every type a row can carry, so the filter never lags the registry.
+        "op_types": sorted(OP_TYPES),
+        "days": _history_days(list(rows), tz, *_history_where(
+            stack, op_type, status, actor, q, since, until, target_kind,
+        )) if tz else [],
         "offset": max(0, int(offset or 0)),
         "limit": max(1, min(int(limit or 100), 5000)),
     }
@@ -1084,7 +1153,7 @@ async def api_history(
 
 # noinspection DuplicatedCode
 @app.get("/api/history.json")
-async def api_history_json_export(
+def api_history_json_export(
     limit: int = 5000,
     stack: Optional[str] = None,
     op_type: Optional[str] = None,
@@ -1105,7 +1174,7 @@ async def api_history_json_export(
 
 # noinspection DuplicatedCode
 @app.get("/api/history.csv")
-async def api_history_csv_export(
+def api_history_csv_export(
     limit: int = 5000,
     stack: Optional[str] = None,
     op_type: Optional[str] = None,

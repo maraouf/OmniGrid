@@ -510,7 +510,8 @@ async def api_local_login(
                 "kind": "totp_required",
                 "ip": ip,
             })
-            auth.rate_limit_clear(ip, username)
+            # The limiter is NOT cleared here: the sign-in is only half done,
+            # and clearing it would give a stolen password endless tries.
             return JSONResponse({
                 "step": "totp_required",
                 "challenge_id": cid,
@@ -655,6 +656,10 @@ async def api_local_login_totp(
                 policy["totp_lockout_max_failures"],
                 policy["totp_lockout_minutes"] * 60,
             )
+            # Commit now: the HTTPException below leaves this block with an
+            # error, which rolls back anything still pending. Uncommitted, the
+            # counter never moved and the lockout never came.
+            c.commit()
             auth.rate_limit_record_failure(ip)
             print(f"[totp] {u.username} verify FAILED ({n}/{policy['totp_lockout_max_failures']})")
             if locked:
@@ -670,7 +675,7 @@ async def api_local_login_totp(
         # Success path -- consume the challenge, clear lockout, issue cookie.
         _consume_totp_challenge(challenge_id)
         auth.clear_totp_lockout(c, user_id)
-        auth.rate_limit_clear(ip)
+        auth.rate_limit_clear(ip, u.username)
         auth.touch_last_login(c, user_id)
         cookie_value, expires_at = auth.create_session(
             c, user_id, ip, request.headers.get("user-agent"),
@@ -751,7 +756,7 @@ async def api_local_login_totp_setup_confirm(
             c, user_id, encrypted_secret, encrypted_codes_json,
         )
         _consume_totp_challenge(challenge_id)
-        auth.rate_limit_clear(ip)
+        auth.rate_limit_clear(ip, u.username)
         auth.touch_last_login(c, user_id)
         cookie_value, expires_at = auth.create_session(
             c, user_id, ip, request.headers.get("user-agent"),
@@ -1041,7 +1046,7 @@ async def api_local_login_webauthn_finish(
         auth.update_credential_after_use(
             c, stored["id"], verified["new_sign_count"],
         )
-        auth.rate_limit_clear(ip)
+        auth.rate_limit_clear(ip, u.username)
         auth.touch_last_login(c, user_id)
         cookie_value, expires_at = auth.create_session(
             c, user_id, ip, request.headers.get("user-agent"),

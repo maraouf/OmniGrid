@@ -634,13 +634,15 @@ export default {
       const _arg = (arg == null) ? '' : String(arg).trim();
       const _confirm = !!(opts && opts.confirm);
       const _opts = {method: 'POST'};
-      if (_arg || _confirm) {
+      // An automatic re-check of a run that is still going, not a new run.
+      const _poll = !!(opts && opts._pollAttempt);
+      if (_arg || _confirm || _poll) {
         _opts.headers = {'Content-Type': 'application/json'};
-        _opts.body = JSON.stringify({arg: _arg, confirm: _confirm});
+        _opts.body = JSON.stringify({arg: _arg, confirm: _confirm, poll: _poll});
       }
       const r = await fetch('/api/services/' + encodeURIComponent(inst.host_id)
         + '/' + encodeURIComponent(inst.service_idx)
-        + '/skill/' + encodeURIComponent(skillId), _opts);
+        + '/skill/' + encodeURIComponent(skillId) + this.chipQuery(inst), _opts);
       const j = await r.json().catch(() => ({}));
       this._appSkillResult = this._appSkillResult || {};
       const resKey = 'res:' + this.appInstanceKey(inst) + ':' + skillId;

@@ -627,9 +627,7 @@ export default {
           if (h.beszel_id || h.beszel_name || h.ne_url || h.pulse_name || h.webmin_name) {
             const key = this.hostHistoryKey(h);
             const cached = key && this.hostHistory && this.hostHistory[key];
-            if (!cached
-              || !Array.isArray(cached.series)
-              || cached.series.length < 2) {
+            if (this._historyWanted(cached, 'series')) {
               try {
                 this.loadHostHistory(h.beszel_id || '', h.id);
               } catch {
@@ -644,9 +642,7 @@ export default {
           // prefetch.
           if (this._snmpHasProbeTarget(h) && typeof this.loadHostSnmpHistory === 'function') {
             const snmpCached = this.hostSnmpHistory && this.hostSnmpHistory[h.id];
-            if (!snmpCached
-              || !Array.isArray(snmpCached.points)
-              || snmpCached.points.length < 2) {
+            if (this._historyWanted(snmpCached, 'points')) {
               try {
                 this.loadHostSnmpHistory(h.id, 1);
               } catch {
@@ -658,13 +654,15 @@ export default {
     };
     const handle = (entries) => {
       for (const entry of entries) {
-        if (!entry.isIntersecting) {
-          continue;
-        }
         const id = entry.target && entry.target.getAttribute('data-host-id');
         if (!id) {
           continue;
         }
+        if (!entry.isIntersecting) {
+          this._hostElsOnScreen.delete(entry.target);
+          continue;
+        }
+        this._hostElsOnScreen.add(entry.target);
         if (this._hostSeenIds.has(id)) {
           continue;
         }
@@ -677,6 +675,66 @@ export default {
       threshold: 0,
     });
     return this._hostRowObserver;
+  },
+
+  // Rows in or near the viewport, kept by the observer above. Elements, not
+  // ids: every host has a phone card AND a table row, and the hidden one of
+  // the two reports "not visible" for the same id.
+  _hostElsOnScreen: new Set(),
+  _hostIdsOnScreen() {
+    return new Set([...this._hostElsOnScreen].map(el => el.getAttribute('data-host-id')));
+  },
+  // Is a history request worth making? Not when the last answer was already
+  // "nothing recorded" a moment ago: a host without samples stays that way.
+  _historyWanted(cached, field) {
+    if (!cached || !Array.isArray(cached[field])) {
+      return true;
+    }
+    return cached[field].length < 2 && Date.now() - (cached.loadedAt || 0) > 300000;
+  },
+  // One host changed on the server. Fetch it again only when somebody can see
+  // it: the open drawer, or a row already shown on the Hosts view. Everything
+  // else is refreshed when the Hosts view (or the tab) is opened again.
+  _hostChanged(id) {
+    const hidden = document.visibilityState === 'hidden';
+    const inDrawer = !!(this.drawerHost && this.drawerHost.id === id);
+    if (hidden || !(inDrawer || (this.view === 'hosts' && this._hostSeenIds.has(id)))) {
+      this._hostsMissedWhileHidden = this._hostsMissedWhileHidden || hidden;
+      return;
+    }
+    this._hostObserverPending = this._hostObserverPending || new Set();
+    this._hostObserverPending.add(id);
+    if (typeof this._scheduleHostObserverFlush === 'function') {
+      this._scheduleHostObserverFlush();
+    } else {
+      this._runHostRefreshQueue([id]).catch(() => {
+      });
+    }
+  },
+  // The Hosts view's own refresh timer, the only place that starts it. An
+  // interval polls unless the live stream already delivers. Live mode gets a
+  // slow refresh of the rows on screen, for the readings no event carries.
+  _startHostsTimer() {
+    if (this._hostsTimer) {
+      clearInterval(this._hostsTimer);
+      this._hostsTimer = null;
+    }
+    const live = this.refreshInterval === -1;
+    if (this.view !== 'hosts' || !(live || this.statsInterval > 0)) {
+      return;
+    }
+    this._hostsTimer = setInterval(() => {
+      if (document.visibilityState === 'hidden') {
+        return;
+      }
+      if (live && this._sseConnected) {
+        this._runHostRefreshQueue([...this._hostIdsOnScreen()].filter(id =>
+          (this.hosts || []).some(h => h.id === id && h.status !== 'unconfigured'))).catch(() => {
+        });
+      } else if (!this._sseConnected) {
+        this._pollWrap(this.loadHosts());
+      }
+    }, (live ? 60 : this.statsInterval) * 1000);
   },
 
   loadHosts(force = false) {
@@ -819,6 +877,7 @@ export default {
         // /api/hosts/list response before any /api/hosts/one/{id}
         // call lands.
         'http_probe_enabled', 'http_probe_urls', 'http_probe_has_targets',
+        'port_scan_off',
       ];
       const incoming = Array.isArray(d.hosts) ? d.hosts : [];
       const incomingIds = new Set(incoming.map(h => h.id));
@@ -904,6 +963,7 @@ export default {
       if (typeof this._bumpHostsConfiguredVersion === 'function') {
         this._bumpHostsConfiguredVersion();
       }
+      this._updateWorkingProviders();
       this.hostsCuratedCount = Number.isFinite(d.curated_count) ? d.curated_count : 0;
       this.hostsEnabledCount = Number.isFinite(d.enabled_count) ? d.enabled_count : 0;
       // Trim persisted expansion state to hosts that actually exist.
@@ -1033,9 +1093,7 @@ export default {
       if (host.beszel_id || host.ne_url || host.pulse_name || host.webmin_name) {
         const key = this.hostHistoryKey(host);
         const cached = key && this.hostHistory && this.hostHistory[key];
-        if (!cached
-          || !Array.isArray(cached.series)
-          || cached.series.length < 2) {
+        if (this._historyWanted(cached, 'series')) {
           try {
             this.loadHostHistory(host.beszel_id || '', host.id);
           } catch {
@@ -1044,9 +1102,7 @@ export default {
       }
       if (this._snmpHasProbeTarget(host) && typeof this.loadHostSnmpHistory === 'function') {
         const snmpCached = this.hostSnmpHistory && this.hostSnmpHistory[host.id];
-        if (!snmpCached
-          || !Array.isArray(snmpCached.points)
-          || snmpCached.points.length < 2) {
+        if (this._historyWanted(snmpCached, 'points')) {
           try {
             this.loadHostSnmpHistory(host.id, 1);
           } catch {
@@ -1168,14 +1224,25 @@ export default {
       // memoized table effect can be left holding a stale per-flush cache —
       // see the hostsStatusRevision declaration).
       const _prevStatus = row.status;
+      // A list or object that says the same thing is left alone: a new one
+      // would redraw every part of the row that shows it.
+      const before = Alpine.raw(row);
+      const put = (k, value) => {
+        if (value && typeof value === 'object' && before[k]
+          && JSON.stringify(before[k]) === JSON.stringify(value)) {
+          return;
+        }
+        row[k] = value;
+      };
       for (const k of CURATED_REFRESH_FIELDS) {
-        row[k] = (host[k] === undefined) ? null : host[k];
+        put(k, (host[k] === undefined) ? null : host[k]);
       }
       for (const k of Object.keys(host)) {
         if (!CURATED_REFRESH_FIELDS.has(k)) {
-          row[k] = host[k];
+          put(k, host[k]);
         }
       }
+      this._updateWorkingProviders();
       if (row.status !== _prevStatus) {
         this.hostsStatusRevision = (this.hostsStatusRevision || 0) + 1;
       }
@@ -1214,9 +1281,7 @@ export default {
         if (row.beszel_id || row.ne_url || row.pulse_name || row.webmin_name) {
           const histKey = this.hostHistoryKey(row);
           const cached = histKey && this.hostHistory && this.hostHistory[histKey];
-          if (!cached
-            || !Array.isArray(cached.series)
-            || cached.series.length < 2) {
+          if (this._historyWanted(cached, 'series')) {
             this.loadHostHistory(row.beszel_id || '', row.id);
           }
         }
@@ -1237,9 +1302,7 @@ export default {
         // cache is still empty / sparse.
         if (this._snmpHasProbeTarget(row) && typeof this.loadHostSnmpHistory === 'function') {
           const snmpCached = this.hostSnmpHistory && this.hostSnmpHistory[row.id];
-          if (!snmpCached
-            || !Array.isArray(snmpCached.points)
-            || snmpCached.points.length < 2) {
+          if (this._historyWanted(snmpCached, 'points')) {
             this.loadHostSnmpHistory(row.id, 1);
           }
         }

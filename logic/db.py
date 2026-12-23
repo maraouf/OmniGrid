@@ -27,6 +27,7 @@ import re
 import sqlite3
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Optional, TypedDict
 
 from logic.env_keys import EnvKey, env_get
@@ -202,6 +203,33 @@ def db_conn():
         conn.close()
 
 
+_held: sqlite3.Connection | None = None
+
+
+def hold_database_open() -> None:
+    """Keep one idle connection open for the life of the process.
+
+    When the LAST connection closes, SQLite copies the write-ahead log back
+    into the database, waits for the disk and deletes the log. Every caller
+    here opens and closes its own connection, so without this each quiet-time
+    write paid for all of that (about 35 ms instead of 1 ms). The connection
+    never keeps a transaction open, which would stop the log being recycled.
+    """
+    global _held
+    if _held is None and DB_PATH:
+        conn = sqlite3.connect(DB_PATH, check_same_thread=False, isolation_level=None)
+        conn.execute("SELECT count(*) FROM sqlite_master").fetchall()
+        _held = conn
+
+
+def release_database() -> None:
+    """Close the idle connection, which also tidies the write-ahead log."""
+    global _held
+    if _held is not None:
+        _held.close()
+        _held = None
+
+
 class WriteBatch:
     """Records `execute` / `executemany` calls, then applies them in ONE
     transaction with `apply()` — meant for `await asyncio.to_thread(b.apply)`.
@@ -271,7 +299,7 @@ def prune_rows_older_than(table: str, cutoff_ts: int, *,
 
     Uses ``DELETE ... WHERE rowid IN (SELECT rowid ... WHERE ts < ? LIMIT ?)``
     so it works without SQLite's optional ``DELETE ... LIMIT`` compile flag;
-    the inner SELECT seeks the table's ``(ts)`` index. Returns the total rows
+    the inner SELECT seeks the table's primary key or ``(ts)`` index. Returns the total rows
     deleted. ``table`` / ``ts_col`` MUST be trusted literals (validated against
     a conservative identifier pattern; never pass user input).
     """
@@ -666,10 +694,62 @@ import threading as _threading  # noqa: E402,PLC0415
 _SETTINGS_KV_CACHE_LOCK = _threading.RLock()
 
 
-def _invalidate_settings_cache() -> None:
-    """Force the next ``get_setting()`` to reload the full settings table."""
+def invalidate_settings_cache() -> None:
+    """Force the next ``get_setting()`` to reload the full settings table.
+
+    Call it AFTER the write has committed. Before, another thread could
+    reload the old rows in between and serve them for the whole TTL — long
+    enough for the next save of `hosts_config` to be built on a stale copy
+    and undo this one. The lock makes it wait for a reload already running."""
     global _SETTINGS_KV_CACHE_TS
-    _SETTINGS_KV_CACHE_TS = 0.0
+    with _SETTINGS_KV_CACHE_LOCK:
+        _SETTINGS_KV_CACHE_TS = 0.0
+
+
+_invalidate_settings_cache = invalidate_settings_cache
+
+
+def _cache_committed_setting(key: str, value: str) -> None:
+    """Put one COMMITTED value into the read-through cache, in place: a full
+    reload per write is what background writers used to cause. Under the
+    reload lock for the reason given in `invalidate_settings_cache`."""
+    with _SETTINGS_KV_CACHE_LOCK:
+        if _SETTINGS_KV_CACHE_TS:
+            _SETTINGS_KV_CACHE[key] = value
+
+
+class _SettingsWrites(dict):
+    """The rows one admin Save has collected, and what to do once they are
+    stored. ``open`` goes False at the end, so a background task that
+    inherited the Save's context writes directly again."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.open = True
+        self.after: list = []
+
+
+# Per request, not global: with a global one, a background write that landed
+# while a Save was waiting on the network joined that Save's rows, and would
+# be thrown away with them if the Save was refused.
+_settings_writes: ContextVar[Optional[_SettingsWrites]] = ContextVar(
+    "settings_writes", default=None)
+
+
+def _open_writes() -> Optional[_SettingsWrites]:
+    buf = _settings_writes.get()
+    return buf if buf is not None and buf.open else None
+
+
+def after_settings_commit(fn) -> None:
+    """Run ``fn`` once the current Save is stored (now, if there is none).
+    For dropping caches and telling other tabs: either one done early makes
+    somebody read the old rows and keep them."""
+    buf = _open_writes()
+    if buf is None:
+        fn()
+    else:
+        buf.after.append(fn)
 
 
 def get_setting(key: str, default: str = "") -> str:
@@ -684,12 +764,10 @@ def get_setting(key: str, default: str = "") -> str:
     slow-query storm operators saw pre-fix).
     """
     global _SETTINGS_KV_CACHE, _SETTINGS_KV_CACHE_TS
-    # Multi-field-Save batch buffer wins for read-after-write inside the
-    # batch context: a value the handler just wrote (still buffered, not yet
-    # committed) must be visible to a same-request re-read. See
-    # `_settings_write_buffer`.
-    if _settings_write_buffer[0] is not None and key in _settings_write_buffer[0]:
-        return _settings_write_buffer[0][key]
+    # A value this same Save already set, but has not stored yet.
+    pending = _open_writes()
+    if pending is not None and key in pending:
+        return pending[key]
     now = time.monotonic()
     if not _SETTINGS_KV_CACHE_TS or (now - _SETTINGS_KV_CACHE_TS) >= _SETTINGS_KV_CACHE_TTL:
         # Single-flight refill — N concurrent cache-miss callers share ONE
@@ -752,26 +830,31 @@ def set_setting(key: str, value: str) -> None:
     # high-frequency background writes) bypass the buffer so they commit
     # immediately, which keeps background ticks (telegram listener offset,
     # swarm autoheal cooldown anchors) unaffected even if they race the
-    # admin-save handler's `await`s. See `_settings_write_buffer`.
-    if (_settings_write_buffer[0] is not None
+    # admin-save handler's `await`s. See `_SettingsWrites`.
+    pending = _open_writes()
+    if (pending is not None
         and key != _SETTINGS_VERSION_KEY
         and key not in _SETTINGS_VERSION_EXCLUDED):
-        _settings_write_buffer[0][key] = value
-        # Keep the read-through cache coherent so a same-request get_setting
-        # returns the buffered value through the cache path too (the buffer
-        # check in get_setting is the primary read-after-write guarantee;
-        # this is belt-and-braces for any direct cache touch).
-        if _SETTINGS_KV_CACHE_TS:
-            _SETTINGS_KV_CACHE[key] = value
+        pending[key] = value
         # Mark version-bump pending so the outer defer context bumps once on
         # exit — same contract as the inline-write path's pending flag below.
         _settings_version_pending[0] = True
         return
+    version = None
     with db_conn() as c:
         c.execute(
             "INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)",
             (key, value),
         )
+        if key != _SETTINGS_VERSION_KEY and key not in _SETTINGS_VERSION_EXCLUDED:
+            if _settings_version_deferred_count[0] > 0:
+                # A defer-context is active — accumulate one notional bump
+                # and let the context exit issue a single
+                # `_bump_settings_version_in` at the end. Multi-field admin
+                # Saves collapse N bumps into one this way.
+                _settings_version_pending[0] = True
+            else:
+                version = _bump_settings_version_in(c)
         # Update the read-through cache IN PLACE with the new value rather
         # than invalidating the whole cache. Pre-fix every set_setting call
         # reset `_SETTINGS_KV_CACHE_TS = 0`, forcing the NEXT get_setting to
@@ -787,18 +870,10 @@ def set_setting(key: str, value: str) -> None:
         # The cache TS is untouched — the existing TTL still refreshes the
         # cache periodically to catch any drift from out-of-band writes (e.g.
         # a direct sqlite3 CLI session) without paying the per-write cost.
-        if _SETTINGS_KV_CACHE_TS:
-            _SETTINGS_KV_CACHE[key] = value
-        if key == _SETTINGS_VERSION_KEY or key in _SETTINGS_VERSION_EXCLUDED:
-            return
-        if _settings_version_deferred_count[0] > 0:
-            # A defer-context is active — accumulate one notional bump
-            # and let the context exit issue a single `_bump_settings_version_in`
-            # at the end. Multi-field admin Saves through `api_set_settings`
-            # collapse N bumps into one this way.
-            _settings_version_pending[0] = True
-            return
-        _bump_settings_version_in(c)
+        # Only after the commit — hence below, outside this block.
+    _cache_committed_setting(key, value)
+    if version is not None:
+        _cache_committed_setting(_SETTINGS_VERSION_KEY, version)
 
 
 _SETTINGS_VERSION_KEY = "_settings_version"
@@ -836,15 +911,6 @@ _SETTINGS_VERSION_EXCLUDED = frozenset({
 # count because the context manager's enter/exit is synchronous.
 _settings_version_deferred_count = [0]
 _settings_version_pending = [False]
-# Multi-field admin Save batch buffer — when active (set by
-# `batch_settings_writes()`) the OUTER context manager collects non-excluded
-# `set_setting` calls into one dict and flushes them in ONE INSERT-OR-REPLACE
-# transaction on exit (instead of N separate db_conn open/insert/commit/close
-# cycles). Excluded keys (high-frequency background writes — telegram offset,
-# swarm autoheal cooldowns) bypass the buffer and commit immediately, so a
-# background tick during the save handler's `await`s can't mis-buffer.
-# Single-element list mirrors the version-bump defer pattern above.
-_settings_write_buffer: list = [None]
 
 
 @contextmanager
@@ -875,7 +941,9 @@ def defer_settings_version_bump():
             _settings_version_pending[0] = False
             try:
                 with db_conn() as c:
-                    _bump_settings_version_in(c)
+                    version = _bump_settings_version_in(c)
+                if version is not None:
+                    _cache_committed_setting(_SETTINGS_VERSION_KEY, version)
             except (sqlite3.Error, RuntimeError, OSError):
                 # Defence-in-depth: a defer-exit bump failure must NOT
                 # propagate out of the context manager and break the
@@ -908,43 +976,37 @@ def batch_settings_writes():
     Read-after-write inside the context is correct: :func:`get_setting`
     checks the buffer FIRST before falling back to the cache + DB.
 
-    Nestable — only the outermost exit flushes. The flush runs in ``finally``
-    so writes the handler made before raising still persist (preserves the
-    pre-batch "partial writes persist on a mid-way exception" behaviour
-    closely; the writes commit at exit instead of incrementally during the
-    handler). A flush failure is swallowed — same defence-in-depth as the
-    version-bump defer's flush-failure handling — so the caller's request
-    isn't broken by a transient DB error on the way out.
+    Nestable — only the outermost exit flushes. All or nothing: when the
+    handler raises (a field was refused), nothing is stored, and a write that
+    fails raises, so a Save never answers "ok" for rows that were not kept.
     """
-    if _settings_write_buffer[0] is not None:
+    if _open_writes() is not None:
         # nested — reuse the outer buffer; only the outermost flushes
         yield
         return
-    _settings_write_buffer[0] = {}
+    buf = _SettingsWrites()
+    token = _settings_writes.set(buf)
     try:
         yield
     finally:
-        buf = _settings_write_buffer[0]
-        # Deactivate BEFORE the flush so the flush's db_conn + any get_setting
-        # called from the flush path (none today, defence-in-depth) see normal
-        # mode — the buffered values are about to land in the DB anyway.
-        _settings_write_buffer[0] = None
-        if buf:
-            try:
-                with db_conn() as c:
-                    c.executemany(
-                        "INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)",
-                        list(buf.items()),
-                    )
-            except (sqlite3.Error, RuntimeError, OSError):
-                pass
-            # Invalidate the read-through cache so post-context get_setting
-            # calls reload from the committed DB state.
-            _invalidate_settings_cache()
+        # Closed before the flush, and closed for any task that inherited it.
+        buf.open = False
+        _settings_writes.reset(token)
+    if buf:
+        with db_conn() as c:
+            c.executemany(
+                "INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)",
+                list(buf.items()),
+            )
+        invalidate_settings_cache()
+    for fn in buf.after:
+        fn()
 
 
-def _bump_settings_version_in(c) -> None:
-    """Increment `_settings_version` inside an existing connection.
+def _bump_settings_version_in(c) -> Optional[str]:
+    """Returns the new version for the caller to cache once it commits.
+
+    Increment `_settings_version` inside an existing connection.
     Caller is responsible for the commit (the surrounding `db_conn()`
     context manager handles it). Treats a missing row as starting from
     0 → 1; a malformed value rolls back to 0 → 1 too so corrupt state
@@ -965,14 +1027,12 @@ def _bump_settings_version_in(c) -> None:
             "INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)",
             (_SETTINGS_VERSION_KEY, str(cur + 1)),
         )
-        # the version row changed via a direct write — invalidate so
-        # get_settings_version() (and any get_setting) reloads.
-        _invalidate_settings_cache()
+        return str(cur + 1)
     except (sqlite3.Error, RuntimeError):
         # Defence-in-depth: a version-bump failure must NOT roll back
         # the operator's actual settings write. Worst case the SPA
         # misses a cross-tab notification — recoverable on next poll.
-        pass
+        return None
 
 
 def get_settings_version() -> int:

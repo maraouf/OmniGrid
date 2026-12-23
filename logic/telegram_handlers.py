@@ -172,6 +172,10 @@ async def _try_dispatch_skill_command(
             "Profile → Telegram, then reply with <code>/link &lt;code&gt;</code>.",
         )
         return True
+    # App skills are admin-only on the web, so they are here as well.
+    if not _listener().is_admin_username(mapped):
+        await _listener()._send_reply(client, _listener()._ADMIN_ONLY_REPLY)
+        return True
 
     # Fleet skills aggregate across EVERY instance (run_skill ignores the
     # targeted chip), so they run HOST-LESS — no per-host arg, no "specify
@@ -1694,15 +1698,19 @@ async def _cmd_bounce(client: httpx.AsyncClient, args: list[str], msg: dict) -> 
         is_confirm=is_confirm,
     ):
         return
-    from logic.ops import new_op as _new_op
+    from logic.ops import OpConflict, new_op as _new_op
     from logic.ops_extras import do_interface_bounce as _do_bounce
     _tl = _listener()
     sender_id = (msg.get("from") or {}).get("id")
     linked_user = _tl._lookup_omnigrid_user(sender_id) if sender_id is not None else None
     hosts = _tl._load_hosts_config()
     fs = _ssh.resolve_interface_failsafe(host_id, hosts)
-    op = _new_op("interface_bounce", host_id, label,
-                 actor=(f"telegram:{linked_user}" if linked_user else "telegram"))
+    try:
+        op = _new_op("interface_bounce", host_id, label,
+                     actor=(f"telegram:{linked_user}" if linked_user else "telegram"))
+    except OpConflict as e:
+        await _tl._send_reply(client, f"⏳ {_tl._escape(str(e))}")
+        return
     _spawn_bg(
         _do_bounce(op, host_id, interface, hosts, down_seconds=down_seconds),
         label=f"telegram-bounce:{host_id}",
@@ -1851,14 +1859,18 @@ async def _cmd_osupdate(client: httpx.AsyncClient, args: list[str], msg: dict) -
     ):
         return
     # Dispatch as a background Operation (the update runs for minutes).
-    from logic.ops import new_op as _new_op
+    from logic.ops import OpConflict, new_op as _new_op
     from logic.ops_extras import do_host_update as _do_host_update
     _tl = _listener()
     sender_id = (msg.get("from") or {}).get("id")
     linked_user = _tl._lookup_omnigrid_user(sender_id) if sender_id is not None else None
     actor = f"telegram:{linked_user}" if linked_user else "telegram"
     hosts = _tl._load_hosts_config()
-    op = _new_op("host_update", host_id, label, actor=actor)
+    try:
+        op = _new_op("host_update", host_id, label, actor=actor)
+    except OpConflict as e:
+        await _tl._send_reply(client, f"⏳ {_tl._escape(str(e))}")
+        return
     _spawn_bg(
         _do_host_update(op, host_id, hosts, firmware=firmware, reboot=reboot),
         label=f"telegram-osupdate:{host_id}",
@@ -2365,8 +2377,12 @@ async def _cmd_cleanup(client: httpx.AsyncClient, args: list[str], msg: dict) ->
         )
         return
 
-    # Destructive gate
-    if not is_confirm and not _listener()._allow_destructive():
+    # Destructive gate. Sent bare, the command may come from a read-only
+    # account (the dispatcher asks for an admin only when there is an
+    # argument), so that account gets the list whatever the setting says.
+    sender = _listener()._lookup_omnigrid_user((msg.get("from") or {}).get("id"))
+    may_run = _listener()._allow_destructive() and _listener().is_admin_username(sender)
+    if not is_confirm and not may_run:
         # Render preview list, prompt for /cleanup confirm.
         lines = [
             f"🧹 <b>{len(removables)} container(s) eligible for cleanup</b>",

@@ -232,7 +232,7 @@ def _prune_db_size_samples() -> int:
     for consistency (and so it never holds the lock behind a bigger delete)."""
     days = tuning.tuning_int(Tunable.DB_SIZE_HISTORY_DAYS)
     cutoff = int(time.time()) - days * 86400
-    # Seeks idx_db_size_samples_ts.
+    # Seeks the primary key.
     return prune_rows_older_than("db_size_samples", cutoff)
 
 

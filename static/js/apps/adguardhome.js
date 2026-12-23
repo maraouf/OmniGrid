@@ -333,7 +333,7 @@ async function adguardFleetSkill(app, skillId, opts) {
     // backend's destructive-skill gate requires it.
     const r = await fetch('/api/services/' + encodeURIComponent(target.host_id)
       + '/' + encodeURIComponent(target.service_idx)
-      + '/skill/' + encodeURIComponent(skillId),
+      + '/skill/' + encodeURIComponent(skillId) + this.chipQuery(target),
       {
         method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({confirm: true})

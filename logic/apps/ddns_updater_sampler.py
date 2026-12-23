@@ -26,7 +26,7 @@ from typing import Optional
 
 from logic import tuning as _tuning
 from logic.apps._common import resolve_sample_interval, sampler_instances
-from logic.db import db_conn, prune_rows_older_than
+from logic.db import WriteBatch, db_conn, prune_rows_older_than
 from logic.sampler_loop import lifespan_sampler_loop
 from logic.tuning import Tunable as _Tunable
 
@@ -70,7 +70,7 @@ async def _probe_one(host_id: str, service_idx: int,
     fail_count = int(data.get("fail_count") or 0)
     up_count = int(data.get("up_count") or 0)
     try:
-        with db_conn() as c:
+        with WriteBatch() as c:
             c.execute(
                 "INSERT OR REPLACE INTO ddns_samples "
                 "(ts, host_id, service_idx, public_ip, records_total, fail_count, up_count) "
@@ -78,6 +78,7 @@ async def _probe_one(host_id: str, service_idx: int,
                 (int(time.time()), host_id, int(service_idx),
                  public_ip, records_total, fail_count, up_count),
             )
+        await asyncio.to_thread(c.apply)
     except Exception as e:  # noqa: BLE001
         print(f"[ddns_sampler] write {host_id}#{service_idx} failed: {e}")
 

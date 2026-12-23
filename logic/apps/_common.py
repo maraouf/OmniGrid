@@ -152,7 +152,7 @@ async def probe_blocker_sample(fetch_fn, table: str, host_id: str,
     fetch_fn + table + log_tag differ."""
     import asyncio as _asyncio  # noqa: PLC0415
     import time as _time  # noqa: PLC0415
-    from logic.db import db_conn  # noqa: PLC0415
+    from logic.db import WriteBatch  # noqa: PLC0415
     try:
         data = await fetch_fn(host_row, chip, host_id=host_id,
                               service_idx=int(service_idx), force=True)
@@ -170,11 +170,12 @@ async def probe_blocker_sample(fetch_fn, table: str, host_id: str,
            int(data.get("queries_today") or 0), int(data.get("blocked_today") or 0),
            int(data.get("num_clients") or 0))
     try:
-        with db_conn() as c:
+        with WriteBatch() as c:
             c.execute(
                 f"INSERT OR REPLACE INTO {_safe_table(table)} "
                 "(ts, host_id, service_idx, queries, blocked, clients) "
                 "VALUES (?,?,?,?,?,?)", row)
+        await asyncio.to_thread(c.apply)
     except Exception as e:  # noqa: BLE001
         print(f"[{log_tag}] write {host_id}#{service_idx} failed: {e}")
 

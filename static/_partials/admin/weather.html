@@ -105,7 +105,7 @@
       <button type="button" x-show="settings.weather && settings.weather.api_key_set"
               :disabled="isReadonly() || !settings.weather_enabled"
               @click="weatherForm.clear_api_key = true; weatherForm.api_key = ''; markWeatherDirty()"
-              class="btn btn-ghost btn-sm fs-xs"
+              class="btn btn-ghost fs-xs"
               :title="t('admin.weather.api_key_clear_title')"
               x-text="t('actions.clear')"></button>
     </div>

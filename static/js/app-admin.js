@@ -541,6 +541,14 @@ export default {
   // `view` watcher in app.js (which fired twice), so Admin → Hosts pulled
   // its 100 KB host list and the settings three times each on every open.
   openAdminTab(tab) {
+    if (tab !== this.adminTab) {
+      if (this._holdForUnsaved(() => this.openAdminTab(tab))) {
+        return Promise.resolve();
+      }
+    } else if (this.view === 'admin' && this.dirtyAdminForms(tab).length) {
+      // Loading the open tab again would throw its edits away.
+      return Promise.resolve();
+    }
     if (_adminTabInflight && _adminTabInflight.tab === tab) {
       return _adminTabInflight.promise;
     }
@@ -562,6 +570,14 @@ export default {
       this._stopLogPoll();
     }
     this.adminTab = tab;
+    // Most tabs hold a few tunables, and a section save sends all of its own:
+    // unloaded they are blank, and saving a blank resets one to its default.
+    const tuning = this.tuningLoaded || tab === 'config' ? null : this.loadTuning();
+    await this._loadAdminTabData(tab);
+    await tuning;
+  },
+
+  async _loadAdminTabData(tab) {
     if (tab === 'users') {
       await this.loadUsers();
     } else {
@@ -583,14 +599,6 @@ export default {
                 await Promise.all([this.loadSchedules(), this.loadScheduleQueue()]);
               } else if (tab === 'logs') {
                 await this.loadLogs(true);
-                // Logs tab also renders the `tuning_log_retention_days`
-                // settings card (moved from Process tunables) so it needs
-                // the tuningForm/tuningEffective state too. Cheap call,
-                // dedupes against `tuningLoaded` so a re-open doesn't double
-                // fetch.
-                if (!this.tuningLoaded) {
-                  await this.loadTuning();
-                }
                 this._startLogPoll();
               }
                 // The four ex-Settings sections all read from the same /api/settings
@@ -598,20 +606,6 @@ export default {
               // open so edits from another tab don't go stale.
               else if (['notifications', 'general', 'portainer', 'oidc', 'providers'].includes(tab)) {
                 await this.loadSettings();
-                // Webmin section in Providers also renders a tunable card
-                // (tuning_webmin_probe_budget_seconds); ensure tuning state
-                // is available the first time the operator visits.
-                if (tab === 'providers' && !this.tuningLoaded) {
-                  await this.loadTuning();
-                }
-                // Notifications tab now hosts the relocated
-                // tuning_notification_retention_days card; same lazy-load
-                // pattern as Providers so the bounds-chips + effective-value
-                // chip render on first visit instead of waiting for the
-                // operator to bounce through Admin → Config first.
-                if (tab === 'notifications' && !this.tuningLoaded) {
-                  await this.loadTuning();
-                }
                 // The Ping test-target picker reads from `hostsConfig` (loaded
                 // by the Hosts admin tab). When the operator opens the Providers
                 // tab without ever visiting Admin → Hosts in this session, the
@@ -631,12 +625,8 @@ export default {
                 this._stampWebminUrls();
               } else if (tab === 'docker_nodes') {
                 // Direct-Docker node list (Portainer-less, over SSH). Loads the
-                // per-node editor; also primes the tuning state for the
-                // per-call-timeout card on first visit.
+                // per-node editor.
                 await this.loadDockerNodes();
-                if (!this.tuningLoaded) {
-                  await this.loadTuning();
-                }
               } else if (tab === 'apps') {
                 // Admin → Apps tab — load catalog templates + flat
                 // instance list. Both are cheap admin-only fetches;
@@ -645,15 +635,6 @@ export default {
                   this.loadAppsCatalog(),
                   this.loadAppsInstances(),
                 ]);
-                // Apps tab also renders the relocated
-                // tuning_apps_extras_ttl_seconds card (App extras freshness
-                // TTL) — hydrate tuning state on first visit so its
-                // bounds-chips + effective-value + form binding render
-                // instead of staying invisible. Same lazy-load pattern as
-                // providers / notifications / weather / port_scan tabs.
-                if (!this.tuningLoaded) {
-                  await this.loadTuning();
-                }
               } else if (tab === 'assets') {
                 await this.loadSettings();
                 await this.loadAssetCache();
@@ -663,46 +644,11 @@ export default {
                 // primes the tile grid. Failure of either is non-fatal: the
                 // partial degrades to an empty-state.
                 await Promise.all([this.loadSettings(), this.loadAiDashboard(true)]);
-                // AI tab also renders the relocated `tuning_ai_retry_*`
-                // tunables (sub-section "Auto-retry on transient overload");
-                // ensure tuning state is hydrated on first visit so the
-                // section's `x-show="tuningLoaded"` gate fires and the
-                // bounds-chips / effective-value / form bindings render
-                // instead of staying invisible. Same lazy-load pattern as
-                // providers / notifications / logs tabs.
-                if (!this.tuningLoaded) {
-                  await this.loadTuning();
-                }
               } else if (tab === 'config') {
                 await this.loadTuning();
               }
-                // Weather admin tab — same lazy-load pattern as
-                // Providers / Notifications / Logs / AI / Port Scan:
-                // the four weather tunables (cache TTL / fetch timeout
-                // / history retention / sampler interval) bind to
-                // `tuningForm[...]` and `tuningEffective[...]` so
-                // first-visit needs the tuning state hydrated before
-                // the inputs + bounds-chips + effective-value chip
-                // render. Without this, the Advanced section shows
-                // "default:" / "Effective: undefined" everywhere
-              // (operator-reported bug).
-              else if (tab === 'weather') {
+              else if (tab === 'weather' || tab === 'port_scan') {
                 await this.loadSettings();
-                if (!this.tuningLoaded) {
-                  await this.loadTuning();
-                }
-              }
-                // Port Scan admin tab — same lazy-load pattern as Providers /
-                // Notifications / Logs / AI: the four port-scan tunables
-                // (timeout / concurrency / max_seconds / banner_read) bind to
-                // `tuningForm[...]`, so first-visit needs the tuning state
-                // hydrated before the inputs render. Also load settings so
-              // `port_scan_enabled` + `port_scan_default_ports` round-trip.
-              else if (tab === 'port_scan') {
-                await this.loadSettings();
-                if (!this.tuningLoaded) {
-                  await this.loadTuning();
-                }
               }
             }
           }
@@ -1799,16 +1745,7 @@ export default {
     // the operator picks Off (0), kill the hosts-poll timer too
     // (its 15s rebuild causes the row's loading-spinner flash).
     // When they re-enable, restart it for the hosts view.
-    if (seconds > 0) {
-      if (this.view === 'hosts' && !this._hostsTimer) {
-        this._hostsTimer = setInterval(() => {
-          this._pollWrap(this.loadHosts());
-        }, this.statsInterval * 1000);
-      }
-    } else if (this._hostsTimer) {
-      clearInterval(this._hostsTimer);
-      this._hostsTimer = null;
-    }
+    this._startHostsTimer();
     this.pollStats();
   },
   pollSparks() {
@@ -1925,8 +1862,12 @@ export default {
     if (!s || !s.has_stats) {
       return 'muted';
     }
-    const v = key === 'cpu' ? s.cpu_percent : this.memPercent(item);
-    return this.barLevel(v);
+    if (key === 'disk') {
+      // Its percentage is relative to the largest image, not a level that
+      // can be too high.
+      return 'info';
+    }
+    return this.barLevel(key === 'cpu' ? s.cpu_percent : this.memPercent(item));
   },
 
   // Generic in-place reconcile helper. Updates `target` to
@@ -2975,13 +2916,6 @@ export default {
     }
     this.drawerItem = null;
   },
-  hasHistoryFilter() {
-    const f = this.historyFilters;
-    return !!(f.q || f.stack || f.op_type || f.status || f.actor || f.fromDate || f.toDate);
-  },
-  resetHistoryFilters() {
-    this.historyFilters = {q: '', stack: '', op_type: '', status: '', actor: '', fromDate: '', toDate: ''};
-  },
   _persistHistoryPaging() {
     try {
       localStorage.setItem('historyPage', String(this.historyPage));
@@ -3065,12 +2999,20 @@ export default {
       icon: 'warning',
       confirmText: this.t('history.clear_confirm_button'),
       confirmColor: this._cssVar('--danger'),
-      focusConfirm: true,
     });
     if (!ok) {
       return;
     }
-    await fetch('/api/history', {method: 'DELETE'});
+    try {
+      const r = await fetch('/api/history', {method: 'DELETE'});
+      if (!r.ok) {
+        this.showToast(await this.fmtResponseError(r), 'error');
+        return;
+      }
+    } catch (e) {
+      this.showToast(String((e && e.message) || e), 'error');
+      return;
+    }
     await this.loadHistory();
     this.showToast(this.t('toasts.history_cleared'));
   },

@@ -842,7 +842,10 @@ export default {
   },
   cycleTheme() {
     const order = ['auto', 'light', 'dark'];
-    this.themePref = order[(order.indexOf(this.themePref) + 1) % order.length];
+    this.setTheme(order[(order.indexOf(this.themePref) + 1) % order.length]);
+  },
+  setTheme(pref) {
+    this.themePref = pref;
     // Cache in localStorage for fast-path first-paint on the next
     // page load (avoids a flash of wrong-theme while /api/me round-
     // trips). The DB is the cross-browser / cross-machine source
@@ -1713,16 +1716,23 @@ export default {
   // failed cluster-wide (operator typo'd the URL, hub container
   // down), we DON'T blame every individual host with `pulse_name`
   // set; those are global-config issues, not per-host problems.
-  // Recomputed cheaply each time providerStates() runs since the
-  // hosts list isn't huge.
+  // Kept as one string, updated when host data lands: reading every
+  // host here would make each row depend on the whole fleet.
+  hostsWorkingProviders: '',
   providersWorkingGlobally() {
+    return new Set(this.hostsWorkingProviders ? this.hostsWorkingProviders.split(',') : []);
+  },
+  _updateWorkingProviders() {
     const seen = new Set();
-    for (const h of (this.hosts || [])) {
-      for (const p of (h.providers || [])) {
+    for (const h of Alpine.raw(this.hosts || [])) {
+      for (const p of (Alpine.raw(h).providers || [])) {
         seen.add(p);
       }
     }
-    return seen;
+    const now = [...seen].sort().join(',');
+    if (now !== this.hostsWorkingProviders) {
+      this.hostsWorkingProviders = now;
+    }
   },
   // Per-host provider chip states. Returns an array of
   // { name: <provider>, state: 'ok' | 'failing' }

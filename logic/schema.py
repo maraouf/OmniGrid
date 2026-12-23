@@ -121,8 +121,6 @@ def init_db():
             bytes INTEGER NOT NULL,
             PRIMARY KEY (ts)
         );
-        CREATE INDEX IF NOT EXISTS idx_db_size_samples_ts
-            ON db_size_samples(ts);
 
         -- Net-I/O fallback series per curated host. Populated by
         -- logic/host_net_sampler.py when node-exporter is the only
@@ -172,11 +170,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_host_metrics_samples_host_ts
             ON host_metrics_samples(host_id, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate; without it
-        -- the composite above can't seek from ts alone and the prune
-        -- degrades to a full scan (see stats_samples for the pattern).
-        CREATE INDEX IF NOT EXISTS idx_host_metrics_samples_ts
-            ON host_metrics_samples(ts);
 
         -- Pulse-only history. Mirrors host_metrics_samples shape so
         -- the SPA's chart helpers + inline sparkline data-source
@@ -200,11 +193,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_host_pulse_samples_host_ts
             ON host_pulse_samples(host_id, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate; without it
-        -- the composite above can't seek from ts alone and the prune
-        -- degrades to a full scan (see stats_samples for the pattern).
-        CREATE INDEX IF NOT EXISTS idx_host_pulse_samples_ts
-            ON host_pulse_samples(ts);
 
         -- Beszel-only history. Same shape as host_pulse_samples; the
         -- separate table is the canonical "every provider has its own
@@ -251,11 +239,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_host_beszel_samples_host_ts
             ON host_beszel_samples(host_id, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate; without it
-        -- the composite above can't seek from ts alone and the prune
-        -- degrades to a full scan (see stats_samples for the pattern).
-        CREATE INDEX IF NOT EXISTS idx_host_beszel_samples_ts
-            ON host_beszel_samples(ts);
 
         -- Beszel per-host systemd unit table — one row per
         -- (host_id, service_name) tuple, snapshot of the latest
@@ -301,11 +284,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_host_webmin_samples_host_ts
             ON host_webmin_samples(host_id, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate; without it
-        -- the composite above can't seek from ts alone and the prune
-        -- degrades to a full scan (see stats_samples for the pattern).
-        CREATE INDEX IF NOT EXISTS idx_host_webmin_samples_ts
-            ON host_webmin_samples(ts);
 
         -- SNMP-specific time-series. Separate from
         -- host_metrics_samples because: (a) SNMP exposes per-core CPU
@@ -338,11 +316,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_host_snmp_samples_host_ts
             ON host_snmp_samples(host_id, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate; without it
-        -- the composite above can't seek from ts alone and the prune
-        -- degrades to a full scan (see stats_samples for the pattern).
-        CREATE INDEX IF NOT EXISTS idx_host_snmp_samples_ts
-            ON host_snmp_samples(ts);
 
         -- per-interface SNMP counter samples for switch / router
         -- per-port throughput charts. One row per (ts, host_id, ifname);
@@ -360,11 +333,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_host_snmp_iface_samples_host_ts
             ON host_snmp_iface_samples(host_id, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate; without it
-        -- the composite above can't seek from ts alone and the prune
-        -- degrades to a full scan (see stats_samples for the pattern).
-        CREATE INDEX IF NOT EXISTS idx_host_snmp_iface_samples_ts
-            ON host_snmp_iface_samples(ts);
 
         -- Per-temperature-probe history for Dell server hosts. One row per (ts, host_id, probe_idx); the
         -- temperatureProbeTable typically reports 4-12 probes per
@@ -384,9 +352,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_host_snmp_temp_samples_host_probe_ts
             ON host_snmp_temp_samples(host_id, probe_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate.
-        CREATE INDEX IF NOT EXISTS idx_host_snmp_temp_samples_ts
-            ON host_snmp_temp_samples(ts);
 
         -- Per-host rolling baseline (median + IQR) for drift detection.
         -- One row per (host_id, metric) — UPSERT on every recompute.
@@ -565,13 +530,11 @@ def init_db():
             loss_pct   REAL,
             PRIMARY KEY (ts, host_id)
         );
-        CREATE INDEX IF NOT EXISTS idx_ping_samples_host_ts
-            ON ping_samples(host_id, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate; without it
-        -- the composite above can't seek from ts alone and the prune
-        -- degrades to a full scan (see stats_samples for the pattern).
-        CREATE INDEX IF NOT EXISTS idx_ping_samples_ts
-            ON ping_samples(ts);
+        -- ``alive`` is in the index so the "reachable for" scan of a whole
+        -- week never has to look up the rows themselves.
+        CREATE INDEX IF NOT EXISTS idx_ping_samples_host_ts_alive
+            ON ping_samples(host_id, ts DESC, alive);
+        DROP INDEX IF EXISTS idx_ping_samples_host_ts;
 
         -- FlareSolverr per-chip open-session-count history. The FlareSolverr
         -- API exposes only the CURRENT open sessions (sessions.list) with no
@@ -589,10 +552,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_flaresolverr_sessions_chip_ts
             ON flaresolverr_session_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate (seek from ts alone;
-        -- see ping_samples / stats_samples for the same pattern).
-        CREATE INDEX IF NOT EXISTS idx_flaresolverr_sessions_ts
-            ON flaresolverr_session_samples(ts);
 
         -- FlareSolverr per-session first-seen tracking. sessions.list returns
         -- bare session IDs with NO creation timestamp, so OmniGrid records when
@@ -626,9 +585,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_rustdesk_samples_chip_ts
             ON rustdesk_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate (seek from ts alone).
-        CREATE INDEX IF NOT EXISTS idx_rustdesk_samples_ts
-            ON rustdesk_samples(ts);
 
         -- Rundeck per-chip execution-outcome history. Rundeck keeps its own
         -- execution history, but a glanceable LOCAL rollup of recent
@@ -648,9 +604,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_rundeck_samples_chip_ts
             ON rundeck_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate (seek from ts alone).
-        CREATE INDEX IF NOT EXISTS idx_rundeck_samples_ts
-            ON rundeck_samples(ts);
 
         -- Proxmox per-chip cluster-resource history. Proxmox keeps no rollup of
         -- its own, so the lifespan ``proxmox_sampler`` snapshots each chip's
@@ -667,9 +620,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_proxmox_samples_chip_ts
             ON proxmox_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate (seek from ts alone).
-        CREATE INDEX IF NOT EXISTS idx_proxmox_samples_ts
-            ON proxmox_samples(ts);
 
         -- ddns-updater per-chip history. ddns-updater exposes NO JSON API and
         -- no historical data, so the lifespan ``ddns_updater_sampler`` records
@@ -690,10 +640,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_ddns_samples_chip_ts
             ON ddns_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate (seek from ts alone;
-        -- see ping_samples / stats_samples for the same pattern).
-        CREATE INDEX IF NOT EXISTS idx_ddns_samples_ts
-            ON ddns_samples(ts);
 
         -- Fing online-device occupancy history. Fing's Local API is current-
         -- state-only, so the lifespan ``fing_sampler`` records each configured
@@ -713,9 +659,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_fing_samples_chip_ts
             ON fing_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate (seek from ts alone).
-        CREATE INDEX IF NOT EXISTS idx_fing_samples_ts
-            ON fing_samples(ts);
 
         -- AdGuard Home Sync sync-outcome history. The sync API is current-state
         -- only, so this sampler records each configured AGS chip's replica
@@ -734,9 +677,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_adguardhome_sync_samples_chip_ts
             ON adguardhome_sync_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate (seek from ts alone).
-        CREATE INDEX IF NOT EXISTS idx_adguardhome_sync_samples_ts
-            ON adguardhome_sync_samples(ts);
 
         -- Speedtest Tracker long-horizon history. Speedtest Tracker KEEPS its
         -- own results history, but prunes it on the operator's configured
@@ -760,10 +700,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_speedtest_samples_chip_ts
             ON speedtest_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate (seek from ts alone;
-        -- see ping_samples / stats_samples for the same pattern).
-        CREATE INDEX IF NOT EXISTS idx_speedtest_samples_ts
-            ON speedtest_samples(ts);
 
         -- AdGuard Home per-(host, tick) snapshot. AdGuard keeps only a short
         -- rolling stats window (and the counters reset on restart), so the
@@ -784,10 +720,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_adguard_samples_chip_ts
             ON adguard_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate (seek from ts alone;
-        -- see ping_samples / stats_samples for the same pattern).
-        CREATE INDEX IF NOT EXISTS idx_adguard_samples_ts
-            ON adguard_samples(ts);
 
         -- Pi-hole per-(host, tick) snapshot. Pi-hole's FTL keeps its own long
         -- DB, but the today-counters reset on restart, so the lifespan
@@ -807,10 +739,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_pihole_samples_chip_ts
             ON pihole_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate (seek from ts alone;
-        -- see ping_samples / stats_samples for the same pattern).
-        CREATE INDEX IF NOT EXISTS idx_pihole_samples_ts
-            ON pihole_samples(ts);
 
         -- Seerr (Overseerr / Jellyseerr) request-backlog history. Seerr's own
         -- dashboard shows CURRENT counts only, so the lifespan ``seerr_sampler``
@@ -838,10 +766,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_seerr_samples_chip_ts
             ON seerr_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate (seek from ts alone;
-        -- see ping_samples / stats_samples for the same pattern).
-        CREATE INDEX IF NOT EXISTS idx_seerr_samples_ts
-            ON seerr_samples(ts);
 
         -- Servarr-family (Radarr / Sonarr / Lidarr / Readarr) per-(host, tick)
         -- snapshot. The *arr apps expose no upstream history for library size /
@@ -865,10 +789,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_servarr_samples_chip_ts
             ON servarr_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate (seek from ts alone;
-        -- see ping_samples / stats_samples for the same pattern).
-        CREATE INDEX IF NOT EXISTS idx_servarr_samples_ts
-            ON servarr_samples(ts);
 
         -- qBittorrent per-(host, tick) snapshot. qBittorrent exposes only the
         -- CURRENT transfer speeds + free disk (no built-in speed history), so the
@@ -889,10 +809,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_qbittorrent_samples_chip_ts
             ON qbittorrent_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate (seek from ts alone;
-        -- see ping_samples / stats_samples for the same pattern).
-        CREATE INDEX IF NOT EXISTS idx_qbittorrent_samples_ts
-            ON qbittorrent_samples(ts);
 
         -- UniFi client-occupancy retention. One row per (unifi chip, tick). The
         -- Integration API is current-state-only (no client-count history), so
@@ -909,9 +825,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_unifi_samples_chip_ts
             ON unifi_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate (seek from ts alone).
-        CREATE INDEX IF NOT EXISTS idx_unifi_samples_ts
-            ON unifi_samples(ts);
 
         -- Bazarr subtitle-backlog retention. One row per (bazarr chip, tick).
         -- episodes_missing / movies_missing are point-in-time GAUGES (the
@@ -928,9 +841,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_bazarr_samples_chip_ts
             ON bazarr_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate (seek from ts alone).
-        CREATE INDEX IF NOT EXISTS idx_bazarr_samples_ts
-            ON bazarr_samples(ts);
 
         -- Plex concurrent-stream retention. One row per (plex chip, tick).
         -- sessions_active / sessions_transcoding / bandwidth_kbps are point-in-
@@ -948,9 +858,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_plex_samples_chip_ts
             ON plex_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate (seek from ts alone).
-        CREATE INDEX IF NOT EXISTS idx_plex_samples_ts
-            ON plex_samples(ts);
 
         -- Tautulli concurrent-stream retention. Tautulli IS a stats DB, but its
         -- history is round-tripped per render; this lightweight sampler keeps an
@@ -968,9 +875,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_tautulli_samples_chip_ts
             ON tautulli_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate (seek from ts alone).
-        CREATE INDEX IF NOT EXISTS idx_tautulli_samples_ts
-            ON tautulli_samples(ts);
 
         -- Tracearr fleet retention. One row per (tracearr chip, tick): the
         -- concurrent active streams (peak-per-day for a concurrency trend) +
@@ -989,9 +893,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_tracearr_samples_chip_ts
             ON tracearr_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate (seek from ts alone).
-        CREATE INDEX IF NOT EXISTS idx_tracearr_samples_ts
-            ON tracearr_samples(ts);
 
         -- Tdarr transcode-pipeline retention. One row per (tdarr chip, tick).
         -- ``space_saved_gb`` + ``transcodes`` are CUMULATIVE running totals
@@ -1011,9 +912,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_tdarr_samples_chip_ts
             ON tdarr_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate.
-        CREATE INDEX IF NOT EXISTS idx_tdarr_samples_ts
-            ON tdarr_samples(ts);
 
         -- Emby / Jellyfin streaming retention. One row per (media-server chip,
         -- tick) — the SHARED table for BOTH brands (the sampler probes emby +
@@ -1034,9 +932,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_emby_samples_chip_ts
             ON emby_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate.
-        CREATE INDEX IF NOT EXISTS idx_emby_samples_ts
-            ON emby_samples(ts);
 
         -- Forgejo / Gitea review-queue retention. One row per (forgejo chip,
         -- tick). open_prs / open_issues / notifications are point-in-time gauges
@@ -1053,9 +948,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_forgejo_samples_chip_ts
             ON forgejo_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate.
-        CREATE INDEX IF NOT EXISTS idx_forgejo_samples_ts
-            ON forgejo_samples(ts);
 
         -- GitSync Connector mirror retention. One row per (gitsync chip, tick).
         -- synced_refs / *_mappings are CUMULATIVE running totals (a mirror only
@@ -1075,9 +967,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_gitsync_samples_chip_ts
             ON gitsync_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate.
-        CREATE INDEX IF NOT EXISTS idx_gitsync_samples_ts
-            ON gitsync_samples(ts);
 
         -- Grafana meta-monitor retention. One row per (grafana chip, tick). All
         -- columns are point-in-time gauges; the trend reads firing_alerts as each
@@ -1096,9 +985,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_grafana_samples_chip_ts
             ON grafana_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate.
-        CREATE INDEX IF NOT EXISTS idx_grafana_samples_ts
-            ON grafana_samples(ts);
 
         -- Nginx Proxy Manager config-drift retention. One row per (NPM chip,
         -- tick). All columns are point-in-time gauges; the trend reads
@@ -1118,9 +1004,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_npm_samples_chip_ts
             ON npm_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate.
-        CREATE INDEX IF NOT EXISTS idx_npm_samples_ts
-            ON npm_samples(ts);
 
         -- OPNsense interface-throughput retention. One row per (OPNsense chip,
         -- tick) holding the firewall's TOTAL download / upload rate (bytes/sec)
@@ -1143,9 +1026,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_opnsense_samples_chip_ts
             ON opnsense_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate.
-        CREATE INDEX IF NOT EXISTS idx_opnsense_samples_ts
-            ON opnsense_samples(ts);
 
         -- Kavita library-growth retention. One row per (kavita chip, tick). All
         -- columns are CUMULATIVE running totals (a library only grows), so the
@@ -1167,9 +1047,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_kavita_samples_chip_ts
             ON kavita_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate.
-        CREATE INDEX IF NOT EXISTS idx_kavita_samples_ts
-            ON kavita_samples(ts);
 
         -- Prowlarr counter-rate retention. One row per (prowlarr chip, tick).
         -- All columns are CUMULATIVE lifetime counters (indexerstats totals), so
@@ -1190,9 +1067,6 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_prowlarr_samples_chip_ts
             ON prowlarr_samples(host_id, service_idx, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate.
-        CREATE INDEX IF NOT EXISTS idx_prowlarr_samples_ts
-            ON prowlarr_samples(ts);
 
         -- Public-IP change history. Records every CHANGED outcome from
         -- logic.public_ip.fetch() (operator-opt-in, gated by
@@ -1245,8 +1119,6 @@ def init_db():
             raw_json          TEXT,
             PRIMARY KEY (ts, lat, lon)
         );
-        CREATE INDEX IF NOT EXISTS idx_weather_samples_ts
-            ON weather_samples(ts DESC);
         CREATE INDEX IF NOT EXISTS idx_weather_samples_coord_ts
             ON weather_samples(lat, lon, ts DESC);
 
@@ -1332,24 +1204,14 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_host_http_samples_host_ts
             ON host_http_samples(host_id, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate; without it
-        -- the composite above can't seek from ts alone and the prune
-        -- degrades to a full scan (see stats_samples for the pattern).
-        CREATE INDEX IF NOT EXISTS idx_host_http_samples_ts
-            ON host_http_samples(ts);
         -- Covering index for the per-host `last_ok` derivation query
         -- in `main_pkg/hosts_routes.py:_build_provider_state_index`
-        -- (`SELECT host_id, MAX(ts) FROM host_http_samples
-        --  WHERE status_ok = 1 GROUP BY host_id`). The existing
-        -- (host_id, ts DESC) composite can't be used by the planner
-        -- because the query has no `host_id` equality predicate;
-        -- without this covering index the planner falls back to a
-        -- full scan that holds the writer lock for hundreds of ms
-        -- and triggers the "slow query storm" of `PRAGMA
-        -- busy_timeout=2000` waits queuing behind it. Leading
-        -- `status_ok` discriminates the filter, then `host_id`
-        -- supports the GROUP BY, then `ts DESC` supports MAX(ts).
-        -- EXPLAIN QUERY PLAN shows SEARCH USING INDEX (not SCAN).
+        -- (`SELECT MAX(ts) FROM host_http_samples WHERE status_ok = 1
+        --  AND host_id = ?`, once per configured host). Both leading
+        -- columns are pinned by equality, so MAX(ts) is a single seek
+        -- to the newest successful row. The (host_id, ts DESC)
+        -- composite would have to walk back through every failed row
+        -- of a host that has been down for a while.
         CREATE INDEX IF NOT EXISTS idx_host_http_samples_ok_host_ts
             ON host_http_samples(status_ok, host_id, ts DESC);
 
@@ -1388,27 +1250,14 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_service_samples_host_ts
             ON service_samples(host_id, ts DESC);
-        -- Plain (ts) index for the hourly prune predicate; without it
-        -- the composite above can't seek from ts alone and the prune
-        -- degrades to a full scan (see stats_samples for the pattern).
-        CREATE INDEX IF NOT EXISTS idx_service_samples_ts
-            ON service_samples(ts);
         CREATE INDEX IF NOT EXISTS idx_service_samples_host_idx_ts
             ON service_samples(host_id, service_idx, ts DESC);
         -- Covering index for the per-host `last_ok` derivation
         -- query in `main_pkg/hosts_routes.py:_build_provider_state_index`
-        -- (`SELECT host_id, MAX(ts) FROM service_samples
-        --  WHERE alive = 1 GROUP BY host_id`). Same pattern as
-        -- `idx_host_http_samples_ok_host_ts` above — leading `alive`
-        -- discriminates the filter, then `host_id` supports the
-        -- GROUP BY, then `ts DESC` supports MAX(ts). Pre-fix this
-        -- query was the smoking-gun root cause of the "slow_query"
-        -- storm operators saw: a full table scan on a multi-million
-        -- row sample table held the writer lock for ~450ms; every
-        -- reader landing during that window queued up + reported as
-        -- a separate slow-query warning (linear-growth pattern).
-        -- EXPLAIN QUERY PLAN should change from SCAN -> SEARCH
-        -- USING INDEX after this index lands.
+        -- (`SELECT MAX(ts) FROM service_samples WHERE alive = 1
+        --  AND host_id = ?`, once per configured host). Same pattern
+        -- as `idx_host_http_samples_ok_host_ts` above: one seek per
+        -- host, whatever the retention.
         CREATE INDEX IF NOT EXISTS idx_service_samples_alive_host_ts
             ON service_samples(alive, host_id, ts DESC);
         -- Partition-matching index for the Apps "latest per (host, chip,

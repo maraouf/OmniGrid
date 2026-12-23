@@ -352,14 +352,7 @@ export default {
         if (!id) {
           return;
         }
-        this._hostObserverPending = this._hostObserverPending || new Set();
-        this._hostObserverPending.add(id);
-        if (typeof this._scheduleHostObserverFlush === 'function') {
-          this._scheduleHostObserverFlush();
-        } else if (typeof this._runHostRefreshQueue === 'function') {
-          this._runHostRefreshQueue([id]).catch(() => {
-          });
-        }
+        this._hostChanged(id);
         // Proactive incident chip — only surface when the operator
         // has the AI sidebar open AND the new state is actionable
         // (paused / failing). Recovered states ("up") are good news
@@ -400,15 +393,8 @@ export default {
           return;
         }
         // Per-row refresh — same path as the per-host handler.
-        this._hostObserverPending = this._hostObserverPending || new Set();
         for (const id of ids) {
-          this._hostObserverPending.add(id);
-        }
-        if (typeof this._scheduleHostObserverFlush === 'function') {
-          this._scheduleHostObserverFlush();
-        } else if (typeof this._runHostRefreshQueue === 'function') {
-          this._runHostRefreshQueue(ids.slice()).catch(() => {
-          });
+          this._hostChanged(id);
         }
         // Curated-config actions also need a `hosts_config`-level
         // reload so the SPA's snmp_name / snmp.vendors / snmp.walk_*
@@ -552,38 +538,32 @@ export default {
       } catch (_) {
       }
     });
-    // ping_sampler publishes this on every INSERT. Drives the
-    // RTT chip + (V2) the drawer Ping chart. Per-host filter same as
-    // history_appended. Routes through the SHARED _hostObserverPending
-    // queue so a fleet-wide ping tick (N hosts firing in the same
-    // second) coalesces through the 200ms debounce + shares the
-    // _hostRefreshQueue cap with poll + IO observer + other SSE
-    // events. Direct refreshHostRow would bypass that cap.
+    // Published for every pinged host on every ping round. The reading is IN
+    // the event, so the row is updated from it; the host is fetched again
+    // only when it came up or went down.
     es.addEventListener('host:ping_sampled', (e) => {
       onAny();
       if (this._isSelfEvent(e)) {
         return;
       }
       try {
-        const data = JSON.parse(e.data || '{}');
-        const id = (data.payload && data.payload.host_id) || '';
-        if (!id) {
+        const p = JSON.parse(e.data || '{}').payload || {};
+        const id = p.host_id || '';
+        const row = id && (this.hosts || []).find(h => h.id === id);
+        if (!row) {
           return;
         }
-        this._hostObserverPending = this._hostObserverPending || new Set();
-        this._hostObserverPending.add(id);
-        if (typeof this._scheduleHostObserverFlush === 'function') {
-          this._scheduleHostObserverFlush();
-        } else if (typeof this._runHostRefreshQueue === 'function') {
-          this._runHostRefreshQueue([id]).catch(() => {
-          });
+        const flipped = typeof row.ping_alive === 'boolean' && row.ping_alive !== p.alive;
+        row.ping_alive = p.alive;
+        row.ping_rtt_ms = p.rtt_ms ?? null;
+        row.ping_loss_pct = p.loss_pct ?? null;
+        const inDrawer = !!(this.drawerHost && this.drawerHost.id === id);
+        if (flipped || inDrawer) {
+          this._hostChanged(id);
         }
-        // push the new sample into the open drawer's ping
-        // chart so Live mode is genuinely push-driven (no fallback
-        // timer needed when SSE is healthy). Same shape as the
-        // host:history_appended handler.
-        if (this.drawerHost && this.drawerHost.id === id && this.drawerHost.ping_enabled
-          && typeof this.loadHostPingHistory === 'function') {
+        // Push the new sample into the open drawer's ping chart, so Live
+        // mode needs no timer of its own.
+        if (inDrawer && this.drawerHost.ping_enabled && document.visibilityState !== 'hidden') {
           this._pollWrap(this.loadHostPingHistory(id)).catch(() => {
           });
         }

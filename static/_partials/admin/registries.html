@@ -30,22 +30,22 @@
           <div>
             <label class="block fs-xs text-[var(--text-dim)] mb-1"
                    :for="'reg-host-' + idx" x-text="t('admin_registries.fields.host')"></label>
-            <input type="text" class="input w-full" :id="'reg-host-' + idx"
-                   x-model="row.host" :disabled="isReadonly()" aria-label="Registry host"
+            <input type="text" class="input w-full" aria-label="Registry host" :aria-label="t('admin_registries.fields.host')" :id="'reg-host-' + idx"
+                   x-model="row.host" :disabled="isReadonly()"
                    placeholder="git.example.com">
           </div>
           <div>
             <label class="block fs-xs text-[var(--text-dim)] mb-1"
                    :for="'reg-user-' + idx" x-text="t('admin_registries.fields.username')"></label>
-            <input type="text" class="input w-full" :id="'reg-user-' + idx"
-                   x-model="row.username" :disabled="isReadonly()" aria-label="Username"
+            <input type="text" class="input w-full" aria-label="Username" :aria-label="t('admin_registries.fields.username')" :id="'reg-user-' + idx"
+                   x-model="row.username" :disabled="isReadonly()"
                    autocomplete="off">
           </div>
           <div>
             <label class="block fs-xs text-[var(--text-dim)] mb-1"
                    :for="'reg-pass-' + idx" x-text="t('admin_registries.fields.password')"></label>
-            <input type="password" class="input w-full" :id="'reg-pass-' + idx"
-                   x-model="row.password" :disabled="isReadonly() || row.clear_password" aria-label="Password or token"
+            <input type="password" class="input w-full" aria-label="Password" :aria-label="t('admin_registries.fields.password')" :id="'reg-pass-' + idx"
+                   x-model="row.password" :disabled="isReadonly() || row.clear_password"
                    autocomplete="new-password"
                    :placeholder="row.password_set ? t('admin_registries.fields.password_stored') : ''">
           </div>
@@ -88,10 +88,10 @@
           <!-- The shared test component stacks its button above its result
                box, so it gets its own row: inside a flex row beside the
                input, the growing result box drags the button off-centre. -->
-          <input type="text" class="input w-full max-w-[420px]" :id="'reg-repo-' + idx"
+          <input type="text" class="input w-full max-w-[420px]" aria-label="Repository" :aria-label="t('admin_registries.fields.test_repository')" :id="'reg-repo-' + idx"
                  :value="registryTestRepo[idx] || ''"
                  @input="registryTestRepo = {...registryTestRepo, [idx]: $event.target.value}"
-                 :disabled="isReadonly()" aria-label="Repository to test"
+                 :disabled="isReadonly()"
                  placeholder="user/image:latest">
           <p class="fs-2xs text-[var(--text-faint)] mt-1 leading-snug max-w-[520px]"
              x-text="t('admin_registries.fields.test_repository_help')"></p>

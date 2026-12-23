@@ -12,7 +12,7 @@
 # PATCH, and passes the result via --build-arg VERSION. Local builds
 # without the arg fall back to "0.0.0-dev" (visible signal in the UI).
 
-FROM python:3.14-slim
+FROM python:3.15-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -22,7 +22,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 # Python deps in their own layer so source-only changes hit the cache.
-# python:3.14-slim was bumped from 3.12 — bcrypt / cryptography
+# python:3.15-slim was bumped from 3.14 — bcrypt / cryptography
 # (transitive: PyJWT[crypto] + asyncssh) routinely lag a Python
 # minor by weeks-to-months in their cp3X wheel publishing on PyPI.
 # When pip can't find a binary wheel for the running interpreter it

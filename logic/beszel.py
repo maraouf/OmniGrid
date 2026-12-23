@@ -30,6 +30,7 @@ the rest of OmniGrid (which is bytes everywhere).
 """
 from __future__ import annotations
 
+import math
 import time
 from collections import OrderedDict as _OrderedDict
 from typing import Any, Optional, TypedDict
@@ -220,9 +221,12 @@ def _num(v: Any) -> float:
     'str | int | float | bytes', got 'Any | None'".
     """
     try:
-        return float(v)
+        n = float(v)
     except (TypeError, ValueError):
         return 0.0
+    # One NaN or Infinity would otherwise raise in a later int() and lose
+    # the host's whole reading.
+    return n if math.isfinite(n) else 0.0
 
 
 # noinspection PyTypeChecker
@@ -941,13 +945,10 @@ def _flatten_gpus(g: dict[str, Any]) -> list[dict]:
     for idx, gpu in g.items():
         if not isinstance(gpu, dict):
             continue
-        try:
-            vram_used_gb = float(gpu.get("mu") or 0)
-            vram_total_mb = float(gpu.get("mt") or 0)
-            usage_pct = float(gpu.get("u") or 0)
-            power_w = float(gpu.get("p") or 0)
-        except (TypeError, ValueError):
-            continue
+        vram_used_gb = _num(gpu.get("mu"))
+        vram_total_mb = _num(gpu.get("mt"))
+        usage_pct = _num(gpu.get("u"))
+        power_w = _num(gpu.get("p"))
         out.append({
             "index": str(idx),
             "name": str(gpu.get("n") or ""),

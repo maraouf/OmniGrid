@@ -1,0 +1,24 @@
+<!--
+  "12 of 84 shown · Status: Updates ✕ · “plex” ✕ · Clear filters": one line saying
+  why a list is shorter than usual, on every list. Rows come from
+  activeFilters() in app-views-helpers.js, which reads the current view.
+
+  Included under the filter controls of each list, so it never pushes the field
+  being typed in. Nothing is evaluated while no filter is active.
+-->
+<!--suppress HtmlUnknownAttribute -->
+<template x-if="activeFilters().length">
+  <div class="active-filters" role="group" :aria-label="t('active_filters.label')">
+    <span role="status" x-text="activeFilterCount()"></span>
+    <template x-for="f in activeFilters()" :key="f.key">
+      <button type="button" class="chip fs-2xs cursor-pointer inline-flex items-center gap-1"
+              @click="removeFilters([f])"
+              :aria-label="t('active_filters.remove', { filter: f.label })">
+        <span class="active-filter-label" x-text="f.label"></span>
+        <span aria-hidden="true">✕</span>
+      </button>
+    </template>
+    <button type="button" class="btn btn-ghost fs-xs" @click="removeFilters(activeFilters())"
+            x-text="t('active_filters.clear_all')"></button>
+  </div>
+</template>

@@ -124,7 +124,7 @@ from logic.version import read_version  # noqa: E402,F401  re-exported for users
 # (cache TTLs, concurrency caps, sample interval, history days) resolve
 # via logic.tuning (DB > env > default).
 from logic import db as _db  # noqa: E402
-from logic.db import DB_PATH as _DB_PATH_OPT, db_conn, get_setting, get_setting_bool, load_settings_json, set_setting, active_host_stats_providers  # noqa: E402,F401
+from logic.db import DB_PATH as _DB_PATH_OPT, db_conn, hold_database_open, release_database, get_setting, get_setting_bool, load_settings_json, set_setting, active_host_stats_providers  # noqa: E402,F401
 
 # Narrow DB_PATH from `Optional[str]` (logic.db's typed env-or-None) to
 # `str` for every consumer below. If DB_PATH is missing the boot path
@@ -427,6 +427,7 @@ async def _lifespan(_app: FastAPI):
         _init_attempt += 1
         try:
             init_db()
+            hold_database_open()
             _init_ok = True
             break
         except sqlite3.OperationalError as e:
@@ -1193,6 +1194,7 @@ async def _lifespan(_app: FastAPI):
                 pass
             except Exception as e:  # noqa: BLE001
                 print(f"[lifespan] shutdown error: {e}")
+        release_database()
 
 
 def _bootstrap_admin_if_needed() -> None:
@@ -1366,7 +1368,9 @@ class _SSESafeGZipMiddleware:
 
     def __init__(self, asgi_app, minimum_size: int = 1024):
         self.app = asgi_app
-        self._gzip = _GZipMiddleware(asgi_app, minimum_size=minimum_size)
+        # Level 6: under 1% larger than the default 9, for a third less time
+        # on the event loop.
+        self._gzip = _GZipMiddleware(asgi_app, minimum_size=minimum_size, compresslevel=6)
 
     async def __call__(self, scope, receive, send):
         if scope.get("type") == "http" and scope.get("path", "").startswith("/api/events"):

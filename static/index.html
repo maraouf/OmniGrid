@@ -85,13 +85,19 @@
       };
       document.addEventListener('touchstart', blockMultiTouch, {passive: false});
       document.addEventListener('touchmove', blockMultiTouch, {passive: false});
-      let lastTouchEnd = 0;
+      // A double tap is two taps on one spot. Two quick taps on two buttons,
+      // or on one button, are two taps, and preventing the second would
+      // drop its click; `touch-action` keeps those from zooming.
+      let last = {at: 0, x: 0, y: 0};
       document.addEventListener('touchend', function (e) {
-        const now = Date.now();
-        if (now - lastTouchEnd < 300) {
+        const p = e.changedTouches[0];
+        const tap = {at: Date.now(), x: p.clientX, y: p.clientY};
+        const sameSpot = Math.hypot(tap.x - last.x, tap.y - last.y) < 30;
+        const onControl = e.target.closest && e.target.closest('button, a, input, select, label, [role="button"], [role="checkbox"]');
+        if (tap.at - last.at < 300 && sameSpot && !onControl) {
           pd(e);
         }
-        lastTouchEnd = now;
+        last = tap;
       }, {passive: false});
     })();
   </script>
@@ -157,19 +163,17 @@
 </head>
 <body class="min-h-screen">
 
-<!-- LOW-IA / keyboard-only skip-to-main-content link. Visually
-     hidden until focused (CSS handles the slide-in animation); first
-     interactive element in <body> so a Tab from an empty page focuses
-     it before the topbar's ~15 nav stops. Targets `#main` which is
-     declared as the role="main" landmark below. -->
-<a href="#main" class="skip-link" x-text="t('app.skip_to_main')"></a>
-
 <!-- ICON SYMBOL LIBRARY moved to static/img/ui-sprite.svg (2026-05-03) — every <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-..."/> reference resolves through that same-origin file. Preload <link> in the <head> kicks off the fetch in parallel with the HTML parse. Adding a new icon: edit static/img/ui-sprite.svg, NOT this file. -->
 
 <div x-data="app()" x-init="init()" x-cloak
      class="flex flex-col min-h-screen og-app-shell"
      :class="aiSidebarPinned ? 'og-app-shell--ai-pinned' : ''"
      x-effect="_applyDrawerScrollLock(drawerHost, drawerItem, drawerNode, aiSidebarOpen, aiSidebarPinned, drawerApp, drawerAppHost)">
+
+  <!-- Keyboard-only "skip to main content" link: off screen until focused, and
+       the first stop, before the topbar's ~15. Inside the app root, or its
+       x-text never runs and the link has no name. -->
+  <a href="#main" class="skip-link" x-text="t('app.skip_to_main')"></a>
 
   <!-- Backend-unreachable offline banner. Thin sticky strip at the very
        top of the viewport; slides in after `backendUnreachable` flips true,
@@ -199,7 +203,7 @@
        search bar between them — operator's specific complaint). On
        desktop (sm+), <header> reverts to block + each row is its
        own flex-wrap container with the original border-top divider. -->
-  <header class="sticky top-0 z-30 bg-[var(--surface)]/95 backdrop-blur border-b border-[var(--border)] flex flex-wrap items-center gap-3 px-3 py-2.5 sm:block sm:gap-0 sm:p-0">
+  <header class="sticky top-0 z-30 bg-[var(--surface)]/95 backdrop-blur border-b border-[var(--border)] app-header flex flex-wrap items-center gap-3 px-3 py-2.5 sm:block sm:gap-0 sm:p-0">
     <!-- Row 1 — primary nav. Wraps on narrow viewports (was a single
          no-wrap row that pushed the page horizontally on phones, per
          operator's iPhone 17 Pro screenshot). flex-wrap + min-w-0 on
@@ -234,15 +238,21 @@
             </g>
           </svg>
         </div>
-        <div class="min-w-0">
+        <div class="min-w-0 desk-only">
           <div class="font-semibold fs-lg leading-tight tracking-tight truncate" x-text="t('app.name')"></div>
-          <!-- Tagline hidden on phone — saves a row of vertical real
-               estate where the topbar was already crowded. -->
-          <div class="fs-2xs text-[var(--text-faint)] leading-tight hidden sm:block" x-text="t('app.tagline')"></div>
+          <div class="fs-2xs text-[var(--text-faint)] leading-tight" x-text="t('app.tagline')"></div>
         </div>
+        <!-- A phone shows where you are instead of the app's name: the tab bar
+             below carries the pages, and Settings / Admin have no tab. -->
+        <h1 class="phone-title phone-only" x-text="pageTitle()"></h1>
+        <span class="phone-only dot" role="img"
+              x-show="refreshInterval === 0 || (refreshInterval === -1 && !_sseConnected)"
+              :class="refreshInterval === 0 ? 'dot-offline' : 'dot-update dot-pulse'"
+              :title="refreshInterval === 0 ? t('phone.connection_off') : t('phone.connection_reconnecting')"
+              :aria-label="refreshInterval === 0 ? t('phone.connection_off') : t('phone.connection_reconnecting')"></span>
       </div>
 
-      <nav class="flex items-center gap-0.5 flex-wrap">
+      <nav class="desk-only flex items-center gap-0.5 flex-wrap">
         <!-- Loop variable is `nav` not `t` because the global i18n
              helper is also named `t()` — using `t` as the iteration
              variable would shadow it inside this scope and the
@@ -251,66 +261,21 @@
         <template x-for="nav in navItems()" :key="nav[0]">
           <button type="button" @click="view=nav[0]"
                   :class="view===nav[0] ? 'text-[var(--text)] bg-[var(--surface-2)]' : 'text-[var(--text-dim)] hover:text-[var(--text)]'"
-                  :title="nav[0]==='stacks' && counts.update > 0 ? t('nav.stacks_updates_title', { count: counts.update }) : nav[1]"
+                  :title="navBadge(nav[0])?.title || nav[1]"
                   class="px-2 sm:px-3 py-1.5 rounded-md fs-md font-medium transition flex items-center gap-1.5 relative cursor-pointer">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                  stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
                  x-html="navIcon(nav[0])"></svg>
-            <!-- Label hidden on mobile (icon-only nav). Tooltip via :title
-                 still surfaces the name on long-press. -->
-            <span x-text="nav[1]" class="hidden sm:inline"></span>
-            <!-- Pending-updates badge — only on the Stacks nav so it's
-                 not redundant with Services / Nodes (they're alternate
-                 views over the same items, the count would just repeat).
-                 Wired off `counts.update` which is recomputed on every
-                 /api/items refresh; the ops-polling loop calls
-                 refresh(true) when an update op completes, so the badge
-                 falls back to 0 once the deploy lands without any
-                 manual wiring here. -->
-            <span x-show="nav[0]==='stacks' && counts.update > 0"
-                  class="nav-update-badge"
-                  x-text="counts.update"></span>
-            <!-- Offline / down-services counter — fires when one or
-                 more services / containers are reporting health=offline
-                 (replicas running == 0 OR desired == 0). Same visual
-                 footprint as the amber update badge but red so the
-                 operator's attention lands on actionable failures
-                 first. Lives on the Services nav ONLY — the Stacks
-                 nav is reserved for the amber updates counter; one
-                 metric per nav button keeps the visual contract clean
-                 (red = failures live here, amber = update work lives
-                 there). The two views surface the same items, so
-                 splitting the metrics across the two navs makes the
-                 nav buttons orthogonal at-a-glance signals. -->
-            <span x-show="nav[0]==='services' && counts.offline > 0"
-                  class="nav-offline-badge"
-                  :title="t('nav.offline_title', { count: counts.offline }) || (counts.offline + ' offline service(s)')"
-                  x-text="counts.offline"></span>
-            <!-- Down-host counter — the Hosts-nav twin of the Services
-                 offline badge. Counts curated hosts in a RED status
-                 (down / unknown) via hostsDownCount(); same red footprint
-                 so actionable host failures land at a glance. The count is
-                 primed once on boot + kept live by the Hosts poll / SSE
-                 failure-state events. -->
-            <span x-show="nav[0]==='hosts' && hostsDownCount() > 0"
-                  class="nav-offline-badge"
-                  :title="t('nav.hosts_down_title', { count: hostsDownCount() }) || (hostsDownCount() + ' host(s) down')"
-                  x-text="hostsDownCount()"></span>
-            <!-- Down-app counter — the Apps-nav twin of the Hosts down badge.
-                 Counts pinned app GROUPS in a down / degraded status via
-                 appsDownCount() (app-level, matching the Apps page), same red
-                 footprint so actionable app failures land at a glance. -->
-            <span x-show="nav[0]==='apps' && appsDownCount() > 0"
-                  class="nav-offline-badge"
-                  :title="appsDownTitle()"
-                  x-text="appsDownCount()"></span>
+            <span x-text="nav[1]"></span>
+            <!-- One number per entry: updates waiting on Stacks (amber), things
+                 that are down on the others (red). See navBadge(). -->
+            <span x-show="navBadge(nav[0])" :class="navBadge(nav[0])?.cls" x-text="navBadge(nav[0])?.count"></span>
           </button>
         </template>
       </nav>
 
-      <!-- Search input — full width below sm: (drops to its own row via
-           flex-wrap order class), constrained to max-w-md on tablet+. -->
-      <div class="relative w-full order-last sm:order-none sm:flex-1 sm:max-w-md sm:w-auto">
+      <!-- Search input. Phones use the one in `.phone-search` below. -->
+      <div class="desk-only relative flex-1 max-w-md">
         <!-- LOW-A11Y / visually-hidden label for screen readers.
              The placeholder alone is a UA-dependent fallback and not
              every reader announces it consistently. -->
@@ -406,6 +371,27 @@
         </button>
       </div>
 
+      <!-- Phone actions: search this page, the assistant, a waiting new
+           version. The avatar follows. -->
+      <div class="phone-only phone-actions">
+        <button type="button" class="phone-icon-btn" x-show="hasPageSearch()" @click="openPhoneSearch()"
+                :aria-label="t('phone.open_search')" :aria-expanded="phoneSearchOpen ? 'true' : 'false'">
+          <svg width="20" height="20" aria-hidden="true">
+            <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-search"/>
+          </svg>
+          <span class="phone-icon-dot" x-show="pageSearch" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="phone-icon-btn" x-show="aiSidebarSurfaceEnabled() && !aiSidebarLauncherHidden"
+                @click="openAiSidebar()" :aria-label="t('ai_sidebar.launcher_title')">
+          <svg width="20" height="20" aria-hidden="true">
+            <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-message-circle"/>
+          </svg>
+        </button>
+        <button type="button" class="btn btn-primary fs-xs" x-show="newVersionAvailable" @click="reloadForNewVersion()"
+                :title="t('topbar_extra.new_version_title', { version: newVersionString })"
+                x-text="t('topbar_extra.new_version')"></button>
+      </div>
+
       <!-- RIGHT-EDGE PAIR — wraps clock+weather AND user-menu in a
            single flex cluster that's anchored to the right via a
            lone `ms-auto`. Using a SINGLE ms-auto here (on the outer
@@ -434,7 +420,7 @@
              the avatar; `justify-center` centers the clock+weather pair
              so they don't hug the left edge awkwardly. -->
         <div x-show="headerClockEnabled || (headerWeatherEnabled && weather && !weather.error && weather.temp_c != null)"
-             class="flex items-center gap-2 pe-1 fs-xs text-[var(--text-dim)] order-3 w-full justify-end sm:order-none sm:w-auto sm:justify-start">
+             class="desk-only flex items-center gap-2 pe-1 fs-xs text-[var(--text-dim)]">
           <span x-show="headerClockEnabled" class="mono font-semibold tracking-wide"
                 x-text="currentClock"></span>
           <template x-if="headerWeatherEnabled && weather && !weather.error && weather.temp_c != null">
@@ -460,7 +446,7 @@
              lifts the avatar up to row 1 with logo + nav, anchored to the
              far right. The `border-s` separator is hidden below sm: since
              there's no clock to its left to need separating from. -->
-        <div x-show="me" x-data="{ }" class="relative sm:ps-3 sm:border-s sm:border-[var(--border)] order-2 ms-auto sm:order-none sm:ms-0">
+        <div x-show="me" x-data="{ }" class="relative sm:ps-3 sm:border-s sm:border-[var(--border)]">
           <button type="button" @click="userMenuOpen = !userMenuOpen"
                   class="flex items-center gap-1 p-1 rounded-full hover:bg-[var(--surface-2)] transition"
                   :title="me ? t('app.signed_in_as_user', { username: me.username }) : ''"
@@ -506,7 +492,7 @@
           <div x-show="userMenuOpen" @click.outside="userMenuOpen = false"
                @keydown.escape.window="userMenuOpen = false"
                x-transition.opacity
-               class="absolute end-0 top-full mt-1 w-[220px] bg-[var(--surface)] border border-[var(--border)] rounded-md shadow-lg z-40 overflow-hidden">
+               class="user-menu absolute end-0 top-full mt-1 bg-[var(--surface)] border border-[var(--border)] rounded-md shadow-lg z-40 overflow-hidden">
             <div class="px-3 py-2 border-b border-[var(--border)] fs-3xs uppercase tracking-wider text-[var(--text-faint)]">
               <span x-text="t('app.signed_in_as')"></span> <span class="text-[var(--text-dim)] font-semibold normal-case" x-text="me && me.username"></span>
             </div>
@@ -550,11 +536,45 @@
               </svg>
               <span x-text="t('user_menu.stats')"></span>
             </button>
-            <button type="button" @click="userMenuOpen=false; showHotkeys=true" class="user-menu-item">
+            <button type="button" @click="userMenuOpen=false; showHotkeys=true" class="desk-only user-menu-item">
               <svg width="14" height="14" aria-hidden="true">
                 <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-help-circle"/>
               </svg>
               <span x-text="t('user_menu.hotkeys')"></span>
+            </button>
+            <!-- What the second header row holds on a wide screen. -->
+            <div class="phone-only user-menu-prefs">
+              <label>
+                <span x-text="t('topbar.refresh_label')"></span>
+                <select aria-label="Refresh cadence" @change="setRefreshInterval(Number($event.target.value))">
+                  <template x-for="o in [[-1, 'refresh_live'], [30, 'refresh_30s'], [60, 'refresh_1m'], [300, 'refresh_5m'], [0, 'off']]" :key="o[0]">
+                    <option :value="o[0]" :selected="refreshInterval === o[0]" x-text="t('topbar.' + o[1])"></option>
+                  </template>
+                </select>
+              </label>
+              <label>
+                <span x-text="t('phone.theme')"></span>
+                <select aria-label="Theme" @change="setTheme($event.target.value)">
+                  <template x-for="p in ['auto', 'light', 'dark']" :key="p">
+                    <option :value="p" :selected="themePref === p" x-text="t('phone.theme_' + p)"></option>
+                  </template>
+                </select>
+              </label>
+              <label>
+                <span x-text="t('settings.language.label')"></span>
+                <select aria-label="Language" @change="setLang($event.target.value)">
+                  <template x-for="l in availableLanguages" :key="l.code">
+                    <option :value="l.code" :selected="lang === l.code" x-text="l.name"></option>
+                  </template>
+                </select>
+              </label>
+            </div>
+            <button type="button" class="phone-only user-menu-item"
+                    @click="userMenuOpen=false; view==='hosts' ? loadHosts() : refresh(true)">
+              <svg width="14" height="14" aria-hidden="true">
+                <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-cw"/>
+              </svg>
+              <span x-text="t('phone.refresh_now')"></span>
             </button>
             <div class="border-t border-[var(--border)]"></div>
             <button type="button" @click="userMenuOpen=false; logout()" class="user-menu-item user-menu-item-danger">
@@ -565,9 +585,27 @@
               </svg>
               <span x-text="t('user_menu.sign_out')"></span>
             </button>
+            <div class="phone-only user-menu-foot">
+              <span x-show="headerWeatherEnabled && weather && !weather.error && weather.temp_c != null"
+                    x-text="weather ? [weather.label, formatTempPref(weather.temp_c, 1), weather.condition].filter(Boolean).join(', ') : ''"></span>
+              <span><span x-text="t('app.version')"></span> <span class="mono" x-text="version || '—'"></span></span>
+            </div>
           </div>
         </div>
       </div><!-- /right-edge pair wrapper -->
+    </div>
+
+    <!-- The phone's search box, over the header row while it is in use. It
+         filters whichever list is on screen (see pageSearch). -->
+    <div class="phone-search phone-only" x-show="phoneSearchOpen" x-cloak>
+      <input aria-label="Search this page" :aria-label="t('phone.open_search')" type="search" x-ref="phoneSearch"
+             x-model.debounce.250ms="pageSearch" :placeholder="t('phone.open_search')"
+             enterkeyhint="search" @keydown.enter="$el.blur()" @keydown.escape="closePhoneSearch()">
+      <button type="button" class="phone-icon-btn" @click="closePhoneSearch()" :aria-label="t('phone.close_search')">
+        <svg width="20" height="20" aria-hidden="true">
+          <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-x"/>
+        </svg>
+      </button>
     </div>
 
     <!-- ROW 2 — utility belt. Controls that sit here are background
@@ -575,11 +613,8 @@
          intervals on the left, cache-age label + theme + hotkeys +
          language picker on the right. Clock + weather stay on row 1
          (always-visible status per operator preference, 2026-04-25).
-         On mobile: `display: contents` so children flow into the
-         <header> flex (each child carries `order-5` so they slot
-         between clock+weather and the search input). On desktop:
-         restores the flex row with border-top divider. -->
-    <div class="contents sm:flex sm:items-center sm:gap-2 sm:px-5 sm:py-1.5 sm:max-w-full sm:mx-auto sm:border-t sm:border-[var(--border)] sm:flex-wrap">
+         On a phone these live in the avatar menu. -->
+    <div class="hidden sm:flex sm:items-center sm:gap-2 sm:px-5 sm:py-1.5 sm:max-w-full sm:mx-auto sm:border-t sm:border-[var(--border)] sm:flex-wrap">
       <!-- Unified refresh-cadence picker. Replaces the SYNC +
            STATS pair. ONE control with FIVE choices: "Live" (push via
            SSE — `refreshInterval = -1`) OR a polling cadence
@@ -616,7 +651,7 @@
              rpAriaLabel: t('topbar.refresh_picker_label'),
              rpTitle: t('topbar.refresh_picker_title'),
              rpLeadingLabel: t('topbar.refresh_label'),
-             rpExtraClass: 'order-5 sm:order-none w-full sm:w-auto'
+             rpExtraClass: ''
            }">
         <!-- INCLUDE: _components/og-range-picker.html -->
       </div>
@@ -635,7 +670,7 @@
            The flash brackets the actual network round-trip via
            `_pollStart()` / `_pollEnd()` so operators see a green
            strobe on every interval tick. -->
-      <div class="sse-pill order-4 sm:order-none"
+      <div class="sse-pill"
            :class="(cacheRefreshing || hubProbing || statsRefreshing)
                      ? 'sse-pill--refreshing'
                      : refreshInterval === -1
@@ -660,7 +695,7 @@
            `:overflow` SSE handler). One-glance signal that the bus is
            overwhelmed; the per-overflow toast is the in-the-
            moment alert, this chip is the running tally. -->
-      <div class="sse-drops-pill order-4 sm:order-none"
+      <div class="sse-drops-pill"
            x-show="_sseDropped > 0"
            :title="t('events.dropped_title', { count: _sseDropped })">
         <svg width="12" height="12" aria-hidden="true">
@@ -674,7 +709,7 @@
            Hidden when only this tab is open (no value in showing
            "1 tab"). Operator can hide entirely via Settings → Profile
            → `topbar_show_tabs_widget` (default on). -->
-      <div class="tabs-pill order-4 sm:order-none"
+      <div class="tabs-pill"
            x-show="tabActivityCount() > 0 && (!me || !me.ui_prefs || me.ui_prefs.topbar_show_tabs_widget !== false)"
            x-data="{ open: false }"
            @click.outside="open = false"
@@ -762,7 +797,7 @@
       <!-- Theme + Hotkeys — small icon buttons. On mobile they live at
            order-4 alongside the language picker so they don't get
            shoved to a new row by the wide SYNC/STATS pills below. -->
-      <button type="button" @click="cycleTheme()" :title="t('topbar.theme_title', { pref: themePref })" class="btn btn-soft order-4 sm:order-none">
+      <button type="button" @click="cycleTheme()" :title="t('topbar.theme_title', { pref: themePref })" class="btn btn-soft">
         <!-- Moon for dark, sun for light, split-circle for auto. All
              three reference shared <symbol> defs in static/img/ui-sprite.svg
              so the topbar stays terse and the icons match the rest of
@@ -783,7 +818,7 @@
           </svg>
         </template>
       </button>
-      <button type="button" @click="showHotkeys=true" class="btn btn-soft order-4 sm:order-none" :title="t('topbar.hotkeys_title')">
+      <button type="button" @click="showHotkeys=true" class="btn btn-soft" :title="t('topbar.hotkeys_title')">
         <svg width="13" height="13" aria-hidden="true">
           <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-help-circle"/>
         </svg>
@@ -795,7 +830,7 @@
            the SYNC range row (order-5), per operator preference.
            Desktop unchanged. -->
       <select aria-label="Language" :value="lang" @change="setLang($event.target.value)"
-              class="lang-picker fs-xs order-4 sm:order-none"
+              class="lang-picker fs-xs"
               :title="t('settings.language.label')">
         <template x-for="l in availableLanguages" :key="l.code">
           <option :value="l.code" x-text="l.name"></option>
@@ -810,7 +845,7 @@
          the topbar around. `order-6 w-full` parks it on its own row
          BELOW the SYNC/STATS pickers (order-5) and ABOVE the search
          input (order-last). Desktop unchanged via `sm:order-none`. -->
-    <div x-show="view==='stacks' || view==='services' || view==='nodes'" class="px-5 pb-3 max-w-full mx-auto w-full flex items-center gap-2 flex-wrap order-6 sm:order-none">
+    <div x-show="view==='stacks' || view==='services' || view==='nodes'" class="filterbar px-5 pb-3 max-w-full mx-auto w-full flex items-center gap-2 flex-wrap">
       <div class="flex items-center gap-1.5 flex-wrap"
            role="radiogroup"
            :aria-label="t('filters.health_group_label')"
@@ -818,26 +853,26 @@
         <button type="button" @click="healthFilter='';statusFilter=''"
                 role="radio"
                 :aria-checked="!healthFilter && !statusFilter"
-                :tabindex="(!healthFilter && !statusFilter) ? 0 : -1"
+                :tabindex="!healthFilter ? 0 : -1"
                 :class="(!healthFilter && !statusFilter) ? 'active' : ''"
                 class="filter-chip"><span x-text="t('filters.all')"></span> <span class="count" x-text="items.length"></span></button>
         <button type="button" @click="healthFilter='healthy';statusFilter=''"
                 role="radio"
                 :aria-checked="healthFilter==='healthy'"
                 :tabindex="healthFilter==='healthy' ? 0 : -1"
-                :class="healthFilter==='healthy' ? 'active' : ''"
+                :class="[healthFilter==='healthy' ? 'active' : '', counts.healthy ? '' : 'is-zero']"
                 class="filter-chip"><span class="dot dot-healthy inline-block me-1.5"></span><span x-text="t('filters.online')"></span> <span class="count" x-text="counts.healthy"></span></button>
         <button type="button" @click="healthFilter='degraded';statusFilter=''"
                 role="radio"
                 :aria-checked="healthFilter==='degraded'"
                 :tabindex="healthFilter==='degraded' ? 0 : -1"
-                :class="healthFilter==='degraded' ? 'active' : ''"
+                :class="[healthFilter==='degraded' ? 'active' : '', counts.degraded ? '' : 'is-zero']"
                 class="filter-chip"><span class="dot dot-degraded inline-block me-1.5"></span><span x-text="t('filters.degraded')"></span> <span class="count" x-text="counts.degraded"></span></button>
         <button type="button" @click="healthFilter='offline';statusFilter=''"
                 role="radio"
                 :aria-checked="healthFilter==='offline'"
                 :tabindex="healthFilter==='offline' ? 0 : -1"
-                :class="healthFilter==='offline' ? 'active' : ''"
+                :class="[healthFilter==='offline' ? 'active' : '', counts.offline ? '' : 'is-zero']"
                 class="filter-chip"><span class="dot dot-offline inline-block me-1.5"></span><span x-text="t('filters.offline')"></span> <span class="count" x-text="counts.offline"></span></button>
       </div>
 
@@ -854,32 +889,32 @@
         <button type="button" @click="statusFilter='update';healthFilter=''"
                 role="radio"
                 :aria-checked="statusFilter==='update'"
-                :tabindex="statusFilter==='update' ? 0 : -1"
-                :class="statusFilter==='update' ? 'active' : ''"
+                :tabindex="(!statusFilter || statusFilter==='update') ? 0 : -1"
+                :class="[statusFilter==='update' ? 'active' : '', counts.update ? '' : 'is-zero']"
                 class="filter-chip"><span class="dot dot-update inline-block me-1.5"></span><span x-text="t('filters.updates')"></span> <span class="count" x-text="counts.update"></span></button>
         <button type="button" @click="statusFilter='up-to-date';healthFilter=''"
                 role="radio"
                 :aria-checked="statusFilter==='up-to-date'"
                 :tabindex="statusFilter==='up-to-date' ? 0 : -1"
-                :class="statusFilter==='up-to-date' ? 'active' : ''"
+                :class="[statusFilter==='up-to-date' ? 'active' : '', counts.uptodate ? '' : 'is-zero']"
                 class="filter-chip"><span x-text="t('filters.uptodate')"></span> <span class="count" x-text="counts.uptodate"></span></button>
         <button type="button" @click="statusFilter='error';healthFilter=''"
                 role="radio"
                 :aria-checked="statusFilter==='error'"
                 :tabindex="statusFilter==='error' ? 0 : -1"
-                :class="statusFilter==='error' ? 'active' : ''"
+                :class="[statusFilter==='error' ? 'active' : '', counts.error ? '' : 'is-zero']"
                 class="filter-chip"><span class="dot dot-error inline-block me-1.5"></span><span x-text="t('filters.errors')"></span> <span class="count" x-text="counts.error"></span></button>
         <button type="button" @click="statusFilter='unknown';healthFilter=''"
                 role="radio"
                 :aria-checked="statusFilter==='unknown'"
                 :tabindex="statusFilter==='unknown' ? 0 : -1"
-                :class="statusFilter==='unknown' ? 'active' : ''"
+                :class="[statusFilter==='unknown' ? 'active' : '', counts.unknown ? '' : 'is-zero']"
                 class="filter-chip"><span x-text="t('filters.unknown')"></span> <span class="count" x-text="counts.unknown"></span></button>
         <button type="button" @click="statusFilter='ignored';healthFilter=''"
                 role="radio"
                 :aria-checked="statusFilter==='ignored'"
                 :tabindex="statusFilter==='ignored' ? 0 : -1"
-                :class="statusFilter==='ignored' ? 'active' : ''"
+                :class="[statusFilter==='ignored' ? 'active' : '', counts.ignored ? '' : 'is-zero']"
                 class="filter-chip"><span x-text="t('filters.ignored')"></span> <span class="count" x-text="counts.ignored"></span></button>
       </div>
 
@@ -890,7 +925,7 @@
            per-view method (stacks / nodes / hosts) so each keeps its
            own state bucket. -->
       <div x-show="view==='stacks' || view==='nodes' || view==='hosts'"
-           class="flex items-center gap-1 bg-[var(--surface-2)] rounded-md p-0.5 border border-[var(--border)]"
+           class="desk-only flex items-center gap-1 bg-[var(--surface-2)] rounded-md p-0.5 border border-[var(--border)]"
            :title="t('filters.expand_collapse_title')">
         <button type="button" @click="view==='stacks' ? expandAllStacks() : view==='nodes' ? expandAllNodes() : expandAllHosts()"
                 class="px-2.5 py-1 rounded fs-xs font-medium text-[var(--text-dim)] hover:text-[var(--text)] transition flex items-center gap-1.5">
@@ -908,14 +943,31 @@
         </button>
       </div>
 
-      <div class="flex items-center gap-1 bg-[var(--surface-2)] rounded-md p-0.5 border border-[var(--border)]">
-        <button type="button" @click="view='stacks'" :class="view==='stacks' ? 'bg-[var(--surface)] text-[var(--text)]' : 'text-[var(--text-dim)]'"
+      <button type="button" class="phone-only phone-icon-btn filterbar-end" x-show="view !== 'services'"
+              @click="toggleFleetExpanded()"
+              :aria-label="fleetExpanded() ? t('filters.collapse_all') : t('filters.expand_all')">
+        <svg width="18" height="18" aria-hidden="true">
+          <use :href="'/img/ui-sprite.svg?v=' + (window.OG_VERSION || '') + (fleetExpanded() ? '#icon-chevron-up' : '#icon-chevron-down')"/>
+        </svg>
+      </button>
+
+      <button type="button" class="phone-only phone-icon-btn filterbar-end" x-show="view === 'services' && isAdmin()"
+              @click="togglePhoneSelecting()" :aria-pressed="phoneSelecting ? 'true' : 'false'"
+              :aria-label="t('phone.select')">
+        <svg width="18" height="18" aria-hidden="true">
+          <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-clipboard-list"/>
+        </svg>
+      </button>
+
+      <!-- Stacks and Services are tabs of their own on a phone. -->
+      <div class="desk-only flex items-center gap-1 bg-[var(--surface-2)] rounded-md p-0.5 border border-[var(--border)]">
+        <button type="button" @click="view='stacks'" :aria-pressed="view==='stacks' ? 'true' : 'false'" :class="view==='stacks' ? 'bg-[var(--surface)] text-[var(--text)]' : 'text-[var(--text-dim)]'"
                 class="px-2.5 py-1 rounded fs-xs font-medium transition" x-text="t('filters.grouped')"></button>
-        <button type="button" @click="view='services'" :class="view==='services' ? 'bg-[var(--surface)] text-[var(--text)]' : 'text-[var(--text-dim)]'"
+        <button type="button" @click="view='services'" :aria-pressed="view==='services' ? 'true' : 'false'" :class="view==='services' ? 'bg-[var(--surface)] text-[var(--text)]' : 'text-[var(--text-dim)]'"
                 class="px-2.5 py-1 rounded fs-xs font-medium transition" x-text="t('filters.list')"></button>
       </div>
 
-      <div class="fs-xs text-[var(--text-faint)] flex items-center gap-3">
+      <div class="desk-only fs-xs text-[var(--text-faint)] flex items-center gap-3">
         <span x-show="activeOps.length>0" class="flex items-center gap-1 text-[var(--primary)]">
           <span class="dot dot-primary dot-pulse"></span>
           <span x-text="t('states.running', { count: activeOps.length })"></span>
@@ -933,7 +985,7 @@
        link's tabindex="-1" companion below makes the <main> itself
        focusable so screen-reader cursor lands inside, not just the
        URL fragment. -->
-  <main id="main" tabindex="-1" class="flex-1 px-5 py-4 max-w-full mx-auto w-full">
+  <main id="main" tabindex="-1" class="app-main flex-1 px-5 py-4 max-w-full mx-auto w-full" :class="phoneSelecting ? 'is-selecting' : ''">
 
     <!-- SESSION_SECRET auto-generated warning. Shown only to
          admins, only when the backend reports the boot-time auto-gen
@@ -980,9 +1032,9 @@
 
     <!-- BULK BAR — only shown to admins (readonly can select for inspection but not act). -->
     <div x-show="selected.length>0 && isAdmin()"
-         class="sticky top-[108px] z-20 bg-[var(--surface)] border border-[var(--border-bright)] rounded-md px-4 py-2 flex items-center gap-3 mb-3 shadow-lg fade-in">
+         class="items-bulk-bar sticky top-[108px] z-20 bg-[var(--surface)] border border-[var(--border-bright)] rounded-md px-4 py-2 flex items-center gap-3 mb-3 shadow-lg fade-in">
       <span class="font-semibold fs-md" x-text="t('bulk.selected', { count: selected.length })"></span>
-      <span class="fs-xs text-[var(--text-faint)]"
+      <span class="desk-only fs-xs text-[var(--text-faint)]"
             x-text="selectionSummary()"></span>
       <!-- Bulk actions are scoped to the VISIBLE rows (selectionUpdatable /
            Restartable / Removable filter over filteredItems) so nothing runs
@@ -1126,6 +1178,13 @@
       </div>
     </div>
 
+    <!-- Stacks / Services / Nodes: their filter controls are in the header. -->
+    <template x-if="['stacks', 'services', 'nodes'].includes(view)">
+      <div>
+        <!-- INCLUDE: _components/active-filters.html -->
+      </div>
+    </template>
+
     <!-- ===== STACKS GROUPED VIEW ===== -->
     <template x-if="view==='stacks'">
     <div class="fleet-section bg-[var(--surface)] border border-[var(--border)] rounded-md overflow-hidden">
@@ -1135,7 +1194,7 @@
            interfere with the row x-for's subscriptions (an x-show reading a
            list getter once froze this table empty). Keep it CSS-side. -->
       <div class="overflow-x-auto scrollbar">
-        <table class="ptable ptable-fleet">
+        <table class="ptable ptable-fleet ptable-list">
           <thead>
           <tr>
             <th class="col-checkbox"></th>
@@ -1158,8 +1217,8 @@
                 :class="(stack._stale || (stack.items || []).some(i => i._stale)) ? 'row-stale-flash' : ''"
                 @click="toggleStack(stack.name)">
               <td></td>
-              <td><span class="chev" :class="expanded.includes(stack.name) ? 'open' : ''">▶</span></td>
-              <td colspan="2">
+              <td class="cell-chev"><span class="chev" :class="expanded.includes(stack.name) ? 'open' : ''">▶</span></td>
+              <td colspan="2" class="cell-main">
                 <div class="flex items-center gap-2">
                   <!-- Loading spinner → resolved status dot.
                          Spinner spins while `/api/stats` hasn't
@@ -1196,7 +1255,7 @@
                        x-show="stackIconUrl(stack)"
                        @error="$el.classList.add('broken')"
                        @load="$el.classList.remove('broken')">
-                  <span x-text="stack.name"></span>
+                  <button type="button" class="row-open-btn" :aria-expanded="expanded.includes(stack.name) ? 'true' : 'false'" x-text="stack.name"></button>
                   <span class="text-[var(--text-faint)] fs-xs font-normal" x-text="'(' + stack.total + ')'"></span>
                   <span x-show="stack.is_standalone" class="chip fs-3xs" x-text="t('chips.standalone')"></span>
                   <span x-show="!stack.is_standalone && !stack.stack_id && !stack.compose_path" class="chip fs-3xs text-warning" x-text="t('chips.external')"></span>
@@ -1207,7 +1266,7 @@
                   </span>
                 </div>
               </td>
-              <td>
+              <td class="cell-state">
                 <!-- Stack-header Health column shows aggregate
                        offline + degraded counts (separate column from
                        Updates so no collision). User previously asked
@@ -1227,8 +1286,8 @@
                   <span x-show="stack.degraded>0" class="pill pill-degraded" x-text="stack.degraded"></span>
                 </div>
               </td>
-              <td>
-                <span x-show="stack.updates>0" class="pill pill-update" x-text="stack.updates + ' ' + t('chips.upd_suffix')"></span>
+              <td class="cell-state">
+                <span x-show="stack.updates>0" class="pill pill-update" :class="isAdmin() && stackHeaderUpdateVisible(stack) ? 'desk-only' : ''" x-text="stack.updates + ' ' + t('chips.upd_suffix')"></span>
                 <span x-show="stack.errors>0" class="pill pill-error ms-1" x-text="stack.errors + ' ' + t('chips.err_suffix')"></span>
                 <span x-show="stack.unknowns>0" class="pill pill-unknown ms-1" x-text="stack.unknowns + ' ' + t('chips.unknown_short')"></span>
               </td>
@@ -1245,7 +1304,7 @@
               <td class="hidden xl:table-cell fs-xs mono text-dim col-disk"
                   x-text="stackStats(stack).hasSize ? fmtBytes(stackStats(stack).sizeRoot) : '—'"></td>
               <td class="hidden lg:table-cell"></td>
-              <td class="align-right" @click.stop>
+              <td class="align-right cell-action" @click.stop>
                 <!-- Header "Update stack" button only renders when the
                        stack is COLLAPSED. Expanding the stack reveals
                        the per-service action column (Update / Restart
@@ -1262,7 +1321,7 @@
                 </button>
                 <a x-show="stack.stack_id"
                    :href="portainerDeepLink(stack)" target="_blank" @click.stop
-                   class="fs-xs text-[var(--text-faint)] hover:text-[var(--primary)] ms-2">↗</a>
+                   class="desk-only fs-xs text-[var(--text-faint)] hover:text-[var(--primary)] ms-2">↗</a>
               </td>
             </tr>
             <template x-for="item in stack.items" :key="item.id">
@@ -1270,12 +1329,12 @@
                   :class="[selected.includes(item.id) ? 'sel' : '', (item._stale || isStale(statsFor(item))) ? 'row-stale-flash' : '']"
                   x-show="expanded.includes(stack.name)"
                   @click="openDrawer(item)">
-                <td @click.stop>
+                <td class="cell-check" @click.stop>
                   <input aria-label="Select row" :aria-label="t('common.select_row') || 'Select row'" type="checkbox" :value="item.id" x-model="selected"
                          :disabled="!isSelectable(item)"
                          class="w-[13px] h-[13px] accent-[var(--primary)] disabled:opacity-25">
                 </td>
-                <td>
+                <td class="cell-dot">
                   <!-- Per-container status dot. Spinner replaces it
                          while the very first /api/stats round-trip is
                          in flight (statsLoaded === false) so the row
@@ -1293,14 +1352,14 @@
                     <span class="dot" :class="'dot-' + statusKey(item.status)"></span>
                   </template>
                 </td>
-                <td class="col-grow">
+                <td class="col-grow cell-main">
                   <div class="flex items-center gap-2">
                     <img class="app-icon sm" :src="itemIconUrl(item)" :alt="item.stack || item.name" loading="lazy"
                          x-show="itemIconUrl(item)"
                          @error="$el.classList.add('broken')"
                          @load="$el.classList.remove('broken')">
                     <div class="min-w-0">
-                      <div class="mono fs-sm text-[var(--text)] truncate" :title="item.name" x-text="item.name"></div>
+                      <button type="button" class="row-open-btn block truncate" :title="item.name"><span class="mono fs-sm text-[var(--text)]" x-text="item.name"></span></button>
                       <div class="fs-2xs text-[var(--text-faint)] truncate" :title="itemSubline(item)" x-text="itemSubline(item)"></div>
                       <div class="mt-0.5" x-show="itemRunningOp(item) || itemFailedOp(item)" x-data="{ opFn: () => itemRunningOp(item), failFn: () => itemFailedOp(item) }">
                         <!-- INCLUDE: _components/og-op-phase.html -->
@@ -1326,8 +1385,8 @@
                     <span x-text="imageRepo(item)"></span><span class="text-[var(--text-faint)]">:</span><span class="text-[var(--text-faint)]" x-text="item.tag"></span>
                   </div>
                 </td>
-                <td><span class="pill" :class="'pill-' + (item.health || 'unknown')" x-text="item.health || '—'"></span></td>
-                <td><span class="pill" :class="'pill-' + statusKey(item.status)" x-text="item.status"></span></td>
+                <td class="cell-state"><span class="pill" :class="'pill-' + (item.health || 'unknown')" x-text="item.health ? tOr('states.' + item.health, item.health) : '—'"></span></td>
+                <td class="cell-state"><span class="pill" :class="'pill-' + statusKey(item.status)" x-text="tOr('states.' + item.status, item.status)"></span></td>
                 <td class="hidden lg:table-cell fs-sm mono"
                     :class="(item.replicas && item.replicas.running < item.replicas.desired) ? 'text-[var(--warning)]' : 'text-[var(--text-dim)]'">
                   <span x-text="item.replicas ? (item.replicas.running + '/' + item.replicas.desired) : '—'"></span>
@@ -1378,7 +1437,7 @@
                         <div class="fill"></div>
                         <div class="label" x-text="fmtBytes(statsFor(item).size_root)"></div>
                       </div>
-                      <svg x-show="sparkPoints(item, 'disk')" class="spark spark--full" :class="sparkClass(item, 'cpu')"
+                      <svg x-show="sparkPoints(item, 'disk')" class="spark spark--full" :class="sparkClass(item, 'disk')"
                            viewBox="0 0 60 10" preserveAspectRatio="none"
                            aria-hidden="true" :title="t('tooltips.disk_24h')">
                         <polyline fill="none" stroke="currentColor" :points="sparkPoints(item, 'disk')"></polyline>
@@ -1390,12 +1449,12 @@
                   </template>
                 </td>
                 <td class="hidden lg:table-cell fs-xs mono text-dim" x-text="fmtAgo(uptimeFor(item))"></td>
-                <td class="align-right" @click.stop>
+                <td class="align-right cell-action" @click.stop>
                   <div class="flex items-center justify-end gap-1.5">
                     <span x-show="isAdmin() && updateBlockedReason(item)"
                         class="chip fs-3xs text-warning"
-                        :title="t('chips.update_blocked_title_' + updateBlockedReason(item))"
-                        x-text="t('chips.update_blocked_' + updateBlockedReason(item))"></span>
+                        :title="updateBlockedReason(item) && t('chips.update_blocked_title_' + updateBlockedReason(item))"
+                        x-text="updateBlockedReason(item) && t('chips.update_blocked_' + updateBlockedReason(item))"></span>
                     <button type="button" x-show="isAdmin() && item.status==='update' && canUpdate(item)"
                             @click="itemAction(item)"
                             :disabled="isItemBusy(item)"
@@ -1406,7 +1465,7 @@
                     <button type="button" x-show="isAdmin() && isRestartable(item)"
                             @click="restartItem(item)"
                             :disabled="isRestartBusy(item)"
-                            class="btn btn-soft fs-xs"
+                            class="desk-only btn btn-soft fs-xs"
                             :title="t('actions.restart_force_title')">
                       <template x-if="isRestartBusy(item)"><span class="spin"></span></template>
                       <template x-if="!isRestartBusy(item)">
@@ -1469,6 +1528,8 @@
            is DOM-reactive (re-evaluates as the x-for adds/removes <tr>s) so
            "table has matching rows → message hidden / zero matches → message
            shown" needs no JS reactivity on the memoized getter. -->
+      <!-- Portainer is connected but lists nothing. -->
+      <div x-show="!loading && items.length === 0 && portainerConfigured !== false" class="text-center py-16 text-[var(--text-faint)] text-sm" x-text="t('empty.no_resources')"></div>
       <div x-show="!loading && items.length > 0" class="fleet-empty-msg text-center py-16 text-[var(--text-faint)] text-sm">
         <span x-text="t('empty.no_match_filters')"></span>
         <button type="button" @click="search='';statusFilter='';healthFilter=''" class="ms-2 text-[var(--primary)] hover:underline" x-text="t('empty.clear')"></button>
@@ -1484,7 +1545,7 @@
            rows — same as Stacks above). The select-all `:checked` below reads
            `filteredItems`; that is safe now the list getters always compute. -->
       <div class="overflow-x-auto scrollbar">
-        <table class="ptable ptable-fleet">
+        <table class="ptable ptable-fleet ptable-list">
           <thead>
           <tr>
             <th class="col-checkbox">
@@ -1494,11 +1555,11 @@
                      class="w-[13px] h-[13px] accent-[var(--primary)]">
             </th>
             <th class="col-chev"></th>
-            <th class="col-grow sortable" @click="sortBy('name')" :aria-sort="_sortAria('name', sortField, sortDir)"><span x-text="t('columns.name')"></span> <span x-text="sortIndicator('name')"></span></th>
-            <th class="sortable" @click="sortBy('stack')" :aria-sort="_sortAria('stack', sortField, sortDir)" x-text="t('columns.stack')"></th>
-            <th class="col-image sortable" @click="sortBy('image')" :aria-sort="_sortAria('image', sortField, sortDir)" x-text="t('columns.image')"></th>
+            <th class="col-grow sortable" @click="sortBy('name')" :aria-sort="_sortAria('name', sortField, sortDir)"><button type="button"><span x-text="t('columns.name')"></span> <span x-text="sortIndicator('name')"></span></button></th>
+            <th class="sortable" @click="sortBy('stack')" :aria-sort="_sortAria('stack', sortField, sortDir)"><button type="button"><span x-text="t('columns.stack')"></span> <span x-text="sortIndicator('stack')"></span></button></th>
+            <th class="col-image sortable" @click="sortBy('image')" :aria-sort="_sortAria('image', sortField, sortDir)"><button type="button"><span x-text="t('columns.image')"></span> <span x-text="sortIndicator('image')"></span></button></th>
             <th class="col-health" x-text="t('columns.health')"></th>
-            <th class="col-status sortable" @click="sortBy('status')" :aria-sort="_sortAria('status', sortField, sortDir)"><span x-text="t('columns.status')"></span> <span x-text="sortIndicator('status')"></span></th>
+            <th class="col-status sortable" @click="sortBy('status')" :aria-sort="_sortAria('status', sortField, sortDir)"><button type="button"><span x-text="t('columns.status')"></span> <span x-text="sortIndicator('status')"></span></button></th>
             <th class="col-tasks hidden lg:table-cell" x-text="t('columns.tasks')"></th>
             <th class="col-cpu hidden md:table-cell" x-text="t('columns.cpu')"></th>
             <th class="col-mem hidden md:table-cell" x-text="t('columns.memory')"></th>
@@ -1513,7 +1574,7 @@
             <tr class="item-row"
                 :class="[selected.includes(item.id) ? 'sel' : '', (item._stale || isStale(statsFor(item))) ? 'row-stale-flash' : '']"
                 @click="openDrawer(item)">
-              <td @click.stop>
+              <td class="cell-check" @click.stop>
                 <input aria-label="Select row" :aria-label="t('common.select_row') || 'Select row'" type="checkbox" :value="item.id" x-model="selected"
                        :disabled="!isSelectable(item)"
                        class="w-[13px] h-[13px] accent-[var(--primary)] disabled:opacity-25">
@@ -1526,7 +1587,7 @@
                      update-state separate (rendered in the Status
                      column) and uses this leading dot purely for
                      load + roll-up health state. -->
-              <td>
+              <td class="cell-dot">
                 <template x-if="!statsLoaded">
                     <span class="item-loading-spinner" aria-hidden="true"
                           :title="t('chips.loading_stats') || 'Loading stats…'"></span>
@@ -1537,16 +1598,18 @@
                           :title="t('chips.item_status_' + itemStatusDotClass(item).replace('is-', '')) || ''"></span>
                 </template>
               </td>
-              <td class="mono fs-sm col-grow">
+              <td class="mono fs-sm col-grow cell-main">
                 <div class="flex items-center gap-2 min-w-0">
                   <img class="app-icon sm shrink-0" :src="itemIconUrl(item)" :alt="item.stack || item.name" loading="lazy"
                        @error="$el.classList.add('broken')"
                        @load="$el.classList.remove('broken')">
-                  <span class="truncate" :title="item.name" x-text="item.name"></span>
+                  <button type="button" class="row-open-btn truncate" :title="item.name" x-text="item.name"></button>
                   <span class="inline-flex shrink-0" x-data="{ opFn: () => itemRunningOp(item), failFn: () => itemFailedOp(item) }">
                     <!-- INCLUDE: _components/og-op-phase.html -->
                   </span>
                 </div>
+                <!-- The Image column, under the name. -->
+                <div class="phone-only cell-sub" x-text="imageRepo(item) + ':' + item.tag"></div>
               </td>
               <td class="mono fs-xs text-[var(--text-dim)]" x-text="item.stack || '—'"></td>
               <td class="mono fs-xs text-dim col-image">
@@ -1554,8 +1617,8 @@
                   <span x-text="imageRepo(item)"></span><span class="text-[var(--text-faint)]">:</span><span class="text-[var(--text-faint)]" x-text="item.tag"></span>
                 </div>
               </td>
-              <td><span class="pill" :class="'pill-' + (item.health || 'unknown')" x-text="item.health || '—'"></span></td>
-              <td><span class="pill" :class="'pill-' + statusKey(item.status)" x-text="item.status"></span></td>
+              <td class="cell-state"><span class="pill" :class="'pill-' + (item.health || 'unknown')" x-text="item.health ? tOr('states.' + item.health, item.health) : '—'"></span></td>
+              <td class="cell-state"><span class="pill" :class="'pill-' + statusKey(item.status)" x-text="tOr('states.' + item.status, item.status)"></span></td>
               <td class="hidden lg:table-cell fs-sm mono"
                   :class="(item.replicas && item.replicas.running < item.replicas.desired) ? 'text-[var(--warning)]' : 'text-[var(--text-dim)]'">
                 <span x-text="item.replicas ? (item.replicas.running + '/' + item.replicas.desired) : '—'"></span>
@@ -1606,7 +1669,7 @@
                       <div class="fill"></div>
                       <div class="label" x-text="fmtBytes(statsFor(item).size_root)"></div>
                     </div>
-                    <svg x-show="sparkPoints(item, 'disk')" class="spark spark--full" :class="sparkClass(item, 'cpu')"
+                    <svg x-show="sparkPoints(item, 'disk')" class="spark spark--full" :class="sparkClass(item, 'disk')"
                          viewBox="0 0 60 10" preserveAspectRatio="none"
                          aria-hidden="true" :title="t('tooltips.disk_24h')">
                       <polyline fill="none" stroke="currentColor" :points="sparkPoints(item, 'disk')"></polyline>
@@ -1642,8 +1705,8 @@
                 <div class="flex items-center justify-end gap-1.5">
                   <span x-show="isAdmin() && updateBlockedReason(item)"
                             class="chip fs-3xs text-warning"
-                            :title="t('chips.update_blocked_title_' + updateBlockedReason(item))"
-                            x-text="t('chips.update_blocked_' + updateBlockedReason(item))"></span>
+                            :title="updateBlockedReason(item) && t('chips.update_blocked_title_' + updateBlockedReason(item))"
+                            x-text="updateBlockedReason(item) && t('chips.update_blocked_' + updateBlockedReason(item))"></span>
                   <button type="button" x-show="isAdmin() && item.status==='update' && canUpdate(item)"
                           @click="itemAction(item)"
                           :disabled="isItemBusy(item)"
@@ -1707,6 +1770,8 @@
       <!-- Same caveat-6-safe split as the Stacks empty message above: x-show
            reads only direct reactive props; the CSS `.fleet-section:has(...)`
            rule hides this when the fleet table rendered any rows. -->
+      <!-- Portainer is connected but lists nothing. -->
+      <div x-show="!loading && items.length === 0 && portainerConfigured !== false" class="text-center py-16 text-[var(--text-faint)] text-sm" x-text="t('empty.no_resources')"></div>
       <div x-show="!loading && items.length > 0" class="fleet-empty-msg text-center py-16 text-[var(--text-faint)] text-sm">
         <span x-text="t('empty.no_match_filters')"></span>
         <button type="button" @click="search='';statusFilter='';healthFilter=''" class="ms-2 text-[var(--primary)] hover:underline" x-text="t('empty.clear')"></button>
@@ -1767,9 +1832,7 @@
                         x-text="t('nodes.unreachable_badge') || 'Unreachable'"></span>
                 </span>
                 <span class="fs-xs text-[var(--text-faint)]">
-                  <span x-text="node.services"></span> svc ·
-                  <span x-text="node.containers"></span> ctn ·
-                  <span x-text="node.stacks"></span> stacks
+                  <span x-text="t('nodes.counts', {services: node.services, containers: node.containers, stacks: node.stacks})"></span>
                 </span>
               </div>
             </button>
@@ -1781,15 +1844,15 @@
             <div class="flex items-center gap-2 flex-wrap sm:ms-auto">
               <span x-show="node.updates > 0"
                     class="pill pill-update fs-2xs">
-                <span x-text="node.updates"></span> updates
+                <span x-text="t('nodes.n_updates', {count: node.updates})"></span>
               </span>
               <span x-show="node.offline > 0"
                     class="pill pill-error fs-2xs">
-                <span x-text="node.offline"></span> offline
+                <span x-text="t('nodes.n_offline', {count: node.offline})"></span>
               </span>
               <span x-show="node.degraded > 0"
                     class="pill pill-update fs-2xs">
-                <span x-text="node.degraded"></span> degraded
+                <span x-text="t('nodes.n_degraded', {count: node.degraded})"></span>
               </span>
               <!-- Up-to-date green pill — matches the Stacks view's
                    "uptodate / total ok" convention so all three views
@@ -1837,8 +1900,8 @@
                 <svg width="11" height="11" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-activity"/></svg>
                 <span x-text="t('nodes.troubleshoot') || 'Troubleshoot'"></span>
               </button>
-              <span class="fs-xs text-[var(--text-dim)] mx-1">
-                <span x-text="node.total"></span> total
+              <span class="desk-only fs-xs text-[var(--text-dim)] mx-1">
+                <span x-text="t('nodes.n_total', {count: node.total})"></span>
               </span>
               <!-- Prune — admin-only, hidden on the synthetic Unpinned
                    bucket because there's no real node to target. -->
@@ -1861,13 +1924,13 @@
                a sparkline mirroring the stacks-view pattern. Non-collapsed
                so operators get at-a-glance node health without clicking. -->
           <div x-show="!node.is_unpinned"
-               class="grid grid-cols-2 md:grid-cols-4 gap-3 px-5 py-3 border-t border-[var(--border)] bg-[var(--surface-2)]/40">
+               class="node-metrics grid grid-cols-2 md:grid-cols-4 gap-3 px-5 py-3 border-t border-[var(--border)] bg-[var(--surface-2)]/40">
             <!-- CPU (percentage is of node capacity — containers' raw
                  sum divided by the node's core count, clamped 0-100). -->
             <div>
               <div class="flex items-baseline justify-between mb-1.5">
                 <span class="fs-2xs uppercase tracking-wider text-[var(--text-faint)]"
-                      x-text="nodeStats(node.name).hasHostCpu ? 'Host CPU' : 'CPU'"></span>
+                      x-text="nodeStats(node.name).hasHostCpu ? t('nodes.host_cpu') : t('columns.cpu')"></span>
                 <span class="fs-sm mono"
                       x-text="(nodeStats(node.name).hasHostCpu || nodeStats(node.name).hasStats)
                               ? cpuLabel(nodeCpuPercent(node.name))
@@ -1894,7 +1957,7 @@
             <div>
               <div class="flex items-baseline justify-between mb-1.5">
                 <span class="fs-2xs uppercase tracking-wider text-[var(--text-faint)]"
-                      x-text="nodeStats(node.name).hasHostStats ? 'Host memory' : 'Memory'"></span>
+                      x-text="nodeStats(node.name).hasHostStats ? t('nodes.host_memory') : t('columns.memory')"></span>
                 <template x-if="nodeStats(node.name).hasHostStats && nodeStats(node.name).hostMemTotal">
                   <span class="fs-sm mono"
                         x-text="hostMemPercent(node.name).toFixed(1) + '% · '
@@ -1984,7 +2047,7 @@
             <div>
               <div class="flex items-baseline justify-between mb-1.5">
                 <span class="fs-2xs uppercase tracking-wider text-[var(--text-faint)]"
-                      x-text="nodeUptimeKind(node.name) === 'host' ? 'Host uptime' : 'Uptime (task)'"></span>
+                      x-text="nodeUptimeKind(node.name) === 'host' ? t('nodes.host_uptime') : t('nodes.task_uptime')"></span>
                 <span class="fs-sm mono" x-text="fmtDuration(nodeUptime(node.name))"></span>
               </div>
             </div>
@@ -2009,14 +2072,14 @@
                        @click="openDrawer(item)">
                     <img :src="itemIconUrl(item)" x-show="itemIconUrl(item)" width="18" height="18" class="opacity-90 flex-shrink-0">
                     <div class="flex-1 min-w-0">
-                      <div class="fs-sm font-medium truncate" x-text="item.name"></div>
+                      <button type="button" class="row-open-btn block truncate"><span class="fs-sm font-medium" x-text="item.name"></span></button>
                       <div class="fs-2xs text-[var(--text-faint)] mono truncate" x-text="item.image"></div>
                       <div class="mt-0.5" x-show="itemRunningOp(item) || itemFailedOp(item)" x-data="{ opFn: () => itemRunningOp(item), failFn: () => itemFailedOp(item) }">
                         <!-- INCLUDE: _components/og-op-phase.html -->
                       </div>
                     </div>
-                    <span class="pill" :class="'pill-' + (item.health || 'unknown')" x-text="item.health || '—'"></span>
-                    <span class="pill" :class="'pill-' + statusKey(item.status)" x-text="item.status || '—'"></span>
+                    <span class="pill" :class="'pill-' + (item.health || 'unknown')" x-text="item.health ? tOr('states.' + item.health, item.health) : '—'"></span>
+                    <span class="pill" :class="'pill-' + statusKey(item.status)" x-text="item.status ? tOr('states.' + item.status, item.status) : '—'"></span>
                     <span class="fs-2xs text-[var(--text-faint)] mono hidden md:inline"
                           x-text="item.type"></span>
                   </div>
@@ -2025,7 +2088,7 @@
             </template>
             <div x-show="node.stackList.length === 0"
                  class="px-5 py-6 text-center fs-xs text-[var(--text-faint)] italic">
-              No resources on this node match the current filter.
+              <span x-text="t('nodes.no_match')"></span>
             </div>
           </div>
         </div>
@@ -2157,6 +2220,7 @@
            class="fixed inset-0 z-50 flex items-center justify-center p-4"
            :style="appLogModal.open ? 'display:flex' : 'display:none'"
            role="dialog" aria-modal="true"
+           :aria-label="t('apps.drawer.logs_title')"
            @keydown="_focusTrapKeydown($event, $el)">
         <div class="absolute inset-0 backdrop" @click="closeAppLogModal()"></div>
         <div class="relative bg-[var(--surface)] border border-[var(--border-bright)] rounded-md p-4 w-full max-w-3xl shadow-xl flex flex-col" style="max-height: 80vh;">
@@ -2200,6 +2264,7 @@
            class="fixed inset-0 z-50 flex items-center justify-center p-4"
            :style="bulkSnmpVendorsModal.open ? 'display:flex' : 'display:none'"
            role="dialog" aria-modal="true"
+           :aria-label="t('hosts_extra.bulk.snmp_vendors_modal_title', { count: selectedHosts.size })"
            @keydown="_focusTrapKeydown($event, $el)">
         <div class="absolute inset-0 backdrop" @click="closeBulkSnmpVendorsModal()"></div>
         <div class="relative bg-[var(--surface)] border border-[var(--border-bright)] rounded-md p-5 w-full max-w-md shadow-xl">
@@ -2250,6 +2315,7 @@
            class="fixed inset-0 z-50 flex items-center justify-center p-4"
            :style="bulkSnmpTunablesModal.open ? 'display:flex' : 'display:none'"
            role="dialog" aria-modal="true"
+           :aria-label="t('hosts_extra.bulk.snmp_tunables_modal_title', { count: selectedHosts.size })"
            @keydown="_focusTrapKeydown($event, $el)">
         <div class="absolute inset-0 backdrop" @click="closeBulkSnmpTunablesModal()"></div>
         <div class="relative bg-[var(--surface)] border border-[var(--border-bright)] rounded-md p-5 w-full max-w-md shadow-xl">
@@ -2307,8 +2373,8 @@
            quick visual anchor. The status strip in the middle shows
            which providers are actually feeding this view. -->
       <div x-show="hostsConfigured" class="flex items-center justify-between gap-3 flex-wrap">
-        <div class="flex items-center gap-3 fs-sm text-[var(--text-dim)] flex-wrap">
-          <span>
+        <div class="phone-toolrow flex items-center gap-3 fs-sm text-[var(--text-dim)] flex-wrap">
+          <span class="desk-only">
             <span x-text="hosts.length === 1 ? t('hosts_extra.host_count_one') : t('hosts_extra.host_count_many', { count: hosts.length })"></span>
             <span class="text-[var(--text-faint)]">
               <span x-show="(hostsActiveSources || []).length > 0">
@@ -2331,7 +2397,7 @@
                     x-text="t('hosts_extra.polling_off')"></span>
             </span>
           </span>
-          <span class="flex items-center gap-1.5 flex-wrap"
+          <span class="chip-scroll flex items-center gap-1.5 flex-wrap"
                 x-show="(hosts && hosts.length) || Object.keys(hostsProviderErrors || {}).length">
             <!-- clickable provider filter chips. Each chip
                  toggles the provider into the active filter set
@@ -2352,6 +2418,7 @@
                     :title="t('hosts_extra.provider_filter.all_title')"
                     :aria-pressed="!!(hostsProviderFilter && hostsProviderFilter.size === 0 && !hostsProblemFilter)">
               <span x-text="t('hosts_extra.provider_filter.show_all')"></span>
+              <span class="phone-only ms-1" x-text="hosts.length"></span>
               <!-- NIT-UX — small reset glyph appears only when at least one
                    filter is currently active (a provider chip OR the
                    Problem filter), signalling that "All" is a clear-all
@@ -2431,6 +2498,7 @@
               <span class="ms-1" x-text="pausedHostCount()"></span>
             </button>
           </span>
+          <!-- INCLUDE: _components/phone-tools-btn.html -->
         </div>
         <!-- Right-side toolbar cluster. `grow` makes this cluster fill
              the remaining width to the right of the LEFT (status) cluster
@@ -2439,7 +2507,7 @@
              fit-content and the spacer collapses to 0 px — operator-flagged
              twice that the buttons stayed packed left next to expand /
              collapse. RTL-aware via the logical-property spacer. -->
-        <div class="flex items-center gap-2 flex-wrap grow">
+        <div class="phone-tools flex items-center gap-2 flex-wrap grow" :class="phoneToolsOpen ? 'is-open' : ''">
           <!-- Expand / collapse all — lives here on the Hosts view
                because the shared toolbar above sits inside the
                stacks/services/nodes filter bar that this view
@@ -2558,20 +2626,13 @@
            the "Hide hosts without agents" label and pushing the sort
            dropdown off-screen. `min-w-[180px]` on the search keeps it
            usable when the row wraps. -->
-      <div x-show="hostsConfigured && hosts.length > 0" class="flex items-center gap-2 flex-wrap">
-        <svg width="14" height="14" class="text-[var(--text-faint)]" aria-hidden="true">
+      <div x-show="hostsConfigured && hosts.length > 0" class="phone-tools flex items-center gap-2 flex-wrap" :class="phoneToolsOpen ? 'is-open' : ''">
+        <svg width="14" height="14" class="desk-only text-[var(--text-faint)]" aria-hidden="true">
           <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-search"/>
         </svg>
         <input aria-label="Search hosts" :aria-label="t('common.search') || 'Search hosts'" type="search" x-model.debounce.150ms="hostsSearch"
-               class="flex-1 min-w-[180px] fs-sm py-1.5"
+               class="desk-only flex-1 min-w-[180px] fs-sm py-1.5"
                :placeholder="t('hosts_extra.filter_placeholder')">
-        <span class="fs-2xs text-[var(--text-faint)]"
-              x-show="hostsSearch"
-              x-text="filteredHosts().length + ' of ' + hosts.length"></span>
-        <button type="button" x-show="hostsSearch" @click="hostsSearch=''"
-                class="btn btn-ghost fs-xs" :title="t('hosts_extra.empty.clear_filter')"
-                :aria-label="t('hosts_extra.empty.clear_filter')">✕
-        </button>
         <label class="flex items-center gap-1.5 fs-xs text-[var(--text-faint)] whitespace-nowrap"
                :title="t('hosts_extra.hide_unconfigured_title')">
           <input type="checkbox" x-model="hostsHideUnconfigured" class="align-middle">
@@ -2599,7 +2660,11 @@
             <option value="uptime" x-text="t('hosts_extra.sort.uptime')"></option>
           </select>
         </label>
+        <button type="button" class="phone-only btn btn-ghost fs-xs" x-show="isAdmin()" @click="togglePhoneSelecting()"
+                :aria-pressed="phoneSelecting ? 'true' : 'false'" x-text="t('phone.select')"></button>
+        <!-- INCLUDE: _components/hosts-legend.html -->
       </div>
+      <!-- INCLUDE: _components/active-filters.html -->
 
       <!-- Mobile-first card layout — shown below 768px via CSS. Each
            card has the at-a-glance essentials (status, name, CPU /
@@ -2630,14 +2695,16 @@
                    as the more specific row. Operator request — visual
                    distinction between parent + sub-group at a glance
                    without reading the indent / range chips. -->
-              <span class="font-semibold fs-sm text-[var(--text-dim)]"
-                    x-text="bucket.group ? hostGroupHeading(bucket.group) : t('hosts_extra_groups.ungrouped_label')"></span>
+              <button type="button" class="row-open-btn"
+                      :aria-expanded="isGroupCollapsed(bucket.group ? bucket.group.name : '') ? 'false' : 'true'"><span
+                    class="font-semibold fs-sm text-[var(--text-dim)]"
+                    x-text="bucket.group ? hostGroupHeading(bucket.group) : t('hosts_extra_groups.ungrouped_label')"></span></button>
               <!-- Right-aligned cluster: range + IP chips immediately
                    before the host count so they read as a single
                    metadata strip on the right. -->
               <div class="flex items-center gap-2 ms-auto">
                 <span x-show="bucket.group" class="pill pill-info fs-3xs mono"
-                      x-text="'#' + bucket.group.range_start + '–' + bucket.group.range_end"></span>
+                      x-text="bucket.group ? '#' + bucket.group.range_start + '–' + bucket.group.range_end : ''"></span>
                 <span x-show="bucket.group && bucket.group.ip_range" class="pill pill-info fs-3xs mono"
                       x-text="bucket.group && bucket.group.ip_range"></span>
                 <span class="fs-2xs text-[var(--text-faint)]"
@@ -2658,7 +2725,9 @@
                   <svg width="11" height="11" aria-hidden="true" class="text-[var(--text-dim)] transition-transform flip-rtl" :style="(h._sub_group && isGroupCollapsed(h._sub_group.name)) ? '' : 'transform: rotate(90deg)'">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-right"/>
                   </svg>
-                  <span class="font-semibold fs-xs" x-text="h._sub_group ? hostGroupHeading(h._sub_group) : ''"></span>
+                  <button type="button" class="row-open-btn"
+                          :aria-expanded="(h._sub_group && isGroupCollapsed(h._sub_group.name)) ? 'false' : 'true'"><span
+                        class="font-semibold fs-xs" x-text="h._sub_group ? hostGroupHeading(h._sub_group) : ''"></span></button>
                   <div class="flex items-center gap-2 ms-auto" x-show="h._sub_group">
                     <span class="pill pill-info fs-3xs mono"
                           x-text="h._sub_group ? ('#' + h._sub_group.range_start + '–' + h._sub_group.range_end) : ''"></span>
@@ -2699,7 +2768,7 @@
                          @error="$event.target.style.display='none'">
                     <div class="host-mobile-card-title">
                       <div class="flex items-center gap-1.5 min-w-0">
-                        <span class="label" x-text="hostTypePrefix(h) + hostDisplayName(h)"></span>
+                        <button type="button" class="label row-open-btn" :disabled="!isHostExpandable(h)" x-text="hostTypePrefix(h) + hostDisplayName(h)"></button>
                         <!-- Per-row bulk-applied check glyph. Drains
                        after ~5 s via the shared `_bulkAppliedTimer`
                        in `_hostsBulkPost`. -->
@@ -2943,11 +3012,13 @@
               <!-- Parent label uses --text-dim (slightly faded) so sub-
                    group labels (which inherit full --text) stand out
                    as the more specific row. -->
-              <span class="font-semibold fs-sm text-[var(--text-dim)]"
-                    x-text="bucket.group ? hostGroupHeading(bucket.group) : t('hosts_extra_groups.ungrouped_label')"></span>
+              <button type="button" class="row-open-btn"
+                      :aria-expanded="isGroupCollapsed(bucket.group ? bucket.group.name : '') ? 'false' : 'true'"><span
+                    class="font-semibold fs-sm text-[var(--text-dim)]"
+                    x-text="bucket.group ? hostGroupHeading(bucket.group) : t('hosts_extra_groups.ungrouped_label')"></span></button>
               <div class="flex items-center gap-2 ms-auto">
                 <span x-show="bucket.group" class="pill pill-info fs-3xs mono"
-                      x-text="'#' + bucket.group.range_start + '–' + bucket.group.range_end"></span>
+                      x-text="bucket.group ? '#' + bucket.group.range_start + '–' + bucket.group.range_end : ''"></span>
                 <span x-show="bucket.group && bucket.group.ip_range" class="pill pill-info fs-3xs mono"
                       x-text="bucket.group && bucket.group.ip_range"></span>
                 <span class="fs-2xs text-[var(--text-faint)]"
@@ -2970,7 +3041,9 @@
                   <svg width="11" height="11" aria-hidden="true" class="text-[var(--text-dim)] transition-transform flip-rtl" :style="(h._sub_group && isGroupCollapsed(h._sub_group.name)) ? '' : 'transform: rotate(90deg)'">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-right"/>
                   </svg>
-                  <span class="font-semibold fs-sm" x-text="h._sub_group ? hostGroupHeading(h._sub_group) : ''"></span>
+                  <button type="button" class="row-open-btn"
+                          :aria-expanded="(h._sub_group && isGroupCollapsed(h._sub_group.name)) ? 'false' : 'true'"><span
+                        class="font-semibold fs-sm" x-text="h._sub_group ? hostGroupHeading(h._sub_group) : ''"></span></button>
                   <div class="flex items-center gap-2 ms-auto" x-show="h._sub_group">
                     <span class="pill pill-info fs-3xs mono"
                           x-text="h._sub_group ? ('#' + h._sub_group.range_start + '–' + h._sub_group.range_end) : ''"></span>
@@ -3040,8 +3113,9 @@
                                 :class="'pill-muted'"
                                 :title="t('hosts_extra.custom_number_title')"
                                 x-text="'#' + h.custom_number"></span>
-                          <span class="font-semibold fs-md mono truncate"
-                                x-text="hostTypePrefix(h) + hostDisplayName(h)"></span>
+                          <button type="button" class="row-open-btn truncate" :disabled="!isHostExpandable(h)"><span
+                                class="font-semibold fs-md mono"
+                                x-text="hostTypePrefix(h) + hostDisplayName(h)"></span></button>
                           <!-- Per-row bulk-applied check glyph. Drains
                          after ~5 s via the shared `_bulkAppliedTimer`
                          in `_hostsBulkPost`. -->
@@ -3459,9 +3533,9 @@
            class="text-center py-12 text-[var(--text-faint)] text-sm">
         <div>
           <span x-text="t('hosts_extra.empty.no_match')"></span>
-          <span class="mono text-[var(--text-dim)]" x-text="'“' + hostsSearch + '”'"></span>.
+          <span x-show="hostsSearch.trim()" class="mono text-[var(--text-dim)]" x-text="'“' + hostsSearch + '”'"></span>
         </div>
-        <button type="button" @click="hostsSearch = ''"
+        <button type="button" @click="clearAllHostsFilters()"
                 class="mt-2 text-[var(--primary)] hover:underline"
                 x-text="t('hosts_extra.empty.clear_filter')"></button>
       </div>
@@ -3513,7 +3587,7 @@
     <template x-if="view==='apps'">
     <div class="space-y-3">
       <div class="flex items-center justify-between flex-wrap gap-2 px-1">
-        <div>
+        <div class="desk-only">
           <h2 class="font-semibold fs-xl" x-text="t('apps.title') || 'Apps'"></h2>
           <div class="fs-xs text-[var(--text-faint)]">
             <span x-text="t('apps.subtitle') || 'Services running across your fleet.'"></span>
@@ -3527,12 +3601,12 @@
             </template>
           </div>
         </div>
-        <div class="flex items-center gap-2 flex-wrap">
-          <input aria-label="Search apps…" :aria-label="t('apps.search_placeholder') || 'Search apps'" type="search" class="fs-sm"
+        <div class="phone-toolrow flex items-center gap-2 flex-wrap">
+          <input aria-label="Search apps…" :aria-label="t('apps.search_placeholder') || 'Search apps'" type="search" class="desk-only fs-sm"
                  :placeholder="t('apps.search_placeholder') || 'Search apps…'"
                  x-model="appsSearchQuery"
                  style="min-width:200px;">
-          <div role="group" :aria-label="t('apps.status_filter_label') || 'Filter by status'" class="flex gap-1">
+          <div role="group" :aria-label="t('apps.status_filter_label') || 'Filter by status'" class="chip-scroll flex gap-1">
             <button type="button" class="chip fs-2xs"
                     :class="appsStatusFilter === '' ? 'pill-info' : 'pill-muted'"
                     :aria-pressed="appsStatusFilter === ''"
@@ -3561,10 +3635,11 @@
                     @click="appsStatusFilter = appsStatusFilter === 'down' ? '' : 'down'"
                     x-text="t('apps.filter_down') || 'Down'"></button>
           </div>
+          <!-- INCLUDE: _components/phone-tools-btn.html -->
           <!-- "Extras only" capability filter — show only apps that have a
                per-app rich card / AI skills (extras-capable). Distinct from the
                status group (it filters by capability, not health). -->
-          <div role="group" :aria-label="t('apps.extras_filter_label') || 'Filter by extras'" class="flex gap-1">
+          <div role="group" :aria-label="t('apps.extras_filter_label') || 'Filter by extras'" class="phone-tools flex gap-1" :class="phoneToolsOpen ? 'is-open' : ''">
             <button type="button" class="chip fs-2xs inline-flex items-center gap-1"
                     :class="appsExtrasOnly ? 'pill-info' : 'pill-muted'"
                     :aria-pressed="appsExtrasOnly"
@@ -3579,7 +3654,7 @@
           <!-- Group-by toggle — App (card per app, instances inside) vs
                Host (card per host, app icons beneath). Persisted to
                localStorage via setAppsViewGroupBy. -->
-          <div role="group" :aria-label="t('apps.group_by_label') || 'Group apps by'" class="flex gap-1">
+          <div role="group" :aria-label="t('apps.group_by_label') || 'Group apps by'" class="phone-tools flex gap-1" :class="phoneToolsOpen ? 'is-open' : ''">
             <button type="button" class="chip fs-2xs"
                     :class="appsViewGroupBy === 'app' ? 'pill-info' : 'pill-muted'"
                     :aria-pressed="appsViewGroupBy === 'app'"
@@ -3596,7 +3671,7 @@
                     @click="setAppsViewGroupBy('custom')"
                     x-text="t('apps.group_by_custom') || 'Custom'"></button>
           </div>
-          <button type="button" class="btn btn-soft fs-sm" @click="loadAppsList(true)"
+          <button type="button" class="phone-tools btn btn-soft fs-sm" :class="phoneToolsOpen ? 'is-open' : ''" @click="loadAppsList(true)"
                   :disabled="appsListLoading"
                   :aria-label="t('actions.refresh') || 'Refresh'">
             <svg width="13" height="13" :class="appsListLoading ? 'spin-md' : ''" aria-hidden="true">
@@ -3605,6 +3680,7 @@
           </button>
         </div>
       </div>
+      <!-- INCLUDE: _components/active-filters.html -->
 
       <!-- Instant skeleton card grid — painted the MOMENT the Apps view
            mounts, BEFORE /api/apps returns, so the operator sees the page
@@ -3648,6 +3724,11 @@
            role="alert">
         <span x-text="(t('apps.error_loading') || 'Failed to load apps: ') + appsListError"></span>
       </div>
+      <!-- The cards on screen are from an earlier load; say so. -->
+      <div x-show="appsListError && appsListLoaded"
+           class="rounded-md px-3 py-2 fs-xs text-[var(--pill-update-fg)] bg-[var(--pill-update-bg)] border border-[var(--pill-update-br)]"
+           role="status" :title="appsListError"
+           x-text="t('apps.refresh_failed')"></div>
 
       <!-- Card grid. Tailwind: 1 col mobile, 2 col sm, 3 col lg, 4 col xl.
            Per-card status accent border on left, per-port chips beneath
@@ -3846,22 +3927,22 @@
                 </svg>
                 <span x-text="t('apps.custom.add_section') || 'Add section'"></span>
               </button>
-              <!-- Edit ⇄ Save (lock) toggle — pencil when locked, check when
-                   editing. Switching OFF re-locks to the big-card view; the
-                   layout itself is already persisted on every change. -->
+              <!-- Edit ⇄ Done toggle — pencil when locked, check when editing.
+                   Switching OFF re-locks to the big-card view. "Done", not
+                   "Save": every change is stored as it is made. -->
               <button type="button"
                       class="btn fs-sm inline-flex items-center gap-1"
                       :class="appsCustomEditMode ? 'btn-primary' : 'btn-soft'"
                       :aria-pressed="appsCustomEditMode ? 'true' : 'false'"
                       @click="appsCustomEditMode = !appsCustomEditMode"
-                      :title="appsCustomEditMode ? (t('apps.custom.save_title') || 'Lock the board') : (t('apps.custom.edit_title') || 'Rearrange the board')">
+                      :title="appsCustomEditMode ? (t('apps.custom.done_title') || 'Finish arranging the board') : (t('apps.custom.edit_title') || 'Rearrange the board')">
                 <svg width="13" height="13" aria-hidden="true" x-show="!appsCustomEditMode">
                   <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-pencil"/>
                 </svg>
                 <svg width="13" height="13" aria-hidden="true" x-show="appsCustomEditMode">
                   <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-check"/>
                 </svg>
-                <span x-text="appsCustomEditMode ? (t('apps.custom.save') || 'Save') : (t('apps.custom.edit') || 'Edit')"></span>
+                <span x-text="appsCustomEditMode ? (t('apps.custom.done') || 'Done') : (t('apps.custom.edit') || 'Edit')"></span>
               </button>
             </div>
           </div>
@@ -4183,7 +4264,7 @@
       </template>
 
       <!-- Empty states -->
-      <div x-show="appsListLoaded && !appsListLoading && !filteredApps().length && (appsSearchQuery || appsStatusFilter)"
+      <div x-show="appsListLoaded && !appsListLoading && !filteredApps().length && (appsSearchQuery || appsStatusFilter || appsExtrasOnly)"
            class="text-center py-12 text-[var(--text-faint)] fs-sm"
            x-text="t('apps.empty_filtered') || 'No apps match the current filters.'"></div>
       <div x-show="appsListLoaded && !appsListLoading && !appsList.length"
@@ -4204,9 +4285,9 @@
 
     <!-- ===== HISTORY VIEW ===== -->
     <template x-if="view==='history'">
-    <div class="space-y-3">
-      <div class="flex justify-between items-center">
-        <div>
+    <div class="history-page space-y-3">
+      <div class="phone-tools flex flex-wrap justify-between items-center gap-2" :class="phoneToolsOpen ? 'is-open' : ''">
+        <div class="desk-only">
           <h2 class="font-semibold fs-xl" x-text="t('history.title')"></h2>
           <div class="fs-xs text-[var(--text-faint)]" x-text="t('history.entries', { count: historyTotal })"></div>
         </div>
@@ -4238,7 +4319,7 @@
             </svg>
             <span x-text="t('actions.reload')"></span>
           </button>
-          <button type="button" @click="clearHistory()"
+          <button type="button" x-show="isAdmin()" @click="clearHistory()"
                   class="btn btn-ghost fs-sm text-danger inline-flex items-center gap-1.5"
                   :title="t('history.clear_all')">
             <svg width="13" height="13" aria-hidden="true">
@@ -4250,53 +4331,41 @@
       </div>
 
       <!-- HISTORY FILTER BAR -->
-      <div class="flex flex-wrap items-center gap-2">
-        <input aria-label="Search name, id, error…" :aria-label="t('history.search_placeholder') || 'Search history'" type="search" x-model.debounce.300ms="historyFilters.q" @input="historyApplyFilter()"
+      <div class="phone-toolrow history-filters flex flex-wrap items-center gap-2">
+        <input aria-label="Search name, action, user, error…" :aria-label="t('history.search_placeholder') || 'Search history'" type="search" x-model="historyFilters.q" @input.debounce.300ms="historyApplyFilter()"
                :placeholder="t('history.search_placeholder')"
-               class="fs-sm min-w-[220px] flex-1 max-w-[340px]">
-        <div class="flex items-center gap-1.5 flex-wrap">
+               class="desk-only fs-sm min-w-[220px] flex-1 max-w-[340px]">
+        <div class="chip-scroll flex items-center gap-1.5 flex-wrap">
           <button type="button" @click="historyApplyFilter(() => historyFilters.status = '')"
+                  :aria-pressed="!historyFilters.status ? 'true' : 'false'"
                   :class="!historyFilters.status ? 'active' : ''" class="filter-chip" x-text="t('history.status_all')"></button>
           <button type="button" @click="historyApplyFilter(() => historyFilters.status = 'success')"
+                  :aria-pressed="historyFilters.status==='success' ? 'true' : 'false'"
                   :class="historyFilters.status==='success' ? 'active' : ''" class="filter-chip" x-text="t('history.status_success')"></button>
           <button type="button" @click="historyApplyFilter(() => historyFilters.status = 'error')"
+                  :aria-pressed="historyFilters.status==='error' ? 'true' : 'false'"
                   :class="historyFilters.status==='error' ? 'active' : ''" class="filter-chip" x-text="t('history.status_error')"></button>
           <button type="button" @click="historyApplyFilter(() => historyFilters.status = 'running')"
+                  :aria-pressed="historyFilters.status==='running' ? 'true' : 'false'"
                   :class="historyFilters.status==='running' ? 'active' : ''" class="filter-chip" x-text="t('history.status_running')"></button>
           <button type="button" @click="historyApplyFilter(() => historyFilters.status = 'dry_run')"
+                  :aria-pressed="historyFilters.status==='dry_run' ? 'true' : 'false'"
                   :class="historyFilters.status==='dry_run' ? 'active' : ''" class="filter-chip" x-text="t('history.status_dry_run')"></button>
         </div>
+        <!-- INCLUDE: _components/phone-tools-btn.html -->
         <!-- Op-type filter — labels resolved via `opTypeLabel(v)` which
              consults `t('op_types.<v>')` first then falls back to a
              title-cased split. Source list mirrors `logic.ops.OP_TYPES`
              — when adding a new op_type, extend this array AND add the
              matching i18n key under `op_types.<name>` so localised
              operators see a clean label. -->
-        <select aria-label="All op types" :aria-label="t('history.all_op_types') || 'Filter by operation type'" x-model="historyFilters.op_type" @change="historyApplyFilter()" class="fs-sm min-w-[150px]">
+        <select aria-label="All op types" :aria-label="t('history.all_op_types') || 'Filter by operation type'" x-model="historyFilters.op_type" @change="historyApplyFilter()" class="phone-tools fs-sm min-w-[150px]" :class="phoneToolsOpen ? 'is-open' : ''">
           <option value="" x-text="t('history.all_op_types')"></option>
-          <template x-for="ot in [
-              'update_stack','update_container','restart_service','rollback_service','prefetch_image',
-              'restart_container','remove_container',
-              'restart_swarm_agent','cleanup_overlay_network','hosts_bulk_pause','hosts_bulk_resume',
-              'host_resume_sampling','host_provider_resume',
-              'ssh_run','ssh_terminal','port_scan','port_scan_refresh',
-              'prune_node','prune_all_nodes','gather_refresh','backup','asset_inventory_refresh',
-              'prune_logs','prune_notifications','swarm_agent_health',
-              'ai_palette','ai_host_filter','ai_telegram','telegram_command',
-              'totp_admin_disabled','totp_force_set',
-              'user_create','user_update','user_delete','user_pw_reset',
-              'session_revoke','token_create','token_revoke',
-              'backup_create','backup_delete','backup_restore',
-              'config_backup_save','config_backup_import','config_backup_restore','config_backup_delete',
-              'schedule_create','schedule_update','schedule_delete','schedule_run_now',
-              'notification_delete',
-              'settings_update','ai_memory_create','ai_memory_delete',
-              'samples_prune_orphan'
-            ]" :key="ot">
-            <option :value="ot" x-text="opTypeLabel(ot)"></option>
+          <template x-for="ot in historyOpTypeOptions()" :key="ot.id">
+            <option :value="ot.id" :selected="historyFilters.op_type === ot.id" x-text="ot.label"></option>
           </template>
         </select>
-        <select aria-label="All stacks" :aria-label="t('history.all_stacks') || 'Filter by stack'" x-model="historyFilters.stack" @change="historyApplyFilter()" class="fs-sm min-w-[150px]">
+        <select aria-label="All stacks" :aria-label="t('history.all_stacks') || 'Filter by stack'" x-model="historyFilters.stack" @change="historyApplyFilter()" class="phone-tools fs-sm min-w-[150px]" :class="phoneToolsOpen ? 'is-open' : ''">
           <option value="" x-text="t('history.all_stacks')"></option>
           <template x-for="s in historyStackOptions" :key="s">
             <option :value="s" x-text="s"></option>
@@ -4313,25 +4382,24 @@
         <input aria-label="From date" type="text"
                :value="_formatIsoDate(historyFilters.fromDate)"
                @change="setHistoryDateFromText('from', $event.target.value)"
-               :placeholder="_userDateOnlyFormat()"
-               class="fs-sm mono"
+               :placeholder="(isMobileViewport ? t('history.from_short') + ' ' : '') + _userDateOnlyFormat()"
+               class="phone-tools fs-sm mono" :class="phoneToolsOpen ? 'is-open' : ''"
                style="width: 9.5rem;"
                :title="t('history.from_date_title')">
         <input aria-label="To date" type="text"
                :value="_formatIsoDate(historyFilters.toDate)"
                @change="setHistoryDateFromText('to', $event.target.value)"
-               :placeholder="_userDateOnlyFormat()"
-               class="fs-sm mono"
+               :placeholder="(isMobileViewport ? t('history.to_short') + ' ' : '') + _userDateOnlyFormat()"
+               class="phone-tools fs-sm mono" :class="phoneToolsOpen ? 'is-open' : ''"
                style="width: 9.5rem;"
                :title="t('history.to_date_title')">
-        <button type="button" x-show="hasHistoryFilter()" @click="historyApplyFilter(() => resetHistoryFilters())"
-                class="btn btn-ghost fs-xs" x-text="t('history.clear_filters')"></button>
       </div>
+      <!-- INCLUDE: _components/active-filters.html -->
 
       <!-- HISTORY TABLE -->
       <div class="bg-[var(--surface)] border border-[var(--border)] rounded-md overflow-hidden">
         <div class="overflow-x-auto scrollbar">
-          <table class="ptable">
+          <table class="ptable ptable-list">
             <thead>
             <tr>
               <th class="col-chev"></th>
@@ -4344,25 +4412,42 @@
               <th style="width: var(--col-actor);" class="hidden lg:table-cell" x-text="t('columns.actor')"></th>
             </tr>
             </thead>
+            <template x-for="d in historyByDay()" :key="d.key">
             <tbody>
-            <template x-for="h in history" :key="h.id">
+            <tr class="history-day">
+              <th colspan="8" scope="rowgroup">
+                <span x-text="historyDayLabel(d.key)"></span>
+                <span class="history-day-summary" x-text="historyDaySummary(d.key)"></span>
+                <span class="text-[var(--danger)]" x-show="historyDays[d.key]?.failed"
+                      x-text="t('history.day.failed', { count: historyDays[d.key]?.failed })"></span>
+              </th>
+            </tr>
+            <template x-for="h in d.rows" :key="h.id">
               <tr class="item-row" @click="openHistoryDetail(h)" style="cursor:pointer;">
-                <td><span class="dot" :class="h.status==='success' ? 'dot-healthy' : 'dot-offline'"></span></td>
-                <td class="mono fs-xs text-dim" x-text="formatTime(h.ts)"></td>
-                <td><span class="chip fs-2xs" x-text="(h.op_type||'').replace(/_/g,' ')"></span></td>
-                <td class="mono fs-sm">
+                <td class="cell-dot"><span class="dot" :class="'dot-' + opStatusTone(h.status)"></span></td>
+                <td class="mono fs-xs text-dim"><button type="button" class="row-open-btn" x-text="formatTime(h.ts)"></button></td>
+                <td><span class="chip fs-2xs" :title="h.op_type" x-text="opTypeLabel(h.op_type)"></span></td>
+                <!-- A phone row: what happened, to what, by whom; the day is in
+                     the heading above, so the time alone is enough. -->
+                <td class="phone-only cell-main">
+                  <button type="button" class="row-open-btn" x-text="opTypeLabel(h.op_type)"></button>
+                  <div class="cell-sub" x-text="[h.target_name, h.actor].filter((v, i, all) => v && all.indexOf(v) === i).join(', ') || '—'"></div>
+                </td>
+                <td class="desk-only mono fs-sm">
                   <div class="truncate history-target-clip" :title="h.target_name || ''" x-text="h.target_name || '—'"></div>
                 </td>
                 <td class="hidden md:table-cell fs-xs text-dim truncate" x-text="h.target_stack || '—'"></td>
-                <td><span class="pill" :class="h.status==='success' ? 'pill-healthy' : 'pill-error'" x-text="h.status"></span></td>
+                <td class="cell-state"><span class="pill" :class="'pill-' + opStatusTone(h.status)" x-text="opStatusLabel(h.status)"></span></td>
+                <td class="phone-only cell-time" x-text="formatTimeShort(h.ts).slice(0, 5)"></td>
                 <td class="hidden md:table-cell mono fs-xs text-dim" x-text="t('common.seconds_short', { value: (h.duration||0).toFixed(1) })"></td>
                 <td class="hidden lg:table-cell fs-xs text-dim" x-text="h.actor || 'ui'"></td>
               </tr>
             </template>
             </tbody>
+            </template>
           </table>
         </div>
-        <div x-show="historyTotal === 0" class="text-center py-16 text-[var(--text-faint)] text-sm" x-text="t('empty.no_history')">
+        <div x-show="historyLoaded && historyTotal === 0" class="text-center py-16 text-[var(--text-faint)] text-sm" x-text="historyFiltersActive() ? t('empty.no_history') : t('empty.no_history_yet')">
         </div>
         <!-- Server-side paging — backend returns one slice per request
              plus the total, so this control set drives every page
@@ -4428,6 +4513,18 @@
     <!-- ===== SETTINGS VIEW ===== -->
     <template x-if="view==='settings'">
     <div class="page-layout">
+      <!-- Narrow-screen replacement for the sidebar, which CSS hides at the
+           same width. Same shape as the Admin and Stats views. -->
+      <div class="page-mobile-nav">
+        <label for="settings-mobile-nav" class="desk-only fs-xs text-[var(--text-faint)] block mb-1" x-text="t('settings.title')"></label>
+        <select id="settings-mobile-nav" aria-label="Settings" :aria-label="t('settings.title')" :value="settingsSection" @change="settingsSection = $event.target.value" class="w-full fs-md py-2">
+          <template x-for="s in settingsSections" :key="s.id">
+            <option :value="s.id"
+                    :selected="settingsSection === s.id"
+                    x-text="t('settings.sections.' + s.id)"></option>
+          </template>
+        </select>
+      </div>
       <aside class="page-sidebar"
              role="tablist" aria-orientation="vertical"
              :aria-label="t('settings.title')"
@@ -4492,8 +4589,8 @@
              narrow screens. The desktop <aside> below stays for
              ≥768px (CSS hides this `.page-mobile-nav` block). -->
         <div class="page-mobile-nav">
-          <label class="fs-xs text-[var(--text-faint)] block mb-1" x-text="t('nav.admin')"></label>
-          <select aria-label="Admin" :aria-label="t('nav.admin') || 'Admin section'" :value="adminTab" @change="openAdminTab($event.target.value)" class="w-full fs-md py-2">
+          <label class="desk-only fs-xs text-[var(--text-faint)] block mb-1" x-text="t('nav.admin')"></label>
+          <select aria-label="Admin" :aria-label="t('nav.admin') || 'Admin section'" :value="adminTab" @change="openAdminTab($event.target.value); $event.target.value = adminTab" class="w-full fs-md py-2">
             <!-- Skip separator entries entirely on the mobile select.
                  iOS Safari renders `<option :disabled>` similarly to
                  regular options, so the `──────────` rows would clutter
@@ -4532,6 +4629,8 @@
                     <use :href="'/img/ui-sprite.svg?v=' + (window.OG_VERSION || '') + '#icon-' + s.icon"/>
                   </svg>
                   <span x-text="t('admin.sections.' + s.id)"></span>
+                  <span x-show="adminTab === s.id && dirtyAdminForms(s.id).length" class="dot dot-update ms-auto"
+                        role="img" :title="t('common.unsaved_title')" :aria-label="t('common.unsaved')"></span>
                 </button>
               </template>
             </div>
@@ -4587,7 +4686,7 @@
     <template x-if="view==='stats'">
     <div class="page-layout">
       <div class="page-mobile-nav">
-        <label class="fs-xs text-[var(--text-faint)] block mb-1" x-text="t('nav.stats')"></label>
+        <label class="desk-only fs-xs text-[var(--text-faint)] block mb-1" x-text="t('nav.stats')"></label>
         <select aria-label="Stats" :aria-label="t('nav.stats') || 'Stats section'" :value="statsTab" @change="openStatsTab($event.target.value)" class="w-full fs-md py-2">
           <template x-for="s in statsSections" :key="s.id">
             <option :value="s.id" :selected="statsTab === s.id" x-text="t('stats.sections.' + s.id)"></option>
@@ -4855,7 +4954,7 @@
                 <svg width="13" height="13" :class="_hostFullRefreshing[h.id] ? 'spin-md' : ''" aria-hidden="true">
                   <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-cw"/>
                 </svg>
-                <span x-text="t('host_drawer.actions.full_refresh') || 'Refresh'"></span>
+                <span class="desk-only" x-text="t('host_drawer.actions.full_refresh') || 'Refresh'"></span>
               </button>
               <!-- quick "Edit in Admin" jump from the host
                        drawer header. Same close-drawer + view-switch +
@@ -4865,11 +4964,12 @@
               <button type="button" x-show="me && me.role === 'admin'"
                       @click="(() => { const _hid = h.id; closeHostDrawer(); view='admin'; openAdminTab('hosts').then(() => focusHostsConfigRow(_hid)); })()"
                       class="btn btn-ghost fs-xs flex items-center gap-1.5 leading-none"
-                      :title="t('host_drawer.actions.edit_in_admin_title')">
+                      :title="t('host_drawer.actions.edit_in_admin_title')"
+                      :aria-label="t('host_drawer.actions.edit_in_admin')">
                 <svg width="13" height="13" aria-hidden="true">
                   <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-sliders"/>
                 </svg>
-                <span x-text="t('host_drawer.actions.edit_in_admin')"></span>
+                <span class="desk-only" x-text="t('host_drawer.actions.edit_in_admin')"></span>
               </button>
               <button type="button" @click="closeHostDrawer()"
                       class="btn btn-ghost fs-xs flex items-center"
@@ -5082,7 +5182,7 @@
                          provider chip subtitles, etc.). Fields are
                          shown mono since they're code identifiers. -->
                 <div x-show="(h._stale_fields || []).length > 0"
-                     class="fs-2xs text-[var(--text-faint)] mono mt-1 break-all"
+                     class="stale-field-list fs-2xs text-[var(--text-faint)] mono mt-1 break-all"
                      x-text="(h._stale_fields || []).join(', ')"></div>
                 <!-- Stale-grace countdown — surfaces ONLY when at
                          least one field is within 20% of its 24h grace
@@ -5120,7 +5220,6 @@
                 <button type="button"
                         @click="toggleHealthPopover()"
                         class="btn btn-ghost fs-xs"
-                        :aria-label="t('hosts_extra.health.popover_close')"
                         :title="t('hosts_extra.health.popover_close')"
                         :aria-label="t('hosts_extra.health.popover_close')">✕
                 </button>
@@ -5727,7 +5826,7 @@
                            openAdminTab Promise resolves; by then the
                            cfg array is populated and the row's _uid is
                            minted in loadHostsConfig. -->
-                  <a x-show="!h.url" href="#"
+                  <a x-show="!h.url && isAdmin()" href="#"
                      @click.prevent="(() => { const _hid = h.id; closeHostDrawer(); view='admin'; openAdminTab('hosts').then(() => focusHostsConfigRow(_hid)); })()"
                      class="text-[var(--primary)] hover:underline"
                      :aria-label="t('host_drawer.system.add_url_aria')"
@@ -6151,7 +6250,7 @@
                                server-side sort. -->
                       <button type="button"
                               @click.stop="toggleHostBeszelServices(h.id)"
-                              class="btn btn-ghost btn-xs fs-2xs ms-1 mt-1"
+                              class="btn btn-ghost fs-2xs ms-1 mt-1"
                               :aria-expanded="!!hostBeszelServicesOpen[h.id]">
                         <span x-text="hostBeszelServicesOpen[h.id] ? t('host_drawer.beszel_services.hide') : t('host_drawer.beszel_services.show')"></span>
                       </button>
@@ -6165,7 +6264,7 @@
                               x-show="hostBeszelServicesOpen[h.id]"
                               @click.stop="loadHostBeszelServices(h.id, true)"
                               :disabled="hostsBeszelServicesLoading[h.id]"
-                              class="btn btn-ghost btn-xs fs-2xs ms-1 mt-1 inline-flex items-center gap-1"
+                              class="btn btn-ghost fs-2xs ms-1 mt-1 inline-flex items-center gap-1"
                               :title="t('host_drawer.beszel_services.refresh_title')"
                               :aria-label="t('host_drawer.beszel_services.refresh_title')">
                         <svg width="11" height="11" :class="hostsBeszelServicesLoading[h.id] ? 'spin-md' : ''" aria-hidden="true">
@@ -6250,7 +6349,7 @@
                      service_samples row stamped onto each chip. -->
             <!-- PORT SCAN — on-demand TCP-connect scanner.
                      Card surfaces when the master toggle is ON AND the
-                     curated row opted in via Admin → Hosts (`port_scan.enabled`),
+                     host's port scan isn't turned off in Admin → Hosts,
                      OR when the host already has a prior scan stamped
                      in `host.detected_ports`. The "Scan ports" button
                      fires `runPortScan(h)` which POSTs to /api/hosts/{id}/port-scan
@@ -6259,7 +6358,7 @@
                      curated-and-detected (green), detected-only (amber,
                      "unknown port"), curated-only (grey, "not listening
                      right now"). Admin-only — gated on me.role === 'admin'. -->
-            <template x-if="(((settings || {}).port_scan_enabled) && (((h.port_scan_cfg || h.port_scan || {}).enabled !== false))) || (h.detected_ports && h.detected_ports.length)">
+            <template x-if="(((settings || {}).port_scan_enabled) && !h.port_scan_off) || (h.detected_ports && h.detected_ports.length)">
               <section class="rounded border border-[var(--border)] bg-[var(--surface)] p-4 md:col-span-6">
                 <div class="flex items-center justify-between gap-2 mb-3">
                   <h4 class="fs-2xs uppercase tracking-wider text-[var(--text-faint)] flex items-center gap-2">
@@ -6271,10 +6370,10 @@
                   </h4>
                   <button type="button"
                           x-show="me && me.role === 'admin'"
-                          :disabled="!!(h._port_scan_running) || !!((_inFlightPortScans || {})[h.id]) || !((h.address || '').trim())"
+                          :disabled="!!(h._port_scan_running) || !!((_inFlightPortScans || {})[h.id]) || h.port_scan_off || !((h.address || '').trim())"
                           @click="runPortScan(h)"
                           class="btn btn-ghost fs-xs flex items-center gap-1"
-                          :title="!((h.address || '').trim()) ? (t('host_drawer.port_scan.address_required_title') || 'Set Hostname or IP in Admin → Hosts to enable port scanning.') : t('host_drawer.port_scan.scan_button_title')">
+                          :title="h.port_scan_off ? t('host_drawer.port_scan.off_title') : !((h.address || '').trim()) ? (t('host_drawer.port_scan.address_required_title') || 'Set Hostname or IP in Admin → Hosts to enable port scanning.') : t('host_drawer.port_scan.scan_button_title')">
                     <svg width="11" height="11"
                          :class="(h._port_scan_running || ((_inFlightPortScans || {})[h.id])) ? 'spin-md' : ''"
                          aria-hidden="true">
@@ -7608,9 +7707,11 @@
           <div x-show="!h.beszel_id && !h.ne_url && !h.pulse_name && !h.webmin_name && !h.ping_enabled && !hostHasSnmpCharts(h) && !h.snmp_name && !h.snmp_enabled && h.status === 'up' && (h.providers || []).length > 0"
                class="mt-4 fs-xs text-[var(--text-faint)] italic">
             <span x-text="t('host_drawer.charts.no_source_hint_prefix')"></span>
-            <button type="button" @click="openAdminTab('hosts')"
+            <button type="button" x-show="isAdmin()"
+                    @click="closeHostDrawer(); view='admin'; openAdminTab('hosts')"
                     class="text-[var(--primary)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
                     x-text="t('host_drawer.charts.admin_hosts_link')"></button>
+            <span x-show="!isAdmin()" x-text="t('host_drawer.charts.admin_hosts_link')"></span>
             <span x-text="t('host_drawer.charts.no_source_hint_suffix')"></span>
           </div>
 
@@ -8590,8 +8691,8 @@
                 </div>
                 <div class="metric-card-stats"
                      x-show="hostMetricStats(hostHistoryKey(h), 'cpu')">
-                  <span>Min <span class="min-val" x-text="hostMetricStats(hostHistoryKey(h), 'cpu') ? hostMetricStats(hostHistoryKey(h), 'cpu').min : ''"></span></span>
-                  <span>Max <span class="max-val" x-text="hostMetricStats(hostHistoryKey(h), 'cpu') ? hostMetricStats(hostHistoryKey(h), 'cpu').max : ''"></span></span>
+                  <span><span x-text="t('common.min')"></span> <span class="min-val" x-text="hostMetricStats(hostHistoryKey(h), 'cpu') ? hostMetricStats(hostHistoryKey(h), 'cpu').min : ''"></span></span>
+                  <span><span x-text="t('common.max')"></span> <span class="max-val" x-text="hostMetricStats(hostHistoryKey(h), 'cpu') ? hostMetricStats(hostHistoryKey(h), 'cpu').max : ''"></span></span>
                 </div>
               </div>
               <template x-if="hostChart(hostHistoryKey(h), 'cpu', { min: 0, max: 100 })">
@@ -8653,8 +8754,8 @@
                 </div>
                 <div class="metric-card-stats"
                      x-show="hostMetricStats(hostHistoryKey(h), 'mp')">
-                  <span>Min <span class="min-val" x-text="hostMetricStats(hostHistoryKey(h), 'mp') ? hostMetricStats(hostHistoryKey(h), 'mp').min : ''"></span></span>
-                  <span>Max <span class="max-val" x-text="hostMetricStats(hostHistoryKey(h), 'mp') ? hostMetricStats(hostHistoryKey(h), 'mp').max : ''"></span></span>
+                  <span><span x-text="t('common.min')"></span> <span class="min-val" x-text="hostMetricStats(hostHistoryKey(h), 'mp') ? hostMetricStats(hostHistoryKey(h), 'mp').min : ''"></span></span>
+                  <span><span x-text="t('common.max')"></span> <span class="max-val" x-text="hostMetricStats(hostHistoryKey(h), 'mp') ? hostMetricStats(hostHistoryKey(h), 'mp').max : ''"></span></span>
                 </div>
               </div>
               <template x-if="hostChart(hostHistoryKey(h), 'mp', { min: 0, max: 100 })">
@@ -8708,8 +8809,8 @@
                 </div>
                 <div class="metric-card-stats"
                      x-show="hostMetricStats(hostHistoryKey(h), 'dp')">
-                  <span>Min <span class="min-val" x-text="hostMetricStats(hostHistoryKey(h), 'dp') ? hostMetricStats(hostHistoryKey(h), 'dp').min : ''"></span></span>
-                  <span>Max <span class="max-val" x-text="hostMetricStats(hostHistoryKey(h), 'dp') ? hostMetricStats(hostHistoryKey(h), 'dp').max : ''"></span></span>
+                  <span><span x-text="t('common.min')"></span> <span class="min-val" x-text="hostMetricStats(hostHistoryKey(h), 'dp') ? hostMetricStats(hostHistoryKey(h), 'dp').min : ''"></span></span>
+                  <span><span x-text="t('common.max')"></span> <span class="max-val" x-text="hostMetricStats(hostHistoryKey(h), 'dp') ? hostMetricStats(hostHistoryKey(h), 'dp').max : ''"></span></span>
                 </div>
               </div>
               <template x-if="hostChart(hostHistoryKey(h), 'dp', { min: 0, max: 100 })">
@@ -9173,8 +9274,8 @@
                 </div>
                 <div class="metric-card-stats"
                      x-show="hostMetricStats(hostHistoryKey(h), 'net', false)">
-                  <span>Min <span class="min-val" x-text="hostMetricStats(hostHistoryKey(h), 'net', false) ? hostMetricStats(hostHistoryKey(h), 'net', false).min : ''"></span></span>
-                  <span>Max <span class="max-val" x-text="hostMetricStats(hostHistoryKey(h), 'net', false) ? hostMetricStats(hostHistoryKey(h), 'net', false).max : ''"></span></span>
+                  <span><span x-text="t('common.min')"></span> <span class="min-val" x-text="hostMetricStats(hostHistoryKey(h), 'net', false) ? hostMetricStats(hostHistoryKey(h), 'net', false).min : ''"></span></span>
+                  <span><span x-text="t('common.max')"></span> <span class="max-val" x-text="hostMetricStats(hostHistoryKey(h), 'net', false) ? hostMetricStats(hostHistoryKey(h), 'net', false).max : ''"></span></span>
                 </div>
               </div>
               <template x-if="hostChart(hostHistoryKey(h), 'net')">
@@ -9234,8 +9335,8 @@
                 </div>
                 <div class="metric-card-stats"
                      x-show="hostMetricStats(hostHistoryKey(h), 's')">
-                  <span>Min <span class="min-val" x-text="hostMetricStats(hostHistoryKey(h), 's') ? hostMetricStats(hostHistoryKey(h), 's').min : ''"></span></span>
-                  <span>Max <span class="max-val" x-text="hostMetricStats(hostHistoryKey(h), 's') ? hostMetricStats(hostHistoryKey(h), 's').max : ''"></span></span>
+                  <span><span x-text="t('common.min')"></span> <span class="min-val" x-text="hostMetricStats(hostHistoryKey(h), 's') ? hostMetricStats(hostHistoryKey(h), 's').min : ''"></span></span>
+                  <span><span x-text="t('common.max')"></span> <span class="max-val" x-text="hostMetricStats(hostHistoryKey(h), 's') ? hostMetricStats(hostHistoryKey(h), 's').max : ''"></span></span>
                 </div>
               </div>
               <template x-if="hostChart(hostHistoryKey(h), 's', { min: 0, max: 100 })">
@@ -9956,7 +10057,7 @@
                                  the asset cache by custom_number. -->
                         <section class="host-debug-box host-debug-box--wide" x-show="hasDebugData(rawAssetForHost(h))">
                           <header class="host-debug-box-head">
-                            <span class="host-debug-label host-debug-label--merged">Asset (raw)</span>
+                            <span class="host-debug-label host-debug-label--merged" x-text="t('debug_panel.labels.asset_raw')"></span>
                             <button type="button" class="host-debug-copy"
                                     @click="copyDebugJson(rawAssetForHost(h), 'debug_panel.labels.asset_raw')"
                                     :aria-label="copyAriaLabel('debug_panel.labels.asset_raw')"
@@ -9972,7 +10073,7 @@
                                  the drawer actually renders). -->
                         <section class="host-debug-box host-debug-box--wide" x-show="hasDebugData(assetForHost(h))">
                           <header class="host-debug-box-head">
-                            <span class="host-debug-label host-debug-label--merged">Asset (shape)</span>
+                            <span class="host-debug-label host-debug-label--merged" x-text="t('debug_panel.labels.asset_shape')"></span>
                             <button type="button" class="host-debug-copy"
                                     @click="copyDebugJson(assetForHost(h), 'debug_panel.labels.asset_shape')"
                                     :aria-label="copyAriaLabel('debug_panel.labels.asset_shape')"
@@ -11066,9 +11167,9 @@
                     <div x-show="(a.port_results || []).length" class="apps-port-grid mt-1">
                       <template x-for="pr in (a.port_results || [])" :key="pr.port">
                         <a class="apps-port-pill"
-                           :class="'apps-port-pill--' + appsPortState(pr) + (appsPortHref(pr, grp) ? ' apps-port-pill--link' : '')"
-                           :href="appsPortHref(pr, grp) || null"
-                           :target="appsPortHref(pr, grp) ? '_blank' : null"
+                           :class="'apps-port-pill--' + appsPortState(pr) + (appsPortHref(pr, drawerAppHost) ? ' apps-port-pill--link' : '')"
+                           :href="appsPortHref(pr, drawerAppHost) || null"
+                           :target="appsPortHref(pr, drawerAppHost) ? '_blank' : null"
                            rel="noopener"
                            @click.stop
                            :title="appsPortTitle(pr)">
@@ -11102,7 +11203,7 @@
                 <div class="flex items-center gap-1.5 flex-wrap">
                   <span class="chip" x-text="drawerItem.type"></span>
                   <span class="pill" :class="'pill-' + (drawerItem.health || 'unknown')" x-text="drawerItem.health || '—'"></span>
-                  <span class="pill" :class="'pill-' + statusKey(drawerItem.status)" x-text="drawerItem.status"></span>
+                  <span class="pill" :class="'pill-' + statusKey(drawerItem.status)" x-text="tOr('states.' + drawerItem.status, drawerItem.status)"></span>
                 </div>
                 <!-- Brand icon (when one resolves) to the LEFT, spanning the
                      name + image:tag lines stacked to its right. -->
@@ -11227,7 +11328,6 @@
                   <div x-show="isRetagPopoverOpen(drawerItem)"
                        x-transition.opacity.duration.150ms
                        @click.outside="closeRetagPopover()"
-                       @keydown.escape.window="closeRetagPopover()"
                        class="retag-popover"
                        :style="_retagPopoverStyle()"
                        role="dialog"
@@ -11241,7 +11341,7 @@
                            :data-retag-input="drawerItem.raw_id || drawerItem.id"
                            x-model="_retagDraft"
                            @keyup.enter="submitRetagPopover(drawerItem)"
-                           @keyup.escape="closeRetagPopover()"
+
                            :placeholder="t('drawer.retag_tag_placeholder')"
                            class="retag-popover-input mono fs-sm"
                            autocomplete="off"
@@ -11751,7 +11851,7 @@
           <div>
             <label class="block fs-xs text-[var(--text-dim)] mb-1" x-text="t('admin.token_modal.role')"></label>
             <div class="bg-[var(--surface-2)] rounded-md px-3 py-2 fs-md"
-                 x-text="lastCreatedToken && lastCreatedToken.role"></div>
+                 x-text="lastCreatedToken && tOr('settings.profile.role_' + lastCreatedToken.role, lastCreatedToken.role)"></div>
           </div>
           <div>
             <label class="block fs-xs text-[var(--text-dim)] mb-1" x-html="t('admin.token_modal.token_label')"></label>
@@ -11958,7 +12058,7 @@
   <template x-if="showNotificationsPopup">
     <div class="fixed inset-0 z-50 fade-in" x-cloak>
       <div @click="showNotificationsPopup=false" class="absolute inset-0 backdrop-strong"></div>
-      <div class="relative flex items-start justify-center p-4 h-full overflow-auto scrollbar"
+      <div class="phone-sheet relative flex items-start justify-center p-4 h-full overflow-auto scrollbar"
            role="dialog" aria-modal="true" :aria-label="t('notifications.heading')"
            @keydown="_focusTrapKeydown($event, $el)"
            @keydown.escape.window="showNotificationsPopup=false">
@@ -11984,12 +12084,16 @@
                      :class="notificationsLoading ? 'animate-spin' : ''">
                   <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-ccw"/>
                 </svg>
-                <span x-show="!notificationsLoading" x-text="t('actions.reload')"></span>
-                <span x-show="notificationsLoading" x-text="t('actions.reloading')"></span>
+                <span class="desk-only" x-show="!notificationsLoading" x-text="t('actions.reload')"></span>
+                <span class="desk-only" x-show="notificationsLoading" x-text="t('actions.reloading')"></span>
               </button>
-              <button type="button" @click="markAllNotificationsRead()" class="btn btn-soft fs-sm"
+              <!-- With an event filter set, only that type is marked: the button
+                   must not touch notifications the list is not showing. -->
+              <button type="button" class="btn btn-soft fs-sm"
+                      @click="markAllNotificationsRead(notificationsFilterEvent === 'all' ? '' : notificationsFilterEvent)"
                       :disabled="notificationsMarkingAllRead || (notificationsUnread || 0) === 0">
-                <span x-show="!notificationsMarkingAllRead" x-text="t('notifications.mark_all_read')"></span>
+                <span x-show="!notificationsMarkingAllRead"
+                      x-text="notificationsFilterEvent === 'all' ? t('notifications.mark_all_read') : t('notifications.mark_type_read')"></span>
                 <span x-show="notificationsMarkingAllRead" class="flex items-center gap-1.5">
                   <span class="spin"></span><span x-text="t('notifications.marking_all_read')"></span>
                 </span>
@@ -12008,7 +12112,7 @@
                radio semantic because the choices are mutually exclusive
                (one severity at a time, NOT multi-select). -->
           <div class="px-4 py-3 border-b border-[var(--border)] sticky top-[57px] bg-[var(--surface)] z-10 flex flex-wrap gap-2 items-center fs-sm">
-            <span class="text-[var(--text-faint)]" x-text="t('notifications.filter_severity')"></span>
+            <span class="desk-only text-[var(--text-faint)]" x-text="t('notifications.filter_severity')"></span>
             <div role="radiogroup" :aria-label="t('notifications.filter_severity')" class="flex gap-1"
                  @keydown="_radiogroupArrowKey($event)">
               <!-- Per-severity colouring: each chip carries the brand
@@ -12031,12 +12135,12 @@
               </template>
             </div>
 
-            <span class="text-[var(--text-faint)] ms-2" x-text="t('notifications.filter_event')"></span>
+            <span class="desk-only text-[var(--text-faint)] ms-2" x-text="t('notifications.filter_event')"></span>
             <select aria-label="Event:" :aria-label="t('notifications.filter_event') || 'Filter by event'" x-model="notificationsFilterEvent" @change="loadNotifications()"
                     class="fs-sm">
               <option value="all" x-text="t('filters.all')"></option>
-              <template x-for="ev in notificationEventOptions()" :key="ev">
-                <option :value="ev" x-text="ev"></option>
+              <template x-for="ev in notificationEventOptions()" :key="ev.id">
+                <option :value="ev.id" :selected="notificationsFilterEvent === ev.id" x-text="ev.label"></option>
               </template>
             </select>
 
@@ -12094,13 +12198,20 @@
                     </div>
                     <div class="notification-row-sub" x-show="n.body" x-text="n.body"></div>
                     <div class="notification-row-footer">
-                      <span class="chip" x-show="n.event" x-text="n.event"></span>
+                      <span class="chip" x-show="n.event" :title="n.event" x-text="notificationEventLabel(n.event)"></span>
                       <span class="fs-xs text-[var(--text-faint)]"
                             x-show="n.actor"
                             x-text="'@' + n.actor"></span>
                       <span class="fs-xs text-[var(--text-faint)]"
                             x-show="n.target_kind && n.target_id"
                             x-text="n.target_kind + ': ' + n.target_id"></span>
+                      <template x-if="unreadOfTypeFrom(n)">
+                        <button type="button" class="btn btn-ghost fs-xs"
+                                @click="markAllNotificationsRead(n.event)"
+                                :disabled="notificationsMarkingAllRead"
+                                :title="t('notifications.mark_type_read_title', { type: notificationEventLabel(n.event) })"
+                                x-text="t('notifications.mark_type_read')"></button>
+                      </template>
                     </div>
                   </div>
                 </article>
@@ -12151,7 +12262,7 @@
                     </div>
                     <div class="notification-row-sub" x-show="c.latest.body" x-text="c.latest.body"></div>
                     <div class="notification-row-footer">
-                      <span class="chip" x-show="c.latest.event" x-text="c.latest.event"></span>
+                      <span class="chip" x-show="c.latest.event" :title="c.latest.event" x-text="notificationEventLabel(c.latest.event)"></span>
                       <span class="fs-xs text-[var(--text-faint)]"
                             x-show="c.latest.actor"
                             x-text="'@' + c.latest.actor"></span>
@@ -12296,11 +12407,12 @@
   <aside class="ai-sidebar-drawer"
          id="og-ai-sidebar"
          :class="(aiSidebarOpen ? 'open' : '') + (aiSidebarPinned ? ' pinned' : '')"
-         role="dialog" aria-modal="true"
+         role="dialog" :aria-modal="aiSidebarPinned ? 'false' : 'true'"
          :aria-label="t('ai_sidebar.drawer_label')"
+         :inert="!aiSidebarOpen"
          :aria-hidden="aiSidebarOpen ? 'false' : 'true'"
          :style="'--ai-sidebar-width: ' + (((me && me.client_config && me.client_config.ai_sidebar_width_px) || 480)) + 'px'"
-         @keydown="aiSidebarOpen && _focusTrapKeydown($event, $el)">
+         @keydown="aiSidebarOpen && !aiSidebarPinned && _focusTrapKeydown($event, $el)">
     <div class="ai-sidebar-header">
       <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
         <use :href="'/img/ui-sprite.svg?v=' + (window.OG_VERSION || '') + '#icon-message-circle'"/>
@@ -12945,6 +13057,7 @@
             </svg>
             <input type="text" id="cmdpal-input"
                    x-model="commandPaletteQuery"
+                   :aria-label="t('command_palette.placeholder')"
                    @input="commandPaletteSelectedIdx = 0"
                    @keydown.arrow-down.prevent="commandPaletteMove(1)"
                    @keydown.arrow-up.prevent="commandPaletteMove(-1)"
@@ -13098,11 +13211,13 @@
   <!-- ================== INTERACTIVE SSH TERMINAL MODAL ==================
        Live PTY-backed shell. Browser <-WSS-> backend <-asyncssh-> target.
        Cookie-authed; admin-only. Audit row written at session OPEN + CLOSE
-       (start/end events only — keystrokes never logged). Esc / X to close.
+       (start/end events only — keystrokes never logged). Shift+Esc / X closes a
+       live shell (Esc belongs to the shell); Esc closes it once disconnected.
        The xterm.js viewport renders into the .terminal-host div via Alpine
        lifecycle hooks (openHostTerminal / closeHostTerminal). -->
   <div x-show="terminalModalOpen" class="fixed inset-0 z-50 fade-in" x-cloak>
-    <div @click="closeHostTerminal()" class="absolute inset-0 backdrop-strong"></div>
+    <!-- A click beside the window must not end a live shell. The X and Shift+Esc still do. -->
+    <div @click="terminalState !== 'connected' && closeHostTerminal()" class="absolute inset-0 backdrop-strong"></div>
     <div class="relative flex items-center justify-center p-4 h-full overflow-auto scrollbar">
       <div class="bg-[var(--surface)] border border-[var(--border)] rounded-md max-w-5xl w-full flex flex-col modal-panel--default-height"
            role="dialog" aria-modal="true" :aria-label="t('hosts_extra_ssh.terminal.modal_title', { host: terminalHost && (terminalHost.label || terminalHost.id) || '' })"
@@ -13182,7 +13297,7 @@
        @focusin="_holdToast()"
        @focusout="_resumeToast()"
        x-transition.opacity.duration.200ms
-       class="fixed bottom-4 end-4 bg-[var(--surface)] border-s-4 ps-4 pe-2 py-2 rounded-md shadow-2xl z-[60] max-w-[90vw] flex items-start gap-3 cursor-default"
+       class="app-toast fixed end-4 bg-[var(--surface)] border-s-4 ps-4 pe-2 py-2 rounded-md shadow-2xl z-[60] max-w-[90vw] flex items-start gap-3 cursor-default"
        :class="toastType==='error' ? 'border-[var(--danger)]'
               : (toastType==='info' ? 'border-[var(--info)]' : 'border-[var(--success)]')">
     <div class="fs-sm select-text break-words flex-1 pt-0.5" x-text="toast"></div>
@@ -13205,8 +13320,23 @@
     </div>
   </div>
 
+  <!-- ================== PHONE TAB BAR ================== -->
+  <nav class="tabbar phone-only" :aria-label="t('phone.tabs_label')">
+    <template x-for="nav in navItems()" :key="nav[0]">
+      <button type="button" class="tabbar-item" :class="view === nav[0] ? 'is-active' : ''"
+              :aria-current="view === nav[0] ? 'page' : null"
+              @click="view === nav[0] ? window.scrollTo({top: 0, behavior: 'smooth'}) : (view = nav[0], window.scrollTo(0, 0))">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" x-html="navIcon(nav[0])"></svg>
+        <span x-text="nav[1]"></span>
+        <span class="tabbar-badge" x-show="navBadge(nav[0])" :class="navBadge(nav[0])?.cls"
+              :aria-label="navBadge(nav[0])?.title" x-text="navBadge(nav[0])?.count"></span>
+      </button>
+    </template>
+  </nav>
+
   <!-- ================== FOOTER ================== -->
-  <footer class="app-footer">
+  <footer class="app-footer desk-only">
     <span x-text="t('app.version')"></span>
     <span class="mono" x-text="version || '—'"></span>
   </footer>

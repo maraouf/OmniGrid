@@ -231,7 +231,7 @@ def _prune_old_rows_sync() -> int:
     removed = 0
     try:
         # Chunked delete (writer lock released per chunk) instead of one big
-        # DELETE — same predicate, bounded lock-hold, seeks idx_host_pulse_samples_ts.
+        # DELETE — same predicate, bounded lock-hold, seeks the primary key.
         removed = prune_rows_older_than("host_pulse_samples", cutoff)
     except Exception as e:  # noqa: BLE001
         print(f"[host_pulse_sampler] prune failed: {e}")

@@ -1,0 +1,11 @@
+<!--
+  The phone's "options" button at the end of a list's filter row: opens the
+  controls marked `.phone-tools` on that page (sort, group, export …).
+-->
+<!--suppress HtmlUnknownAttribute -->
+<button type="button" class="phone-only phone-icon-btn" @click="phoneToolsOpen = !phoneToolsOpen"
+        :aria-expanded="phoneToolsOpen ? 'true' : 'false'" :aria-label="t('phone.tools')">
+  <svg width="18" height="18" aria-hidden="true">
+    <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-sliders"/>
+  </svg>
+</button>

@@ -217,7 +217,7 @@
               x-text="hostStatsSaving ? t('actions.saving') : t('actions.save')"></button>
       <span x-show="neSectionDirty() && !hostStatsSaving"
             class="fs-xs text-[var(--warning)] inline-flex items-center gap-1">
-              <span class="pulse-dot pulse-dot--warning" aria-hidden="true"></span>
+              <span class="dot dot-update dot-pulse" aria-hidden="true"></span>
               <span x-text="t('common.unsaved')"></span>
             </span>
     </div>
@@ -265,7 +265,7 @@
       <span x-show="settings.beszel_password_set" class="block fs-xs text-[var(--success)] mb-1"
             x-text="t('settings.secret_input.saved_hint')"></span>
       <div class="secret-input-row">
-        <input aria-label="✓ Saved — leave blank to keep, or paste a new value to replace" :aria-label="t('settings.secret_input.saved_hint')" x-model="settings.beszel_password" type="password"
+        <input aria-label="Password" :aria-label="t('settings.host_stats.beszel_password_label')" x-model="settings.beszel_password" type="password"
                autocomplete="new-password"
                :disabled="isReadonly() || !hasHostStatsSource('beszel')"
                class="w-full fs-xs"
@@ -409,7 +409,7 @@
               x-text="hostStatsSaving ? t('actions.saving') : t('actions.save')"></button>
       <span x-show="beszelSectionDirty() && !hostStatsSaving"
             class="fs-xs text-[var(--warning)] inline-flex items-center gap-1">
-              <span class="pulse-dot pulse-dot--warning" aria-hidden="true"></span>
+              <span class="dot dot-update dot-pulse" aria-hidden="true"></span>
               <span x-text="t('common.unsaved')"></span>
             </span>
     </div>
@@ -452,7 +452,7 @@
       <span x-show="settings.pulse_token_set" class="block fs-xs text-[var(--success)] mb-1"
             x-text="t('settings.secret_input.saved_hint')"></span>
       <div class="secret-input-row">
-        <input aria-label="✓ Saved — leave blank to keep, or paste a new value to replace" :aria-label="t('settings.secret_input.saved_hint')" x-model="settings.pulse_token" type="password"
+        <input aria-label="API token" :aria-label="t('settings.host_stats.pulse_token_label')" x-model="settings.pulse_token" type="password"
                autocomplete="new-password"
                :disabled="isReadonly() || !hasHostStatsSource('pulse')"
                class="w-full fs-xs"
@@ -594,7 +594,7 @@
               x-text="hostStatsSaving ? t('actions.saving') : t('actions.save')"></button>
       <span x-show="pulseSectionDirty() && !hostStatsSaving"
             class="fs-xs text-[var(--warning)] inline-flex items-center gap-1">
-              <span class="pulse-dot pulse-dot--warning" aria-hidden="true"></span>
+              <span class="dot dot-update dot-pulse" aria-hidden="true"></span>
               <span x-text="t('common.unsaved')"></span>
             </span>
     </div>
@@ -639,7 +639,7 @@
       <span x-show="settings.webmin_password_set" class="block fs-xs text-[var(--success)] mb-1"
             x-text="t('settings.secret_input.saved_hint')"></span>
       <div class="secret-input-row">
-        <input aria-label="✓ Saved — leave blank to keep, or paste a new value to replace" :aria-label="t('settings.secret_input.saved_hint')" x-model="settings.webmin_password" type="password"
+        <input aria-label="Password" :aria-label="t('settings.host_stats.webmin_password_label')" x-model="settings.webmin_password" type="password"
                autocomplete="new-password"
                :disabled="isReadonly() || !hasHostStatsSource('webmin')"
                class="w-full fs-xs"
@@ -800,7 +800,7 @@
               x-text="hostStatsSaving ? t('actions.saving') : t('actions.save')"></button>
       <span x-show="webminSectionDirty() && !hostStatsSaving"
             class="fs-xs text-[var(--warning)] inline-flex items-center gap-1">
-              <span class="pulse-dot pulse-dot--warning" aria-hidden="true"></span>
+              <span class="dot dot-update dot-pulse" aria-hidden="true"></span>
               <span x-text="t('common.unsaved')"></span>
             </span>
     </div>
@@ -1012,7 +1012,7 @@
               x-text="hostStatsSaving ? t('actions.saving') : t('actions.save')"></button>
       <span x-show="pingSectionDirty() && !hostStatsSaving"
             class="fs-xs text-[var(--warning)] inline-flex items-center gap-1">
-              <span class="pulse-dot pulse-dot--warning" aria-hidden="true"></span>
+              <span class="dot dot-update dot-pulse" aria-hidden="true"></span>
               <span x-text="t('common.unsaved')"></span>
             </span>
     </div>
@@ -1112,7 +1112,7 @@
           </label>
           <span x-show="settings.snmp_v3_auth_key_set" class="block fs-xs text-[var(--success)] mb-1"
                 x-text="t('settings.secret_input.saved_hint')"></span>
-          <input aria-label="✓ Saved — leave blank to keep, or paste a new value to replace" :aria-label="t('settings.secret_input.saved_hint')" x-model="settings.snmp_v3_auth_key" type="password"
+          <input aria-label="Auth key" :aria-label="t('settings.host_stats.snmp.v3_auth_key_label')" x-model="settings.snmp_v3_auth_key" type="password"
                  autocomplete="new-password"
                  :disabled="isReadonly() || !hasHostStatsSource('snmp')"
                  class="w-full fs-xs"
@@ -1124,7 +1124,7 @@
           </label>
           <span x-show="settings.snmp_v3_priv_key_set" class="block fs-xs text-[var(--success)] mb-1"
                 x-text="t('settings.secret_input.saved_hint')"></span>
-          <input aria-label="✓ Saved — leave blank to keep, or paste a new value to replace" :aria-label="t('settings.secret_input.saved_hint')" x-model="settings.snmp_v3_priv_key" type="password"
+          <input aria-label="Priv key" :aria-label="t('settings.host_stats.snmp.v3_priv_key_label')" x-model="settings.snmp_v3_priv_key" type="password"
                  autocomplete="new-password"
                  :disabled="isReadonly() || !hasHostStatsSource('snmp')"
                  class="w-full fs-xs"
@@ -1305,7 +1305,7 @@
               x-text="hostStatsSaving ? t('actions.saving') : t('actions.save')"></button>
       <span x-show="snmpSectionDirty() && !hostStatsSaving"
             class="fs-xs text-[var(--warning)] inline-flex items-center gap-1">
-              <span class="pulse-dot pulse-dot--warning" aria-hidden="true"></span>
+              <span class="dot dot-update dot-pulse" aria-hidden="true"></span>
               <span x-text="t('common.unsaved')"></span>
             </span>
     </div>
@@ -1507,7 +1507,7 @@
               x-text="hostStatsSaving ? t('actions.saving') : t('actions.save')"></button>
       <span x-show="httpProbeSectionDirty() && !hostStatsSaving"
             class="fs-xs text-[var(--warning)] inline-flex items-center gap-1">
-              <span class="pulse-dot pulse-dot--warning" aria-hidden="true"></span>
+              <span class="dot dot-update dot-pulse" aria-hidden="true"></span>
               <span x-text="t('common.unsaved')"></span>
             </span>
     </div>
@@ -1661,7 +1661,7 @@
               x-text="hostStatsSaving ? t('actions.saving') : t('actions.save')"></button>
       <span x-show="serviceProbeSectionDirty() && !hostStatsSaving"
             class="fs-xs text-[var(--warning)] inline-flex items-center gap-1">
-              <span class="pulse-dot pulse-dot--warning" aria-hidden="true"></span>
+              <span class="dot dot-update dot-pulse" aria-hidden="true"></span>
               <span x-text="t('common.unsaved')"></span>
             </span>
     </div>

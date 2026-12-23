@@ -1076,6 +1076,7 @@ async def _process_hub_provider(
     merged: dict,
     providers_hit: list[str],
     active,
+    counted: set,
 ) -> None:
     """Canonical state machine for a HUB-style provider (Pulse, Beszel).
 
@@ -1086,8 +1087,8 @@ async def _process_hub_provider(
       2. gate on `_is_provider_paused(h["id"], name)` short-circuit
       3. lookup `key` in `hub_map` via `lookup_fn`
       4. on hit:
-         - if `<status_field>` is down/paused/unreachable AND hub_ok:
-           record failure
+         - if `<status_field>` is down/paused/unreachable: put that status
+           on the row, and record a failure when hub_ok
          - else: merge stats into `merged`, append to `providers_hit`,
            record success
       5. on miss + hub_ok: record "host not found in hub map" failure
@@ -1096,6 +1097,10 @@ async def _process_hub_provider(
     `name not in hub_errors` the hub fetch succeeded so we can blame
     a per-host miss on the host itself; otherwise we suppress the
     failure record to avoid cascade-pausing every host on a hub blip).
+
+    `counted` lives as long as one hub reply: the reply is reused for some
+    seconds, and every view of a host inside them is the SAME observation.
+    Counted each time, one bad reply reached the auto-pause limit by itself.
 
     Mutates `merged` + `providers_hit` in place. Awaits the
     per-(provider, host) outcome recorder.
@@ -1107,14 +1112,18 @@ async def _process_hub_provider(
     """
     if name not in active or not key:
         return
+    stats = lookup_fn(hub_map, key)
+    st = ((stats or {}).get(status_field) or "").lower()
+    if st in ("down", "paused", "unreachable"):
+        merged[status_field] = "down" if st == "unreachable" else st
     if _is_provider_paused(h["id"], name):
         return
-    stats = lookup_fn(hub_map, key)
     hub_ok = name not in hub_errors
+    first_look = (name, h["id"]) not in counted
+    counted.add((name, h["id"]))
     if stats:
-        st = (stats.get(status_field) or "").lower()
         if st in ("down", "paused", "unreachable"):
-            if hub_ok:
+            if hub_ok and first_look:
                 await _record_provider_outcome(
                     h["id"], name, False,
                     error=f"{name} status={st}",
@@ -1123,13 +1132,26 @@ async def _process_hub_provider(
         else:
             _merge_best(merged, stats)
             providers_hit.append(name)
-            await _record_provider_outcome(h["id"], name, True)
-    elif hub_ok:
+            if first_look:
+                await _record_provider_outcome(h["id"], name, True)
+    elif hub_ok and first_look:
         await _record_provider_outcome(
             h["id"], name, False,
             error=f"host not found in {name.capitalize()} hub map",
             round_threshold=pause_round_threshold,
         )
+
+
+def _answered_lately(host_id: str) -> bool:
+    """Whether some provider reached this host within its last two rounds and
+    has missed no more than one since."""
+    now = time.time()
+    intervals = _provider_sample_intervals(host_id)
+    return any(
+        not st.get("paused") and int(st.get("consecutive_failures") or 0) < 2
+        and now - float(st.get("last_ok_ts") or 0) < 2 * intervals.get(name, 300) + 60
+        for name, st in _provider_pause_state_for_host(host_id).items()
+    )
 
 
 # noinspection PyTypeChecker,PyUnresolvedReferences
@@ -1169,9 +1191,11 @@ async def _merge_one_host(h: dict, state: dict, *, force: bool = False,
         _webmin_host_fail_cache.pop(h["id"], None)
         # SNMP per-host caches — same force=true contract as
         # Webmin. Drop both success + fail entries so the next probe
-        # block hits the wire and produces a fresh sample.
-        _snmp_host_cache.pop(h["id"], None)
-        _snmp_host_fail_cache.pop(h["id"], None)
+        # block hits the wire and produces a fresh sample. Keyed on
+        # (host, vendors), so every key of this host goes.
+        for cache in (_snmp_host_cache, _snmp_host_fail_cache):
+            for key in [k for k in list(cache) if k and k[0] == h["id"]]:
+                cache.pop(key, None)
 
     # Pulse — coarse fallback layer.
     # HARD-GATE on explicit `pulse_name`. Pre-fix the lookup fell through to `h["id"]` when no
@@ -1194,6 +1218,7 @@ async def _merge_one_host(h: dict, state: dict, *, force: bool = False,
         merged=merged,
         providers_hit=providers_hit,
         active=active,
+        counted=state.setdefault("_counted", set()),
     )
 
     # SNMP — runs AFTER Pulse but BEFORE Beszel so the unix-
@@ -1448,6 +1473,7 @@ async def _merge_one_host(h: dict, state: dict, *, force: bool = False,
         merged=merged,
         providers_hit=providers_hit,
         active=active,
+        counted=state.setdefault("_counted", set()),
     )
 
     # Node-exporter (per-host probe).
@@ -1840,6 +1866,16 @@ async def _merge_one_host(h: dict, state: dict, *, force: bool = False,
     # systemd rollup, never the curated array, so no per-service stamp
     # belongs on `merged`.
 
+    # Every step left reads or writes the database, so it runs off the event
+    # loop: on it, each of them held up every other request in flight.
+    await asyncio.to_thread(_finish_merge, h, merged)
+    return merged, providers_hit
+
+
+def _finish_merge(h: dict, merged: dict) -> None:
+    """The database half of `_merge_one_host`: fill gaps from the stored
+    snapshot, store the new one, and add what the drawer shows about the
+    samples. Changes ``merged`` in place; runs in a worker thread."""
     # Snapshot fallback — when a provider went down mid-session,
     # fill missing host_* fields from the previous gather's persisted
     # snapshot and tag them in `_stale_fields` so the SPA can dim those
@@ -1883,6 +1919,7 @@ async def _merge_one_host(h: dict, state: dict, *, force: bool = False,
     # timestamp.
     try:
         from logic.gather import (
+            remember_stale_since as _stale_since,
             save_host_snapshots as _save_snaps,
             is_snapshot_key as _snap_key,
         )
@@ -1894,6 +1931,8 @@ async def _merge_one_host(h: dict, state: dict, *, force: bool = False,
         )
         if has_live_field:
             _save_snaps({h["id"]: merged})
+        else:
+            _stale_since(h["id"], merged.get("_meta_stale_since") or {})
     except Exception as e:  # noqa: BLE001
         print(f"[hosts] snapshot save failed for {h.get('id')!r}: {e}")
 
@@ -1945,8 +1984,6 @@ async def _merge_one_host(h: dict, state: dict, *, force: bool = False,
     except Exception as e:  # noqa: BLE001
         print(f"[hosts] drift compute failed for {h.get('id')!r}: {e}")
         merged["drift"] = {}
-
-    return merged, providers_hit
 
 
 def _provider_sample_intervals(host_id: str) -> dict:
@@ -2353,6 +2390,7 @@ def _shape_host_apps(h: dict, *,
     # when bulk maps are passed (api_hosts_list's bulk loop), look
     # the host's latest + per-port rows up from them — no per-host DB hit;
     # otherwise fall through to the per-host helpers (detail path).
+    from logic.service_catalog import chip_ref as _chip_ref
     if _latest_map is not None:
         latest = _latest_map.get(host_id, {}) or {}
         _latest_per_port = None  # bulk path uses _per_port_map instead
@@ -2420,6 +2458,7 @@ def _shape_host_apps(h: dict, *,
             port_results = _merge_port_results(probe_block.get("ports"), raw_port_results)
         out.append({
             "service_idx": idx,
+            "chip_ref": _chip_ref(chip),
             "name": (chip.get("name") or "").strip(),
             "url": (chip.get("url") or "").strip(),
             # Icon resolution: chip override wins; otherwise inherit the
@@ -2460,8 +2499,12 @@ def _shape_host_api_row(
     _apps_latest_map: Optional[dict] = None,
     _apps_per_port_map: Optional[dict] = None,
     _failure_states: Optional[dict] = None,
+    probed: bool = True,
 ) -> dict:
     """Shape a (curated_host, merged_stats) pair into the wire format.
+
+    ``probed`` — False only on the skeleton list, which asks no provider
+    anything; see the snapshot branch of the status below.
 
     ``_failure_states`` — whole-host failure rows pre-read in ONE query by
     a bulk caller (`/api/hosts/list`), keyed by host_id; when omitted the
@@ -2550,7 +2593,12 @@ def _shape_host_api_row(
     # Frozenset for the refined gate below. Empty when caller didn't
     # supply `active` — the legacy bool gate handles that branch.
     _active_set: frozenset[str] = frozenset(active) if active is not None else frozenset()
+    # Something reached the host just now, whatever its hub says of its agent.
+    seen_alive = (ping_hit and ping_alive) or (
+        "http_probe" in (providers_hit or []) and s.get("host_http_url_count_ok"))
     if non_beszel_hit:
+        host_status = "up"
+    elif seen_alive and beszel_st != "up":
         host_status = "up"
     elif beszel_st in ("up", "down"):
         host_status = beszel_st
@@ -2560,7 +2608,11 @@ def _shape_host_api_row(
         host_status = "up" if ping_alive else "down"
     elif providers_hit:
         host_status = "up"
-    elif s.get("_stale_fields"):
+    elif s.get("_stale_fields") and (not probed or _answered_lately(h["id"])):
+        # Only while nobody has asked yet, or when the host missed a single
+        # round. A host that was asked and did not answer is not "up"
+        # because it once was.
+        #
         # Cold-load /api/hosts/list path: probes haven't run yet
         # (providers_hit is empty by design — that endpoint is the
         # fast skeleton, the per-host fan-out via /api/hosts/one
@@ -2929,6 +2981,8 @@ def _shape_host_api_row(
         # surfaced here so the drawer card has the data without a
         # parallel lookup.
         "http_probe_enabled": bool((h.get("http_probe") or {}).get("enabled", False)),
+        # Only an explicit "off" counts; unset follows the master switch.
+        "port_scan_off": (h.get("port_scan") or {}).get("enabled") is False,
         "http_probe_urls": list((h.get("http_probe") or {}).get("urls") or []),
         # Resolved boolean: does this host have ANY URL source the
         # sampler would actually probe? Mirrors `host_http_sampler`'s

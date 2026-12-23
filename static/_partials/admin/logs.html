@@ -2,10 +2,12 @@
 <div x-show="adminTab==='logs'" class="space-y-3">
   <div class="flex items-center gap-1 border-b border-[var(--border)]">
     <button type="button" @click="logsSubTab='live'"
+            :aria-pressed="logsSubTab==='live' ? 'true' : 'false'"
             :class="logsSubTab==='live' ? 'text-[var(--text)] border-b-2 border-[var(--primary)] -mb-[1px]' : 'text-[var(--text-dim)]'"
             class="px-3 py-2 fs-sm font-medium transition"
             x-text="t('admin.logs.subtab_live')"></button>
     <button type="button" @click="logsSubTab='files'; loadLogFiles()"
+            :aria-pressed="logsSubTab==='files' ? 'true' : 'false'"
             :class="logsSubTab==='files' ? 'text-[var(--text)] border-b-2 border-[var(--primary)] -mb-[1px]' : 'text-[var(--text-dim)]'"
             class="px-3 py-2 fs-sm font-medium transition"
             x-text="t('admin.logs.subtab_files')"></button>
@@ -67,6 +69,7 @@
       <button type="button"
               class="log-sev-pill log-sev-pill--all"
               :class="logAllSeverityOn() ? 'is-active' : ''"
+              :aria-pressed="logAllSeverityOn() ? 'true' : 'false'"
               @click="setAllLogSeverity(true)">
         <span class="log-sev-pill-label" x-text="t('admin.logs.severity_all_label')"></span>
         <span class="log-sev-count" x-text="logLines.length"></span>
@@ -75,6 +78,7 @@
         <button type="button"
                 class="log-sev-pill"
                 :class="['log-sev-pill--' + lvl, logSeverityFilter[lvl] ? 'is-active' : '']"
+                :aria-pressed="logSeverityFilter[lvl] ? 'true' : 'false'"
                 @click="toggleLogSeverity(lvl)">
           <span class="log-sev-pill-label" x-text="t('admin.logs.severity.' + lvl)"></span>
           <span class="log-sev-count" x-text="logSeverityCount(lvl)"></span>
@@ -356,6 +360,7 @@
         <button type="button"
                 class="log-sev-pill log-sev-pill--all"
                 :class="logAllSeverityOn() ? 'is-active' : ''"
+              :aria-pressed="logAllSeverityOn() ? 'true' : 'false'"
                 @click="setAllLogSeverity(true)">
           <span class="log-sev-pill-label" x-text="t('admin.logs.severity_all_label')"></span>
           <span class="log-sev-count" x-text="parsedLogFileLines().length"></span>
@@ -364,6 +369,7 @@
           <button type="button"
                   class="log-sev-pill"
                   :class="['log-sev-pill--' + lvl, logSeverityFilter[lvl] ? 'is-active' : '']"
+                :aria-pressed="logSeverityFilter[lvl] ? 'true' : 'false'"
                   @click="toggleLogSeverity(lvl)">
             <span class="log-sev-pill-label" x-text="t('admin.logs.severity.' + lvl)"></span>
             <span class="log-sev-count" x-text="logFileSeverityCount(lvl)"></span>

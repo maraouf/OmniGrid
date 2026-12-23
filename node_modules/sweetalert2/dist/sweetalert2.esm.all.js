@@ -1,5 +1,5 @@
 /*!
-* sweetalert2 v11.26.25
+* sweetalert2 v11.26.28
 * Released under the MIT License.
 */
 function _assertClassBrand(e, t, n) {
@@ -1268,9 +1268,7 @@ const checkAndSetInputValue = (input, inputValue) => {
     warn(`Unexpected type of inputValue! Expected "string", "number" or "Promise", got "${typeof inputValue}"`);
   }
 };
-
-/** @type {Record<SweetAlertInput, (input: Input | HTMLElement, params: SweetAlertOptions) => Input>} */
-const renderInputType = {};
+const renderInputType = /** @type {Record<SweetAlertInput, (input: Input | HTMLElement, params: SweetAlertOptions) => Input>} */{};
 
 /**
  * @param {Input | HTMLElement} input
@@ -3733,7 +3731,10 @@ const toggleTimer = () => {
 const increaseTimer = ms => {
   if (globalState.timeout) {
     const remaining = globalState.timeout.increase(ms);
-    animateTimerProgressBar(remaining, true);
+    // a stopped timer stays stopped, so the progress bar must not start animating
+    if (globalState.timeout.isRunning()) {
+      animateTimerProgressBar(remaining, true);
+    }
     return remaining;
   }
 };
@@ -3835,7 +3836,10 @@ class EventEmitter {
    * @param {...any} args
    */
   emit(eventName, ...args) {
-    this._getHandlersByEventName(eventName).forEach(
+    // Iterate over a copy: a handler added with .once() removes itself while it runs,
+    // which would make forEach skip the handler right after it in the live array
+    const handlers = this._getHandlersByEventName(eventName).slice();
+    handlers.forEach(
     /**
      * @param {EventHandler} eventHandler
      */
@@ -4456,13 +4460,19 @@ function setParameters(params) {
   init(params);
 }
 
-/** @type {SweetAlert} */
+/**
+ * Inside this file the `SweetAlert` identifier refers to the class below, shadowing the global
+ * `SweetAlert` typedef which also includes the prototype-assigned instance methods.
+ *
+ * @typedef {SweetAlert & SweetAlertInstanceMethods} SweetAlertInstance
+ */
+
+/** @type {SweetAlertInstance} */
 let currentInstance;
 var _promise = /*#__PURE__*/new WeakMap();
 class SweetAlert {
   /**
    * @param {...(SweetAlertOptions | string)} args
-   * @this {SweetAlert}
    */
   constructor(...args) {
     /**
@@ -4478,7 +4488,7 @@ class SweetAlert {
     if (typeof window === 'undefined') {
       return;
     }
-    currentInstance = this;
+    currentInstance = /** @type {SweetAlertInstance} */ /** @type {unknown} */this;
 
     // @ts-ignore
     const outerParams = Object.freeze(this.constructor.argsToParams(args));
@@ -4549,7 +4559,7 @@ class SweetAlert {
 }
 
 /**
- * @param {SweetAlert} instance
+ * @param {SweetAlertInstance} instance
  * @param {DomCache} domCache
  * @param {SweetAlertOptions} innerParams
  * @returns {Promise<SweetAlertResult>}
@@ -4731,22 +4741,25 @@ const focusButton = (domCache, innerParams) => {
 };
 
 // Assign instance methods from src/instanceMethods/*.js to prototype
-SweetAlert.prototype.disableButtons = disableButtons;
-SweetAlert.prototype.enableButtons = enableButtons;
-SweetAlert.prototype.getInput = getInput;
-SweetAlert.prototype.disableInput = disableInput;
-SweetAlert.prototype.enableInput = enableInput;
-SweetAlert.prototype.hideLoading = hideLoading;
-SweetAlert.prototype.disableLoading = hideLoading;
-SweetAlert.prototype.showValidationMessage = showValidationMessage;
-SweetAlert.prototype.resetValidationMessage = resetValidationMessage;
-SweetAlert.prototype.close = close;
-SweetAlert.prototype.closePopup = close;
-SweetAlert.prototype.closeModal = close;
-SweetAlert.prototype.closeToast = close;
-SweetAlert.prototype.rejectPromise = rejectPromise;
-SweetAlert.prototype.update = update;
-SweetAlert.prototype._destroy = _destroy;
+// (their types are declared in the `SweetAlertInstanceMethods` typedef in src/types.js)
+Object.assign(SweetAlert.prototype, {
+  disableButtons: disableButtons,
+  enableButtons: enableButtons,
+  getInput: getInput,
+  disableInput: disableInput,
+  enableInput: enableInput,
+  hideLoading: hideLoading,
+  disableLoading: hideLoading,
+  showValidationMessage: showValidationMessage,
+  resetValidationMessage: resetValidationMessage,
+  close: close,
+  closePopup: close,
+  closeModal: close,
+  closeToast: close,
+  rejectPromise: rejectPromise,
+  update: update,
+  _destroy: _destroy
+});
 
 // Assign static methods from src/staticMethods/*.js to constructor
 Object.assign(SweetAlert, staticMethods);
@@ -4768,7 +4781,7 @@ Object.keys(instanceMethods).forEach(key => {
   };
 });
 SweetAlert.DismissReason = DismissReason;
-SweetAlert.version = '11.26.25';
+SweetAlert.version = '11.26.28';
 
 const Swal = SweetAlert;
 // @ts-ignore

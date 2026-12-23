@@ -28,7 +28,7 @@ from logic import tuning as _tuning
 from logic.apps._common import (
     resolve_sample_interval, run_sampler_tick, sampler_instances)
 from logic.coerce import safe_float, safe_int
-from logic.db import db_conn
+from logic.db import WriteBatch, db_conn
 from logic.tuning import Tunable as _Tunable
 
 _SLUG = "opnsense"
@@ -74,12 +74,13 @@ async def _probe_one(host_id: str, service_idx: int,
            safe_float(data.get("load_1m")),
            safe_float(data.get("temp_max_c")))
     try:
-        with db_conn() as c:
+        with WriteBatch() as c:
             c.execute(
                 "INSERT OR REPLACE INTO opnsense_samples "
                 "(ts, host_id, service_idx, rx_bps, tx_bps, "
                 "pf_states, cpu_pct, mem_pct, load_1m, temp_max_c) "
                 "VALUES (?,?,?,?,?,?,?,?,?,?)", row)
+        await asyncio.to_thread(c.apply)
     except Exception as e:  # noqa: BLE001
         print(f"[opnsense_sampler] write {host_id}#{service_idx} failed: {e}")
 

@@ -69,6 +69,14 @@ export default {
     }
   },
   async unlinkTelegram() {
+    if (!await this.confirmDialog({
+      title: this.t('profile.telegram.unlink_confirm_title'),
+      text: this.t('profile.telegram.unlink_confirm_text'),
+      confirmText: this.t('profile.telegram.unlink_button'),
+      confirmColor: this._cssVar('--danger'),
+    })) {
+      return;
+    }
     this.telegramLinkBusy = true;
     this.telegramLinkError = '';
     this.telegramLinkSuccess = '';

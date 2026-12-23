@@ -348,7 +348,7 @@ async def api_admin_stats_samples_prune_orphan(
 
 # noinspection PyTypeChecker,PyUnresolvedReferences
 @app.get("/api/admin/ai/dashboard")
-async def api_admin_ai_dashboard(
+def api_admin_ai_dashboard(
     hours: int = 24,
     *,
     _admin: AdminUser,
@@ -550,7 +550,7 @@ async def api_admin_ai_dashboard(
 
 
 @app.get("/api/admin/ai/jobs")
-async def api_admin_ai_jobs(
+def api_admin_ai_jobs(
     hours: int = 168,
     provider: str = "",
     status: str = "",

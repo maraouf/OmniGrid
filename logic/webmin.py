@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import asyncio
 import json as _json
+import math
 import time
 import re
 from typing import Optional
@@ -102,6 +103,7 @@ auth_cooldown_timer = _auth_cooldown_timer
 # CSRF) — it is NOT public-facing input. Defence-in-depth + CodeQL
 # suppression rationale lives in ``logic/url_safety.py``; the validator
 # below is the alias every probe module uses.
+from logic.tls import shared_context
 from logic.url_safety import is_safe_http_url as _validate_webmin_url
 
 # Plural → singular for _json_to_element's list wrapping. Webmin JSON
@@ -225,9 +227,12 @@ async def _session_login(
 def _num(v) -> float:
     """Coerce a value to float; ``0.0`` on failure."""
     try:
-        return float(v)
+        n = float(v)
     except (TypeError, ValueError):
         return 0.0
+    # One NaN or Infinity would otherwise raise in a later int() and lose
+    # the host's whole reading.
+    return n if math.isfinite(n) else 0.0
 
 
 def _strip_html(body: str) -> str:
@@ -431,10 +436,12 @@ def _parse_bytes(text: str) -> int:
     if not text:
         return 0
     s = text.strip().upper()
-    # Handle comma thousand-separators AND european comma-decimals by
-    # stripping only when there's a matching dot.
+    # A comma is a thousands separator when a dot is there too, or when
+    # exactly three digits follow it ("1,024 MB"); otherwise it is a
+    # European decimal comma ("10,5 GB").
     if "," in s and "." in s:
         s = s.replace(",", "")
+    s = re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", s)
     m = re.match(r"(?P<num>[\d.,]+)\s*(?P<unit>[KMGTPE])?I?B?", s)
     if not m:
         return 0
@@ -854,6 +861,11 @@ def _parse_uptime_s(raw) -> int:
     for pat, mult in patterns:
         for m in re.finditer(pat, s, re.IGNORECASE):
             total += int(m.group(1)) * mult
+    # The `uptime` command's own form: "3 days, 4:05" or just "4:05".
+    clock = re.search(r"(?<![\d:])(?P<h>\d{1,2}):(?P<m>\d{2})(?::(?P<s>\d{2}))?(?![\d:])", s)
+    if clock:
+        h, mi, sec = (int(clock.group(g) or 0) for g in ("h", "m", "s"))
+        total += h * 3600 + mi * 60 + sec
     return total
 
 
@@ -1338,7 +1350,7 @@ async def probe_webmin(
         # POST isn't short-circuited by a Basic header Miniserv doesn't
         # accept for the login endpoint itself.
         async with httpx.AsyncClient(
-            verify=verify_tls,
+            verify=await shared_context("http") if verify_tls else False,
             timeout=timeout,
             follow_redirects=True,
         ) as client:
