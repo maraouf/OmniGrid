@@ -2651,13 +2651,27 @@ async def do_restart_swarm_agent(op: Operation) -> None:
 
 
 # noinspection DuplicatedCode
+def _direct_node_named(hostname: str) -> Optional[dict]:
+    """The ``docker_nodes`` config of a node OmniGrid reaches directly, by the
+    name it has in ``nodes_info``; ``None`` for a node behind Portainer."""
+    from logic import docker_backend  # noqa: PLC0415
+    info = (gather.get_cache().get("nodes_info") or {}).get(hostname) or {}
+    if not docker_backend.is_direct(info):
+        return None
+    node = docker_backend.node_by_id(docker_backend.node_id_of(docker_backend.item_backend(info)) or "")
+    if node is None:
+        raise RuntimeError(f"Docker node '{hostname}' is no longer configured")
+    return node
+
+
 async def do_prune_node(op: Operation, hostname: str) -> dict:
-    """Run a ``docker system prune``-equivalent on a single Swarm node.
+    """Run a ``docker system prune``-equivalent on a single Docker node.
 
     Matches ``docker system prune -f --volumes``: stopped containers,
     dangling images (not ``-a``), unused networks, unused local volumes,
-    build cache. Targeted via ``X-PortainerAgent-Target`` so calls land
-    on the right worker's daemon.
+    build cache. A Swarm node is targeted via ``X-PortainerAgent-Target`` so
+    calls land on the right worker's daemon; a node OmniGrid reaches directly
+    has no Portainer agent, so it gets the same calls on its own connection.
 
     Returns the aggregated totals dict so the caller can surface it
     (response payload, toast, Apprise message).
@@ -2671,10 +2685,11 @@ async def do_prune_node(op: Operation, hostname: str) -> dict:
     try:
         op.log(f"Starting docker prune on node '{hostname}' "
                "(stopped containers, dangling images, unused networks + volumes, build cache)")
-        ep = f"/api/endpoints/{portainer.PORTAINER_ENDPOINT_ID}/docker"
-        h = portainer.headers(agent_target=hostname)
+        from logic import docker_direct  # noqa: PLC0415
+        node = _direct_node_named(hostname)
 
-        async with portainer.write_client(timeout=_portainer_op_timeout("medium")) as client:
+        async def _prune_all(post) -> None:
+            """Run every step; ``post(path)`` returns (status, JSON, text)."""
             async def _prune(path: str, label: str, counter_key):
                 """POST one of Docker's /prune endpoints. Log per step;
                 one failing sub-call (e.g. volumes/prune with nothing
@@ -2682,12 +2697,12 @@ async def do_prune_node(op: Operation, hostname: str) -> dict:
                 """
                 steps.append(label)
                 try:
-                    r = await client.post(f"{portainer.PORTAINER_URL}{path}", headers=h)
-                    if r.status_code >= 400:
-                        failed.append(f"{label} (HTTP {r.status_code})")
-                        op.log(f"{label}: HTTP {r.status_code} — {r.text[:200]}", "error")
+                    status, j, text = await post(path)
+                    if status >= 400:
+                        failed.append(f"{label} (HTTP {status})")
+                        op.log(f"{label}: HTTP {status} — {text[:200]}", "error")
                         return
-                    j = r.json() if r.content else {}
+                    j = j if isinstance(j, dict) else {}
                     deleted_list = (
                         j.get("ContainersDeleted")
                         or j.get("ImagesDeleted")
@@ -2701,22 +2716,37 @@ async def do_prune_node(op: Operation, hostname: str) -> dict:
                         totals[counter_key] += deleted
                     totals["space_reclaimed"] += reclaimed
                     op.log(f"{label}: removed {deleted}, reclaimed {reclaimed:,} B")
-                except (httpx.HTTPError, OSError, ValueError, KeyError) as prune_err:
+                except (httpx.HTTPError, docker_direct.DockerDirectError,
+                        OSError, ValueError, KeyError) as prune_err:
                     failed.append(f"{label} ({type(prune_err).__name__})")
                     op.log(f"{label}: {prune_err}", "error")
 
             # Order matches `docker system prune`: containers first (frees
             # their images), then images, networks, volumes, build cache.
-            await _prune(f"{ep}/containers/prune", "containers/prune", "containers")
-            # Dangling-only mirrors `docker system prune` (no `-a`). Filter
-            # expressed in Portainer's accepted form (same as Docker CLI).
+            await _prune("/containers/prune", "containers/prune", "containers")
+            # Dangling-only mirrors `docker system prune` (no `-a`): the
+            # filter is {"dangling":["true"]}, encoded because the direct
+            # connection puts the path on the wire as it is.
             await _prune(
-                f'{ep}/images/prune?filters={{"dangling":["true"]}}',
+                "/images/prune?filters=%7B%22dangling%22%3A%5B%22true%22%5D%7D",
                 "images/prune (dangling)", "images",
             )
-            await _prune(f"{ep}/networks/prune", "networks/prune", "networks")
-            await _prune(f"{ep}/volumes/prune", "volumes/prune (unused)", "volumes")
-            await _prune(f"{ep}/build/prune", "builder/prune", None)
+            await _prune("/networks/prune", "networks/prune", "networks")
+            await _prune("/volumes/prune", "volumes/prune (unused)", "volumes")
+            await _prune("/build/prune", "builder/prune", None)
+
+        if node is not None:
+            async with docker_direct.connect(node, timeout=_portainer_op_timeout("medium")) as cli:
+                await _prune_all(cli.post)
+        else:
+            base = f"{portainer.PORTAINER_URL}/api/endpoints/{portainer.PORTAINER_ENDPOINT_ID}/docker"
+            h = portainer.headers(agent_target=hostname)
+            async with portainer.write_client(timeout=_portainer_op_timeout("medium")) as client:
+                async def _post(path: str):
+                    r = await client.post(base + path, headers=h)
+                    return r.status_code, r.json() if r.content and r.status_code < 400 else {}, r.text
+
+                await _prune_all(_post)
 
         if len(failed) == len(steps):
             raise RuntimeError("Nothing was pruned, every step failed: " + ", ".join(failed))

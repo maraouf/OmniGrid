@@ -654,8 +654,8 @@ the `swarm_agent_restart_success` / `swarm_agent_restart_failure` notification e
 
 ### Per-node prune
 
-`POST /api/prune/node/{hostname}` runs `docker system prune` on the named Swarm node
-(target resolved via Portainer's task / node listing). Returns `{op_id}`; the
+`POST /api/prune/node/{hostname}` runs `docker system prune` on the named Docker node: a
+Swarm node through Portainer, a node OmniGrid reaches directly over its own connection. Returns `{op_id}`; the
 `prune_node` op writes a `history` row on completion. The schedule kinds `prune_node`
 (per-node) and `prune_all_nodes` (fan-out across every visible hostname) wrap this
 operation for cron-like usage — see [`scheduler.md`](scheduler.md).

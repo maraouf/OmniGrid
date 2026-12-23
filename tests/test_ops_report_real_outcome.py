@@ -119,6 +119,52 @@ assert go("slow", code=504) == 3                           # it may have run
 ''')
 
 
+def test_a_directly_reached_node_is_pruned_on_its_own_connection(tmp_path):
+    run_isolated(tmp_path, _OPS + r'''
+import json, urllib.parse
+import main
+from fastapi import BackgroundTasks
+from logic import docker_direct, gather
+used, sent = [], []
+class Cli:
+    fail = False
+    async def post(self, path, body=None):
+        used.append(path)
+        if self.fail: raise docker_direct.DockerDirectError("connection lost")
+        return 200, {"ContainersDeleted": ["a", "b"], "SpaceReclaimed": 10} if "containers" in path else {}, "{}"
+@contextlib.asynccontextmanager
+async def connect(node, *, timeout=None):
+    assert node["id"] == "x1"
+    yield Cli()
+def portainer_client(**_k): raise AssertionError("Portainer has no agent there")
+async def notify(*a, **k): sent.append((k["event"], k.get("metadata")))
+docker_direct.connect, portainer.write_client, ox.notify = connect, portainer_client, notify
+gather.load_docker_nodes_cfg = lambda: [{"id": "x1", "label": "nas"}]
+gather._cache.update(nodes={"id1": "n1"}, nodes_info={"n1": {"role": "worker", "backend": "portainer"},
+                                                      "nas": {"role": "standalone", "backend": "docker:x1"}})
+def prune():
+    op = ops.Operation("prune_node", "nas", "nas")
+    asyncio.run(ox.do_prune_node(op, "nas"))
+    return op
+assert prune().status == "success" and sent[-1][1]["containers"] == 2, sent
+assert [p.split("?")[0] for p in used] == ["/containers/prune", "/images/prune", "/networks/prune", "/volumes/prune", "/build/prune"]
+assert json.loads(urllib.parse.parse_qs(used[1].split("?")[1])["filters"][0]) == {"dangling": ["true"]}   # never every unused image
+Cli.fail = True
+assert prune().status == "error" and sent[-1][0] == "prune_failure", sent
+# The button's route used to refuse the node, which is not one of the Swarm's.
+from starlette.requests import Request
+req = Request({"type": "http", "headers": [], "method": "POST", "path": "/", "query_string": b""})
+bg = BackgroundTasks()
+asyncio.run(main.api_prune_node("nas", bg, req, None))
+assert len(bg.tasks) == 1
+try:
+    asyncio.run(main.api_prune_node("nosuch", bg, req, None))
+    raise SystemExit("an unknown node was accepted")
+except main.HTTPException as e:
+    assert e.status_code == 400
+''')
+
+
 def test_prune_everywhere_waits_for_a_prune_already_running(tmp_path):
     run_isolated(tmp_path, r'''
 from logic import gather, ops, schedules as s

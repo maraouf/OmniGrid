@@ -94,6 +94,7 @@ import time
 from typing import Optional
 from zoneinfo import ZoneInfo
 
+from logic import docker_backend
 from logic.ops import OP_TYPES
 
 
@@ -755,7 +756,7 @@ async def api_prune_node(
     hostname: str, bg: BackgroundTasks, request: Request,
     _admin: AdminUser,
 ):
-    """Run a Docker-system-prune equivalent on a specific Swarm node.
+    """Run a Docker-system-prune equivalent on a specific Docker node.
 
     Matches `docker system prune -f --volumes` — stopped containers,
     dangling images, unused networks + volumes, build cache. Same model
@@ -765,8 +766,10 @@ async def api_prune_node(
     # Light sanity on the hostname so we don't send garbage through to
     # Portainer's agent-target header. node_for_container validates against
     # the cache; do the same for explicit hostnames.
+    # `nodes` holds the Swarm nodes only; a direct one is in `nodes_info`.
     known = set(_cache.get("nodes", {}).values())
-    if known and hostname not in known:
+    if known and hostname not in known and not docker_backend.is_direct(
+            (_cache.get("nodes_info") or {}).get(hostname) or {}):
         raise HTTPException(status_code=400, detail=f"Unknown node: {hostname}")
     op = new_op(
         "prune_node", hostname, hostname,
