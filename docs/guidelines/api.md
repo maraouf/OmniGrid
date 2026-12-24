@@ -695,7 +695,8 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 ### Per-(provider, host) resume
 
 `POST /api/hosts/{id}/resume-sampling` clears WHOLE-host auto-pause markers (used by
-`host_metrics_sampler`'s permanent-fail window). Auto-pause from `record_provider_outcome`
+`host_metrics_sampler`'s permanent-fail window). Node-exporter is not probed while either the
+whole host or its `node_exporter` provider is paused, so clear both if both are set. Auto-pause from `record_provider_outcome`
 is keyed `<provider>:<host_id>`; clear ONE provider at a time:
 
 ```bash

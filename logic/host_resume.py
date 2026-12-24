@@ -16,7 +16,8 @@ Two scopes, matching the two web endpoints:
   "resume this host" request clears every pause layer rather than leaving
   provider chips stuck.
 * ``provider="<name>"`` — clears just that provider's row, leaving any
-  whole-host pause intact.
+  whole-host pause intact (for node-exporter it also restarts the whole-host
+  failure window, see ``restart_failure_window``).
 
 SCOPE BOUNDARY (deliberate, documented rather than hidden): the web routes
 ``/api/hosts/{id}/resume-sampling`` and ``/api/hosts/{id}/provider/{name}/resume``
@@ -34,6 +35,7 @@ first.
 """
 from __future__ import annotations
 
+import sqlite3
 import time
 from typing import Optional
 
@@ -57,6 +59,37 @@ def normalize_provider(value: Optional[str]) -> str:
     return v if v in RESUMABLE_PROVIDERS else ""
 
 
+def node_exporter_paused(host_id: str) -> bool:
+    """True when node-exporter must not be probed for this host: the whole
+    host is paused, or its node-exporter is. The one gate for every place
+    that probes a curated host's exporter (both samplers and the host page),
+    so none of them keeps going after the others stopped. A database error
+    reads as "not paused": a busy moment must not stop the whole fleet."""
+    try:
+        with db_conn() as c:
+            row = c.execute(
+                "SELECT 1 FROM host_failure_state WHERE host_id = ? "
+                "AND provider IN ('', 'node_exporter') AND paused = 1 LIMIT 1",
+                (host_id,),
+            ).fetchone()
+    except (sqlite3.Error, OSError):
+        return False
+    return row is not None
+
+
+def restart_failure_window(c, host_id: str, provider: str) -> None:
+    """Resuming node-exporter also forgets the host's running (not paused)
+    failure window. The window is fed by node-exporter failures alone and does
+    not move while the probe is paused, so its start is long past by then: one
+    more failure would pause the whole host at once. A whole-host pause stays."""
+    if provider == "node_exporter":
+        c.execute(
+            "DELETE FROM host_failure_state "
+            "WHERE host_id = ? AND provider = '' AND paused = 0",
+            (host_id,),
+        )
+
+
 def resume(host_id: str, provider: str = "", *, actor: str = "") -> dict:
     """Clear the auto-pause marker(s) for ``host_id``.
 
@@ -75,6 +108,7 @@ def resume(host_id: str, provider: str = "", *, actor: str = "") -> dict:
                     (host_id, provider),
                 )
                 cleared = cur.rowcount or 0
+                restart_failure_window(c, host_id, provider)
                 _log_event(c, host_id, provider, actor)
             else:
                 # Which per-provider rows exist BEFORE the delete, so each one

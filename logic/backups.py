@@ -16,9 +16,10 @@ What's NOT backed up:
   - VERSION.txt (server-owned, hand-managed)
 
 Restore flow:
-  1. Auto-snapshot the current state to auto-before-restore-<ts>.zip so
-     a bad restore is recoverable.
-  2. Extract the incoming zip to a temp dir; validate structure.
+  1. Extract the incoming zip to a temp dir; validate its structure and
+     its database, and refuse it if either is bad.
+  2. Auto-snapshot the current state to auto-before-restore-<ts>.zip so
+     an unwanted restore can be undone.
   3. Replace DB file + avatars dir atomically (best-effort — SQLite
      handles concurrent read access fine because each db_conn() opens
      a fresh handle; any in-flight write would surface as an exception
@@ -256,8 +257,11 @@ def _validate_zip_entries(path: str) -> None:
     metadata.json). Reject anything unexpected — refuse to extract a
     backup we don't recognise.
     """
-    with zipfile.ZipFile(path) as z:
-        names = z.namelist()
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = z.namelist()
+    except zipfile.BadZipFile as e:
+        raise ValueError(str(e))
     # Path-traversal guard.
     for n in names:
         if n.startswith("/") or ".." in Path(n).parts:
@@ -273,11 +277,29 @@ def _validate_zip_entries(path: str) -> None:
         raise ValueError(f"backup contains unexpected entries: {bad[:5]}")
 
 
+def _check_backup_db(path: str) -> None:
+    """Refuse a database that must not replace the live one: SQLite copies an
+    empty, damaged or foreign file over it just as readily as a good one."""
+    try:
+        c = sqlite3.connect(path)
+        try:
+            tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            verdict = c.execute("PRAGMA quick_check(1)").fetchone()[0]
+        finally:
+            c.close()
+    except sqlite3.DatabaseError as e:
+        raise ValueError(f"the database in this backup is damaged ({e})")
+    if verdict != "ok":
+        raise ValueError("the database in this backup is damaged")
+    if not {"settings", "users"} <= tables:
+        raise ValueError("the database in this backup is not an OmniGrid database")
+
+
 def restore_from_file(path: str) -> dict:
     """Restore the DB + avatars from a zip file on disk.
 
-    Before touching anything, this takes an auto-snapshot of the current
-    state so a failed/unwanted restore can be rolled back. The auto-snapshot
+    Before touching anything, this checks the backup's database and takes an
+    auto-snapshot of the current state so an unwanted restore can be undone. The auto-snapshot
     is itself a regular backup file and shows up in list_backups().
 
     Returns {restored_from: name, safety_snapshot: name_or_none, avatar_count}.
@@ -324,17 +346,7 @@ def restore_from_file(path: str) -> dict:
         # `_validate_zip_entries`'s tolerant shape check.
         print(f"[backups] WARN: schema_head pre-check skipped: {e}")
 
-    # 1) Safety snapshot of current state — silently continue if it fails
-    #  (e.g. brand-new install with almost nothing to snapshot). A restore
-    #  that can't take a safety snapshot is still better than no restore.
-    safety = None
-    try:
-        safety_meta = create_backup(prefix="auto-before-restore")
-        safety = safety_meta["name"]
-    except (OSError, sqlite3.Error, RuntimeError, zipfile.BadZipFile) as e:
-        print(f"[backups] WARN: couldn't take safety snapshot: {e}")
-
-    # 2) Extract to a temp dir.
+    # 1) Extract to a temp dir.
     #  Beside the database, not in /tmp: in the container that is another
     #  filesystem, and a directory can't be renamed across two.
     if DB_PATH is None:
@@ -352,6 +364,17 @@ def restore_from_file(path: str) -> dict:
 
         new_db = os.path.join(tmp, "omnigrid.db")
         new_avatars = os.path.join(tmp, "avatars")
+        _check_backup_db(new_db)
+
+        # 2) Safety snapshot of current state — silently continue if it fails
+        #  (e.g. brand-new install with almost nothing to snapshot). A restore
+        #  that can't take a safety snapshot is still better than no restore.
+        safety = None
+        try:
+            safety_meta = create_backup(prefix="auto-before-restore")
+            safety = safety_meta["name"]
+        except (OSError, sqlite3.Error, RuntimeError, zipfile.BadZipFile) as e:
+            print(f"[backups] WARN: couldn't take safety snapshot: {e}")
 
         # 3) Copy the backup INTO the live database, as one transaction.
         #  Replacing the file instead leaves the old write-ahead log beside

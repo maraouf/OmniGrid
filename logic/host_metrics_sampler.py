@@ -67,6 +67,7 @@ from logic import node_exporter as _ne  # noqa: E402
 from logic import tuning  # noqa: E402
 from logic.tuning import Tunable  # noqa: E402
 from logic.db import WriteBatch, db_conn  # noqa: E402
+from logic.host_resume import node_exporter_paused  # noqa: E402
 
 # Sanity bounds — same values, same rationale as host_net_sampler.
 _MIN_DELTA_SECONDS = 60
@@ -831,7 +832,7 @@ def _record_failure_db(
 # probes + background tasks.
 async def record_provider_outcome(
     host_id: str, provider: str, ok: bool,
-    *, error: str = "", round_threshold: int = 0,
+    *, error: str = "", round_threshold: Optional[int] = None,
 ) -> None:
     """Unified outcome recorder — accepts BOTH per-(provider, host) AND
     whole-host shapes.
@@ -869,7 +870,9 @@ async def record_provider_outcome(
     On failure: increments the consecutive-failure counter; flips the
     ``paused`` flag when ``round_threshold > 0`` and the count reaches
     threshold. ``round_threshold == 0`` disables auto-pause (only
-    records the failure for diagnostic surface). Failure does NOT
+    records the failure for diagnostic surface). Leaving it out means
+    the time window (``tuning_host_permanent_fail_window_seconds``) for
+    a whole-host row and "never pause" for a provider row. Failure does NOT
     touch last_ok_ts — the operator wants to see when the LAST good
     probe was, not when the most recent attempt happened.
 
@@ -941,6 +944,8 @@ async def record_provider_outcome(
         if await asyncio.to_thread(_record_ok_db, host_id, provider):
             _publish_failure_cleared(host_id, provider)
     else:
+        if provider and round_threshold is None:
+            round_threshold = 0
         await _record_failure(  # audit: bare-failure-ok
             host_id, time.time(), error,
             round_threshold=round_threshold,
@@ -1063,6 +1068,20 @@ def _record_ok_db(host_id: str, provider: str) -> bool:
     return had_row
 
 
+async def _record_ne_failure(host_id: str, error: str) -> None:
+    """Record one failed node-exporter probe: the node-exporter row first, then
+    — unless that just paused it — the whole-host window. One dead exporter
+    gives one pause and one notification, whichever limit is reached first."""
+    try:
+        rounds = tuning.tuning_int(Tunable.NODE_EXPORTER_FAILURE_PAUSE_ROUNDS)
+    except (KeyError, ValueError, TypeError):
+        rounds = 0
+    await record_provider_outcome(
+        host_id, "node_exporter", False, error=error, round_threshold=rounds)
+    if not node_exporter_paused(host_id):
+        await record_provider_outcome(host_id, "", False, error=error)
+
+
 async def _probe_one(
     client: httpx.AsyncClient,
     host: dict,
@@ -1090,10 +1109,9 @@ async def _probe_one(
     async with sem:
         hid = host["id"]
         ne_url = host["ne_url"]
-        # Permanent-fail short-circuit. Paused hosts skip the
-        # probe entirely until the operator resumes via the API.
-        state = _get_failure_state(hid)
-        if state and state["paused"]:
+        # Paused hosts skip the probe entirely until the operator
+        # resumes — whether the whole host or its node-exporter is paused.
+        if node_exporter_paused(hid):
             return None
         # DNS-failure short-circuit — when the boot DNS check (or a
         # previous probe attempt) caught the ne_url's hostname as
@@ -1123,24 +1141,7 @@ async def _probe_one(
             raise
         except Exception as e: # noqa: BLE001
             print(f"[host_metrics_sampler] {hid!r} target={ne_url} probe error: {e}")
-            # Unified outcome — TWO writes via ONE state machine: the
-            # whole-host bare-key row (provider="") + the per-(provider,
-            # host) prefixed row. Pre-fix this was a bare `_record_failure`
-            # for the whole-host path PLUS a separate `record_provider_outcome`
-            # for the per-provider path. Now both shapes route through
-            # `record_provider_outcome` so any future state-machine fix
-            # (auto-pause threshold change, SSE event emission, etc.)
-            # lands once instead of risking divergence.
-            await record_provider_outcome(hid, "", False, error=str(e))
-            try:
-                await record_provider_outcome(
-                    hid, "node_exporter", False,
-                    error=str(e),
-                    round_threshold=tuning.tuning_int(
-                        Tunable.NODE_EXPORTER_FAILURE_PAUSE_ROUNDS),
-                )
-            except (KeyError, ValueError, TypeError):
-                pass
+            await _record_ne_failure(hid, str(e))
             return None
         if stats.get("exporter_error"):
             err = stats["exporter_error"]
@@ -1150,16 +1151,7 @@ async def _probe_one(
             # what actually gets hit).
             print(f"[host_metrics_sampler] {hid!r} target={ne_url} "
                   f"exporter_error: {err}")
-            await record_provider_outcome(hid, "", False, error=str(err))
-            try:
-                await record_provider_outcome(
-                    hid, "node_exporter", False,
-                    error=str(err),
-                    round_threshold=tuning.tuning_int(
-                        Tunable.NODE_EXPORTER_FAILURE_PAUSE_ROUNDS),
-                )
-            except (KeyError, ValueError, TypeError):
-                pass
+            await _record_ne_failure(hid, str(err))
             return None
 
         prev = _last_counters.get(hid)

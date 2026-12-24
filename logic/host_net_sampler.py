@@ -37,7 +37,6 @@ own independent probe. Merging them would muddy both APIs.
 from __future__ import annotations
 
 import asyncio
-import sqlite3
 import time
 from typing import Any, Optional
 
@@ -47,6 +46,7 @@ from logic import node_exporter as _ne
 from logic import tuning
 from logic.tuning import Tunable
 from logic.db import WriteBatch, db_conn, prune_rows_older_than
+from logic.host_resume import node_exporter_paused
 from logic.sampler_loop import lifespan_sampler_loop
 
 # Sanity bounds for accepting a counter delta as a valid rate.
@@ -116,29 +116,6 @@ _failure_streak: dict[str, dict[str, Any]] = {}
 _FAILURE_VERBOSE_THRESHOLD = 2
 
 
-def _is_paused(host_id: str) -> bool:
-    """Read host_failure_state.paused for a host. True iff the host has
-    been auto-paused by host_metrics_sampler's permanent-fail tracker
-    . Same short-circuit host_metrics_sampler uses on its own
-    _probe_one — without this, the net sampler keeps slamming a dead
-    NE endpoint long after the metrics sampler has stopped, and the
-    operator sees the [host_net_sampler] error spam they thought they
-    silenced. Defensive: any DB error returns False so we don't
-    accidentally suppress polling for ALL hosts on a transient SQLite
-    BUSY.
-    """
-    try:
-        with db_conn() as c:
-            r = c.execute(
-                "SELECT paused FROM host_failure_state "
-                "WHERE host_id = ? AND provider = ''",
-                (host_id,),
-            ).fetchone()
-    except (sqlite3.Error, OSError):
-        return False
-    return bool(r and r[0])
-
-
 def _sanity_ok(delta_seconds: float, delta_rx: int, delta_tx: int) -> bool:
     """Return True iff the delta pair should be stored as a rate."""
     if not (_MIN_DELTA_SECONDS <= delta_seconds <= _MAX_DELTA_SECONDS):
@@ -158,7 +135,7 @@ async def _probe_one(client: httpx.AsyncClient, host: dict) -> None:
     # the probe entirely until the operator resumes via the API. Without
     # this, the net sampler keeps emitting [host_net_sampler] error
     # lines for hosts the operator already silenced.
-    if _is_paused(hid):
+    if node_exporter_paused(hid):
         return
     now = time.time()
     # Per-use read so Admin → Config edits to the NE probe timeout

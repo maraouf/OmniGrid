@@ -2645,6 +2645,7 @@ async def api_hosts_provider_resume(
     provider = (provider or "").strip().lower()
     if provider not in _PROVIDER_AUTO_PAUSE_NAMES:
         raise HTTPException(400, f"Unsupported provider: {provider}")
+    from logic import host_resume as _host_resume  # noqa: PLC0415
     curated = _load_hosts_config()
     h = next((x for x in curated if x.get("id") == host_id), None)
     if h is None:
@@ -2657,6 +2658,7 @@ async def api_hosts_provider_resume(
                 (host_id, provider),
             )
             cleared = cur.rowcount or 0
+            _host_resume.restart_failure_window(c, host_id, provider)
             # Append-only transition log so the host-drawer Timeline
             # surfaces this manual-resume event. Mirrors the whole-host
             # resume endpoint's logic; actor=username distinguishes from

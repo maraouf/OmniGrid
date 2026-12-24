@@ -119,6 +119,7 @@ from main import (  # noqa: E402,F401  — re-imports for IDE static-analysis
 from logic.host_metrics_sampler import (  # noqa: E402
     record_provider_outcome as _record_provider_outcome,
 )
+from logic.host_resume import node_exporter_paused as _node_exporter_paused  # noqa: E402
 # `_clean_host_services` lives in main_pkg.hosts_routes — same chain-
 # order problem as `_load_hosts_config` below: top-level import would
 # trigger hosts_routes' tail chain and 404 every apps_routes decorator
@@ -1491,8 +1492,8 @@ async def _merge_one_host(h: dict, state: dict, *, force: bool = False,
     # Node-exporter (per-host probe).
     # operator-tunable timeout via `tuning_node_exporter_probe_timeout_seconds`.
     if "node_exporter" in active and h.get("ne_url"):
-        # Per-(node_exporter, host) auto-pause short-circuit.
-        if not _is_provider_paused(h["id"], "node_exporter"):
+        # Auto-pause short-circuit, shared with the two samplers.
+        if not _node_exporter_paused(h["id"]):
             _ne_timeout = tuning.tuning_int(Tunable.NODE_EXPORTER_PROBE_TIMEOUT_SECONDS)
             _ne_pause_rounds = tuning.tuning_int(Tunable.NODE_EXPORTER_FAILURE_PAUSE_ROUNDS)
             # Per-provider probing SSE event — NE has no per-host
