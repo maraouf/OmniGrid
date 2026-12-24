@@ -47,6 +47,7 @@ from typing import Any, Optional
 import httpx
 
 from logic.apps._common import (
+    AppClient, AppReadError, pick_named, read_json,
     cache_key, fetch_gate, peek_cache, resolve_base_url, resolve_cache_ttl)
 from logic.coerce import as_dict, as_list, safe_int
 from logic.tuning import Tunable as _Tunable
@@ -345,8 +346,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, *,
     verify = bool(pay.get("verify_tls")) if "verify_tls" in pay else _verify(chip)
     url = base + _API + "/system/info"
     try:
-        async with httpx.AsyncClient(verify=verify, timeout=10.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=verify, timeout=10.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(url, headers=_hdr(token))
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "detail": f"{type(e).__name__}: {e}", "status": 0}
@@ -386,8 +387,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
     if hit is not None:
         return hit
     try:
-        async with httpx.AsyncClient(verify=_verify(chip), timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=_verify(chip), timeout=20.0,
+                             follow_redirects=True) as cli:
             info, projs_body = await asyncio.gather(
                 _get(cli, base + _API + "/system/info", token),
                 _get(cli, base + _API + "/projects", token),
@@ -532,19 +533,37 @@ def _attach_items(out: dict, items: list, count_i18n: str) -> dict:
 
 
 # noinspection DuplicatedCode
-async def _all_jobs(cli: "httpx.AsyncClient", base: str, token: str) -> list:
-    """Every job across the console's projects (capped). Each row carries its
-    project + group so the skills can label + resolve by name."""
-    projs = await _get(cli, base + _API + "/projects", token)
+async def _per_project(cli: "httpx.AsyncClient", base: str, token: str,
+                       path: str) -> "tuple[list, str]":
+    """``GET /project/<name>/<path>`` for every project (capped): the bodies that
+    could be read, and a note naming how many couldn't. Raises ``AppReadError``
+    when the projects, or all of their lists, can't be read, so a refused token
+    isn't shown as "nothing there"."""
+    projs = read_json(await cli.get(base + _API + "/projects", headers=_hdr(token)))
     names = [str(p.get("name") or "").strip()
-             for p in as_list(projs) if isinstance(p, dict) and p.get("name")]
-    nested = await asyncio.gather(*[
-        _get(cli, base + _API + f"/project/{p}/jobs", token) for p in names[:_MAX_PROJECTS]
-    ]) if names else []
-    jobs: list = []
-    for body in nested:
-        jobs.extend(j for j in as_list(body) if isinstance(j, dict))
-    return jobs
+             for p in as_list(projs) if isinstance(p, dict) and p.get("name")][:_MAX_PROJECTS]
+    replies = await asyncio.gather(*[
+        cli.get(base + _API + f"/project/{name}/{path}", headers=_hdr(token))
+        for name in names])
+    bodies: list = []
+    failure: Optional[AppReadError] = None
+    for reply in replies:
+        try:
+            bodies.append(read_json(reply))
+        except AppReadError as e:
+            failure = e
+    if failure is not None and not bodies:
+        raise failure
+    missed = len(names) - len(bodies)
+    return bodies, (f" ({missed} of {len(names)} projects couldn't be read.)" if missed else "")
+
+
+async def _all_jobs(cli: "httpx.AsyncClient", base: str, token: str) -> "tuple[list, str]":
+    """Every job across the console's projects (capped), and the note about
+    projects that couldn't be read. Each row carries its project + group so the
+    skills can label + resolve by name."""
+    bodies, note = await _per_project(cli, base, token, "jobs")
+    return [j for body in bodies for j in as_list(body) if isinstance(j, dict)], note
 
 
 async def run_skill(skill_id: str, host_row: dict, chip: dict, *,
@@ -629,13 +648,13 @@ async def _jobs_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[rundeck] INFO rundeck_jobs host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=_verify(chip), timeout=20.0,
-                                     follow_redirects=True) as cli:
-            jobs = await _all_jobs(cli, base, token)
+        async with AppClient(verify=_verify(chip), timeout=20.0,
+                             follow_redirects=True) as cli:
+            jobs, note = await _all_jobs(cli, base, token)
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0, "detail": f"fetch failed: {type(e).__name__}: {e}"}
     if not jobs:
-        return {"ok": True, "status": 200, "detail": "⚙️ No Rundeck jobs found."}
+        return {"ok": True, "status": 200, "detail": "⚙️ No Rundeck jobs found." + note}
     jobs.sort(key=lambda job: (str(job.get("project") or "").lower(),
                                str(job.get("group") or "").lower(),
                                str(job.get("name") or "").lower()))
@@ -681,22 +700,16 @@ async def _running_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[rundeck] INFO rundeck_running host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=_verify(chip), timeout=20.0,
-                                     follow_redirects=True) as cli:
-            projs = await _get(cli, base + _API + "/projects", token)
-            names = [str(p.get("name") or "").strip()
-                     for p in as_list(projs) if isinstance(p, dict) and p.get("name")]
-            nested = await asyncio.gather(*[
-                _get(cli, base + _API + f"/project/{p}/executions/running", token)
-                for p in names[:_MAX_PROJECTS]
-            ]) if names else []
+        async with AppClient(verify=_verify(chip), timeout=20.0,
+                             follow_redirects=True) as cli:
+            nested, note = await _per_project(cli, base, token, "executions/running")
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0, "detail": f"fetch failed: {type(e).__name__}: {e}"}
     execs: list = []
     for body in nested:
         execs.extend(e for e in as_list(as_dict(body).get("executions")) if isinstance(e, dict))
     if not execs:
-        return {"ok": True, "status": 200, "detail": "▶️ No Rundeck executions running."}
+        return {"ok": True, "status": 200, "detail": "▶️ No Rundeck executions running." + note}
     items: list = []
     lines: list = []
     for e in execs[:_MAX_ROWS]:
@@ -760,15 +773,9 @@ async def _executions_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[rundeck] INFO rundeck_executions host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=_verify(chip), timeout=20.0,
-                                     follow_redirects=True) as cli:
-            projs = await _get(cli, base + _API + "/projects", token)
-            names = [str(p.get("name") or "").strip()
-                     for p in as_list(projs) if isinstance(p, dict) and p.get("name")]
-            nested = await asyncio.gather(*[
-                _get(cli, base + _API + f"/project/{p}/executions?max=10", token)
-                for p in names[:_MAX_PROJECTS]
-            ]) if names else []
+        async with AppClient(verify=_verify(chip), timeout=20.0,
+                             follow_redirects=True) as cli:
+            nested, note = await _per_project(cli, base, token, "executions?max=10")
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0, "detail": f"fetch failed: {type(e).__name__}: {e}"}
     execs: list = []
@@ -776,7 +783,7 @@ async def _executions_skill(host_row: dict, chip: dict, *,
         execs.extend(e for e in as_list(as_dict(body).get("executions"))
                      if isinstance(e, dict))
     if not execs:
-        return {"ok": True, "status": 200, "detail": "📜 No recent Rundeck executions."}
+        return {"ok": True, "status": 200, "detail": "📜 No recent Rundeck executions." + note}
     execs.sort(key=_exec_started_ms, reverse=True)
     items: list = []
     lines: list = []
@@ -826,31 +833,20 @@ async def _run_job_skill(host_row: dict, chip: dict, *,
     token, base, err = _resolve_skill_target(host_row, chip)
     if err:
         return err
-    needle_l = needle.lower()
     print(f"[rundeck] INFO rundeck_run_job host={host_id} target={needle!r}")
     try:
-        async with httpx.AsyncClient(verify=_verify(chip), timeout=20.0,
-                                     follow_redirects=True) as cli:
-            jobs = await _all_jobs(cli, base, token)
-            match_id = ""
-            match_name = ""
-            for j in jobs:
-                jid = str(j.get("id") or "").strip()
-                jname = str(j.get("name") or "").strip()
-                # Exact job-ID match first (the per-row ▶ Run-now button passes
-                # the id — unambiguous); then exact name; then substring (the
-                # AI / Telegram free-text path passes a name).
-                if jid and jid == needle:
-                    match_id, match_name = jid, jname
-                    break
-                if jname.lower() == needle_l:
-                    match_id, match_name = jid, jname
-                    break
-                if not match_id and needle_l in jname.lower():
-                    match_id, match_name = jid, jname
-            if not match_id:
-                return {"ok": False, "status": 404,
-                        "detail": f"no Rundeck job matched \"{needle}\""}
+        async with AppClient(verify=_verify(chip), timeout=20.0,
+                             follow_redirects=True) as cli:
+            jobs, note = await _all_jobs(cli, base, token)
+            job, no_match = pick_named(
+                jobs, needle, what="Rundeck job", names=lambda j: j.get("name"),
+                ids=lambda j: j.get("id"),
+                label=lambda j: f"{j.get('project') or '?'} / {j.get('name') or '?'}")
+            if job is None:
+                assert no_match is not None
+                return {**no_match, "detail": no_match["detail"] + note}
+            match_id = str(job.get("id") or "").strip()
+            match_name = str(job.get("name") or "").strip()
             ar = await cli.post(base + _API + f"/job/{match_id}/run",
                                 headers=_hdr(token))
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
@@ -885,8 +881,8 @@ async def _abort_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[rundeck] INFO rundeck_abort host={host_id} execution={eid!r}")
     try:
-        async with httpx.AsyncClient(verify=_verify(chip), timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=_verify(chip), timeout=20.0,
+                             follow_redirects=True) as cli:
             ar = await cli.post(base + _API + f"/execution/{eid}/abort",
                                 headers=_hdr(token))
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
@@ -925,8 +921,8 @@ async def _retry_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[rundeck] INFO rundeck_retry host={host_id} execution={eid!r}")
     try:
-        async with httpx.AsyncClient(verify=_verify(chip), timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=_verify(chip), timeout=20.0,
+                             follow_redirects=True) as cli:
             ar = await cli.post(base + _API_RETRY + f"/execution/{eid}/retry",
                                 headers=_hdr(token))
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001

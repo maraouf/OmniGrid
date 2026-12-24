@@ -62,6 +62,7 @@ import httpx
 from logic.external_urls import ExternalURL
 
 from logic.apps._common import (
+    AppClient,
     cache_key, peek_cache, resolve_base_url, resolve_cache_ttl, resolve_credential_target)
 from logic.coerce import as_dict, as_list, safe_int
 
@@ -159,8 +160,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, **_kw)
     if err:
         return err
     try:
-        async with httpx.AsyncClient(verify=False, timeout=10.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=10.0,
+                             follow_redirects=True) as cli:
             stats = await _call(cli, base, key, "stats")
             version = await _fetch_version(cli, base, key)
     except RuntimeError as e:
@@ -349,8 +350,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
     if cached and not force and (now - cached[0]) < ttl:
         return cached[1]
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             stats = await _call(cli, base, api_key, "stats")
             # Server roster — best-effort (an empty / odd /health never fails).
             servers: list = []
@@ -682,8 +683,8 @@ async def _streams_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[tracearr] INFO tracearr_streams host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             data = await _call(cli, base, api_key, "streams")
     except RuntimeError as e:
         return {"ok": False, "status": 0, "detail": str(e)}
@@ -761,8 +762,8 @@ async def _terminate_skill(host_row: dict, chip: dict, *,
     url = base.rstrip("/") + _PUB + f"/streams/{quote(sid, safe='')}/terminate"
     print(f"[tracearr] INFO tracearr_terminate host={host_id} session={sid}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             r = await cli.post(url, headers=_headers(api_key),
                                json={"reason": "Stopped from OmniGrid"})
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
@@ -785,8 +786,8 @@ async def _servers_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[tracearr] INFO tracearr_servers host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             health = await _call(cli, base, api_key, "health")
     except RuntimeError as e:
         return {"ok": False, "status": 0, "detail": str(e)}
@@ -818,8 +819,8 @@ async def _violations_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[tracearr] INFO tracearr_violations host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             data = await _call(cli, base, api_key, "violations", pageSize=15)
     except RuntimeError as e:
         return {"ok": False, "status": 0, "detail": str(e)}

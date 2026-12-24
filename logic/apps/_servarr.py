@@ -30,7 +30,7 @@ from typing import Any, Optional
 
 import httpx
 
-from logic.apps._common import resolve_base_url, resolve_credential_target
+from logic.apps._common import AppClient, pick_named, read_json, resolve_base_url, resolve_credential_target
 from logic.coerce import safe_float, safe_int
 from logic.external_urls import ExternalURL
 
@@ -392,6 +392,33 @@ def fmt_release_date(when: Any, actor_username: Optional[str] = None) -> str:
         return s
 
 
+def pick_title(items: Any, query: str, *, what: str, id_field: str,
+               title_field: str = "title") -> "tuple[Optional[dict], Optional[dict]]":
+    """The library entry an action is about; see ``_common.pick_named``. A title
+    can be a number ("1917"), so the title is tried before the id."""
+    def show(row: dict) -> str:
+        title = str(row.get(title_field) or "?")
+        return title if title.endswith(")") else title + year_suffix(row.get("year"))
+
+    return pick_named(items, query, what=what, label=show, name_before_id=True,
+                      names=lambda r: r.get(title_field),
+                      ids=lambda r: r.get(id_field),
+                      year=lambda r: r.get("year"))
+
+
+async def lookup_first(cli: "httpx.AsyncClient", url: str, key: str, term: str, *,
+                       id_field: str, exact_title: str = "") -> Optional[dict]:
+    """The best hit of a title search, or ``None`` when there is none. With
+    ``exact_title`` only a hit with that very title counts. A search the app
+    refused raises ``AppReadError``: that isn't "no such title"."""
+    rows = read_json(await cli.get(url, headers=headers(key), params={"term": term}))
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, dict) and row.get(id_field) and (
+                not exact_title or norm_title(row.get("title")) == norm_title(exact_title)):
+            return row
+    return None
+
+
 def norm_title(s: Any) -> str:
     """Normalise a title / query for matching: lowercase, strip a trailing
     ``" (YYYY)"`` year suffix (the apps + our own replies append it, but the
@@ -404,33 +431,21 @@ def norm_title(s: Any) -> str:
 
 
 def find_in_library_titled(items: Any, query: str, id_field: str) -> Optional[dict]:
-    """Find an item in a library list by numeric ``id_field`` (``tmdbId`` /
-    ``tvdbId``), then normalised-exact ``title``, then BIDIRECTIONAL title
-    substring (so ``"Title (2019)"`` matches a stored ``"Title"`` and a partial
-    query still hits). Radarr + Sonarr shape — Lidarr / Readarr match a STRING
-    foreign id + a name field, so they keep their own finder. Returns the item
-    dict or ``None``."""
-    if not isinstance(items, list):
-        return None
-    raw = (query or "").strip()
-    q = norm_title(raw)
-    if not q:
-        return None
-    if raw.isdigit():
-        tid = int(raw)
-        for m in items:
-            if isinstance(m, dict) and safe_int(m.get(id_field)) == tid:
-                return m
-    for m in items:
-        if isinstance(m, dict) and norm_title(m.get("title")) == q:
-            return m
-    for m in items:
-        if not isinstance(m, dict):
-            continue
-        t = norm_title(m.get("title"))
-        if t and (q in t or t in q):
-            return m
-    return None
+    """Look a title up, for questions and searches: the entry ``pick_title``
+    would choose, else the first one whose title has a word starting with the
+    query. Never for an action that removes something. Radarr + Sonarr shape;
+    Lidarr / Readarr have their own field names."""
+    return find_loosely(items, query, id_field=id_field, title_field="title")
+
+
+def find_loosely(items: Any, query: str, *, id_field: str, title_field: str) -> Optional[dict]:
+    """``find_in_library_titled`` for any title / id field."""
+    row, _ = pick_title(items, query, what="title", id_field=id_field, title_field=title_field)
+    if row is not None or not isinstance(items, list):
+        return row
+    q = norm_title(query)
+    return next((m for m in items if isinstance(m, dict) and q
+                 and f" {q}" in f" {norm_title(m.get(title_field))}"), None)
 
 
 def resolve_skill_target(host_row: dict, chip: dict,
@@ -462,8 +477,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, *,
         return err
     url = base + f"/api/{api_version}/system/status"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=10.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=10.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(url, headers=headers(key))
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "detail": f"{type(e).__name__}: {e}", "status": 0}
@@ -492,8 +507,8 @@ async def command_skill(host_row: dict, chip: dict, *, command: str,
         return err
     print(f"[{tag}] INFO command host={host_id} name={command!r}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             r = await cli.post(base + f"/api/{api_version}/command",
                                headers=headers(api_key), json={"name": command})
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
@@ -545,8 +560,8 @@ async def check_update_skill(host_row: dict, chip: dict, *, app_label: str,
         return err
     print(f"[{tag}] INFO check_update host={host_id}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             current = await fetch_version(cli, base, api_key, api_version)
             r = await cli.get(base + f"/api/{api_version}/update",
                               headers=headers(api_key))
@@ -674,8 +689,8 @@ async def fetch_calendar(host_row: dict, chip: dict, *, api_version: str,
     if extra_params:
         params.update(extra_params)
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + f"/api/{api_version}/calendar",
                               headers=headers(api_key), params=params)
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
@@ -708,8 +723,8 @@ async def queue_delete_skill(host_row: dict, chip: dict, *, arg: Optional[str],
         return err
     print(f"[{tag}] INFO queue_delete host={host_id} id={qid}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             r = await cli.delete(base + f"/api/{api_version}/queue/{qid}",
                                  headers=headers(api_key),
                                  params={"removeFromClient": "true", "blocklist": "false"})
@@ -762,8 +777,8 @@ async def fetch_today_activity(host_row: dict, chip: dict, *,
         return 0, 0
     start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + f"/api/{api_version}/history/since",
                               headers=headers(api_key),
                               params={"date": start.strftime("%Y-%m-%dT%H:%M:%SZ")})
@@ -819,8 +834,8 @@ async def queue_blocklist_search_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[{tag}] INFO queue_blocklist_search host={host_id} qid={qid} pid={pid or '?'}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=25.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=25.0,
+                             follow_redirects=True) as cli:
             # Resolve the parent id from the live queue when the button didn't
             # carry it (AI/Telegram path).
             if not pid.isdigit():

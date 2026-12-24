@@ -113,6 +113,7 @@ import httpx
 from logic.cooldown import Cooldown as _Cooldown
 from logic.external_urls import ExternalURL
 from logic.settings_keys import Settings
+from logic.writes import run_write
 
 # ----------------------------------------------------------------------------
 # Telegram Bot API base + long-poll defaults — operator-tunable
@@ -236,6 +237,31 @@ def _outbound_chat_ids() -> list[str]:
 # scheduler-fired outbound paths where we want the primary destination).
 # `ContextVar` is imported at the top of the file (stdlib, no requirements.txt entry).
 _inbound_chat_id: ContextVar[str] = ContextVar("_inbound_chat_id", default="")
+# The forum topic that message was written in, 0 when it wasn't in one.
+_inbound_topic_id: ContextVar[int] = ContextVar("_inbound_topic_id", default=0)
+
+
+def _set_inbound(message: dict) -> None:
+    """Remember where a message came from, so every reply goes back there."""
+    chat = (message.get("chat") or {}).get("id")
+    if chat is None:
+        return
+    _inbound_chat_id.set(str(chat))
+    topic = message.get("message_thread_id") if message.get("is_topic_message") else None
+    _inbound_topic_id.set(topic if isinstance(topic, int) else 0)
+
+
+def _reply_topic() -> Optional[int]:
+    """The forum topic a reply belongs in. The configured topic exists only in
+    the main chat: sent to any other, Telegram refuses the message."""
+    if _inbound_chat_id.get():
+        return _inbound_topic_id.get() or None
+    from logic.db import get_setting
+    raw = (get_setting(Settings.TELEGRAM_THREAD_ID) or "").strip()
+    try:
+        return int(raw) if raw else None
+    except ValueError:
+        return None
 
 
 def _reply_destination() -> str:
@@ -286,6 +312,27 @@ def _destructive_confirm_text(confirm_command: str, action_phrase: str) -> str:
         f"<i>(Or enable 'Allow destructive Telegram commands' in "
         f"Admin → Notifications → Telegram to skip this step.)</i>"
     )
+
+
+# Telegram keeps what was written while OmniGrid was down and hands it over at
+# the next start. A reboot asked for two hours ago must not happen then.
+_LATE_AFTER_SECONDS = 600
+
+
+def _sent_long_ago(msg: dict) -> bool:
+    """True when a message waited too long to be acted on without asking again."""
+    import time as _time
+    sent = msg.get("date")
+    return isinstance(sent, (int, float)) and _time.time() - sent > _LATE_AFTER_SECONDS
+
+
+def _names_host(host: dict, target: str) -> bool:
+    """True when ``target`` is one of the host's own names in full, not a part
+    of one or something looked up in the asset list."""
+    want = (target or "").strip().lower()
+    return bool(want) and want in {
+        str(host.get(k) or "").strip().lower()
+        for k in ("id", "label", "address", "snmp_name", "beszel_name", "pulse_name", "webmin_name")}
 
 
 def _authorized_user_ids() -> set[int]:
@@ -375,20 +422,16 @@ async def _telegram_post(
             json=payload, timeout=timeout,
         )
         if r.status_code != 200:
+            # Telegram's own `description` ("message is too long", "can't parse
+            # entities"), or the raw body when the answer isn't its usual JSON.
+            try:
+                _desc = str((r.json() or {}).get("description") or "").strip()
+            except (ValueError, TypeError, AttributeError):
+                _desc = ""
             if not silent_failure:
-                # Surface the Telegram API's own `description` (human-readable —
-                # "Bad Request: message is too long" / "can't parse entities")
-                # rather than the raw JSON envelope, so a send failure is
-                # traceable at a glance in Admin → Logs. Falls back to the raw
-                # body when the response isn't the expected JSON shape.
-                try:
-                    _desc = str((r.json() or {}).get("description") or "").strip()
-                except (ValueError, TypeError):
-                    _desc = ""
-                _detail = _desc or r.text[:200]
                 print(f"[telegram_listener] {log_label} failed: "
-                      f"HTTP {r.status_code} — {_detail}")
-            return False, {}
+                      f"HTTP {r.status_code} — {_desc or r.text[:200]}")
+            return False, {"description": _desc}
         try:
             return True, (r.json() or {})
         except (ValueError, TypeError):
@@ -402,6 +445,46 @@ async def _telegram_post(
         return False, {}
 
 
+# Telegram refuses a message of more than 4096 characters.
+_MESSAGE_LIMIT = 4000
+
+
+def _message_parts(text: str) -> list[str]:
+    """Split a reply at line ends into messages Telegram accepts. Every line the
+    bot writes closes its own tags; one too long for a message is cut."""
+    if len(text) <= _MESSAGE_LIMIT:
+        return [text]
+    from logic.telegram_ai import _truncate_telegram_html
+    parts, held = [], ""
+    for line in text.split("\n"):
+        if len(line) > _MESSAGE_LIMIT:
+            line = _truncate_telegram_html(line, _MESSAGE_LIMIT - 50)
+        if held and len(held) + 1 + len(line) > _MESSAGE_LIMIT:
+            parts.append(held)
+            held = line
+        else:
+            held = f"{held}\n{line}" if held else line
+    return [p for p in (*parts, held) if p.strip()]
+
+
+def _plain_text(html: str) -> str:
+    """The message without its formatting."""
+    import html as _html
+    from logic.telegram_ai import _TELEGRAM_TAG_SPAN
+    return _html.unescape(_TELEGRAM_TAG_SPAN.sub("", html))
+
+
+async def _post_text(client: httpx.AsyncClient, method: str, payload: dict, **kw) -> tuple[bool, dict]:
+    """Post a formatted message. When Telegram can't read the formatting, post
+    the words without it: an unformatted reply beats none."""
+    ok, body = await _telegram_post(client, method, payload, **kw)
+    if ok or "parse entities" not in str(body.get("description") or ""):
+        return ok, body
+    plain = {k: v for k, v in payload.items() if k != "parse_mode"}
+    plain["text"] = _plain_text(payload["text"])
+    return await _telegram_post(client, method, plain, **kw)
+
+
 def _reply_text(text: str, reply_markup: Optional[dict] = None) -> dict:
     """Build a sendMessage payload targeted at the chat the inbound
     command came from (per the `_inbound_chat_id` ContextVar set by
@@ -409,14 +492,11 @@ def _reply_text(text: str, reply_markup: Optional[dict] = None) -> dict:
     outbound paths with no inbound context (scheduler / lifespan
     startup notifications).
 
-    Re-uses Phase 1's HTML parse_mode + thread_id behaviour so replies
-    land in the same forum topic the original command came from (when
-    applicable). ``reply_markup`` attaches a Telegram inline keyboard
-    (e.g. the Seerr "Request on Seerr" button after an AI suggestion).
+    ``reply_markup`` attaches a Telegram inline keyboard (e.g. the Seerr
+    "Request on Seerr" button after an AI suggestion).
     """
-    from logic.db import get_setting
     chat = _reply_destination()
-    thread = (get_setting(Settings.TELEGRAM_THREAD_ID) or "").strip()
+    topic = _reply_topic()
     payload: dict = {
         "chat_id": chat,
         "text": text,
@@ -425,25 +505,25 @@ def _reply_text(text: str, reply_markup: Optional[dict] = None) -> dict:
     }
     if reply_markup:
         payload["reply_markup"] = reply_markup
-    if thread:
-        try:
-            payload["message_thread_id"] = int(thread)
-        except (TypeError, ValueError):
-            pass
+    if topic:
+        payload["message_thread_id"] = topic
     return payload
 
 
 async def _send_reply(client: httpx.AsyncClient, text: str,
                       reply_markup: Optional[dict] = None) -> Optional[int]:
-    """Send a reply to the configured chat. Returns the Telegram
-    ``message_id`` on success (so callers can later edit the message
+    """Send a reply to the configured chat, in several messages when it is too
+    long for one. Returns the Telegram ``message_id`` of the last on success (so callers can later edit the message
     via :func:`_edit_message`); returns None on any failure. Existing
     fire-and-forget callers discard the return value silently.
     ``reply_markup`` optionally attaches an inline keyboard."""
-    ok, body = await _telegram_post(
-        client, "sendMessage", _reply_text(text, reply_markup),
-        log_label="reply",
-    )
+    ok, body, parts = False, {}, _message_parts(text)
+    for part in parts:
+        ok, body = await _post_text(
+            client, "sendMessage",
+            _reply_text(part, reply_markup if part is parts[-1] else None),
+            log_label="reply",
+        )
     if not ok:
         return None
     try:
@@ -467,12 +547,11 @@ async def _send_photo(
     delivered the text, so a photo failure must never raise).
     ``reply_markup`` optionally attaches an inline keyboard (e.g. the
     Seerr "Request on Seerr" button under a movie-suggestion poster)."""
-    from logic.db import get_setting
     url = (photo_url or "").strip()
     if not url:
         return None
     chat = _reply_destination()
-    thread = (get_setting(Settings.TELEGRAM_THREAD_ID) or "").strip()
+    topic = _reply_topic()
     payload: dict = {"chat_id": chat, "photo": url}
     if caption:
         # Caption is HTML-parsed + capped at Telegram's 1024-char limit.
@@ -480,11 +559,8 @@ async def _send_photo(
         payload["parse_mode"] = "HTML"
     if reply_markup:
         payload["reply_markup"] = reply_markup
-    if thread:
-        try:
-            payload["message_thread_id"] = int(thread)
-        except (TypeError, ValueError):
-            pass
+    if topic:
+        payload["message_thread_id"] = topic
     ok, body = await _telegram_post(
         client, "sendPhoto", payload,
         log_label="photo", silent_failure=True,
@@ -506,15 +582,11 @@ async def _send_chat_action(
     send a placeholder reply that gets edited in place — the typing
     indicator is just immediate feedback while the placeholder is in
     flight. Fire-and-forget; never raises."""
-    from logic.db import get_setting
     chat = _reply_destination()
-    thread = (get_setting(Settings.TELEGRAM_THREAD_ID) or "").strip()
+    topic = _reply_topic()
     payload: dict = {"chat_id": chat, "action": action}
-    if thread:
-        try:
-            payload["message_thread_id"] = int(thread)
-        except (TypeError, ValueError):
-            pass
+    if topic:
+        payload["message_thread_id"] = topic
     # `silent_failure=True` — typing indicator is decorative; a
     # transient hiccup must not surface in Admin → Logs.
     await _telegram_post(
@@ -545,7 +617,7 @@ async def _edit_message(
         "parse_mode": "HTML",
         "disable_web_page_preview": True,
     }
-    ok, _body = await _telegram_post(
+    ok, _body = await _post_text(
         client, "editMessageText", payload,
         timeout=10.0, log_label="edit",
     )
@@ -574,8 +646,10 @@ async def _replace_placeholder(
     if placeholder_id is None:
         await _send_reply(client, body)
         return
-    ok = await _edit_message(client, placeholder_id, body)
-    if ok:
+    first, *rest = _message_parts(body) or [body]
+    if await _edit_message(client, placeholder_id, first):
+        for part in rest:
+            await _send_reply(client, part)
         return
     # Stamp the placeholder first so the about-to-arrive fresh reply
     # has unambiguous context. Best-effort — a second edit failure
@@ -1727,10 +1801,8 @@ async def _poll_pending_skill(client: httpx.AsyncClient, slug: str, skill_id: st
             r = await run_app_skill(slug, skill_id, host_row, chip,
                                     host_id=host_id, service_idx=sidx, arg="",
                                     actor_username=actor)
-        except (ValueError, RuntimeError):
-            return
-        except (asyncio.CancelledError, KeyboardInterrupt):
-            raise
+        except ValueError as e:  # the app or the action is gone
+            r = {"ok": False, "detail": str(e)}
         if not (isinstance(r, dict) and r.get("pending")):
             ok = bool(isinstance(r, dict) and r.get("ok"))
             detail = str((r or {}).get("detail") or ("done" if ok else "failed"))
@@ -1752,9 +1824,7 @@ async def _handle_callback_query(client: httpx.AsyncClient, cb: dict) -> None:
     cb_id = str(cb.get("id") or "")
     data = (cb.get("data") or "").strip()
     cb_msg = cb.get("message") or {}
-    chat = (cb_msg.get("chat") or {}).get("id")
-    if chat is not None:
-        _inbound_chat_id.set(str(chat))
+    _set_inbound(cb_msg)
     # Authorize via the same chat-id gate + user allow-list as a message
     # (synthesize the shape `_is_authorized` reads).
     ok, reason = _is_authorized({"message": {"chat": cb_msg.get("chat") or {},
@@ -1882,10 +1952,7 @@ async def _process_update(client: httpx.AsyncClient, update: dict) -> None:
     # `_is_authorized` stringifies: Telegram numeric IDs survive the
     # JSON round-trip as ints, but the CSV setting + ContextVar are
     # strings everywhere else.
-    _msg_for_chat = update.get("message") or update.get("edited_message") or {}
-    _inbound_chat = (_msg_for_chat.get("chat") or {}).get("id")
-    if _inbound_chat is not None:
-        _inbound_chat_id.set(str(_inbound_chat))
+    _set_inbound(update.get("message") or {})
     if not ok:
         # Silently ignore — don't tip off an attacker probing the bot.
         # Log so operators can diagnose "my command isn't running".
@@ -2362,33 +2429,21 @@ async def listener_loop() -> None:
                         await asyncio.sleep(5)
                         continue
                     updates = body.get("result") or []
-                    # Wrap per-update writes in defer_settings_version_bump
-                    # so the per-message `_save_offset` (which calls
-                    # `set_setting(TELEGRAM_LAST_UPDATE_ID, ...)`) doesn't
-                    # bump `_settings_version` once per message — a chatty
-                    # group at 5 msgs/sec would otherwise fan out 5 SSE
-                    # `settings:updated` events per second to every other
-                    # tab. Inside the context, N saves collapse to ONE
-                    # bump on exit (and `_save_offset` is the only
-                    # settings-writer in this code path, so collapsing
-                    # here is exhaustive). The offset cursor isn't
-                    # cross-tab-relevant on its own, but the version
-                    # exclusion-list approach (per-key suppression) is
-                    # heavier than this single-line wrap.
-                    from logic.db import defer_settings_version_bump as _defer
-                    with _defer():
-                        for update in updates:
-                            update_id = update.get("update_id")
-                            if isinstance(update_id, int):
-                                offset = update_id + 1
-                                _save_offset(update_id)
-                            try:
-                                await _process_update(client, update)
-                            except (asyncio.CancelledError, KeyboardInterrupt):
-                                raise
-                            # noinspection PyBroadException
-                            except Exception as e:  # noqa: BLE001
-                                print(f"[telegram_listener] update processing failed: {e}")
+                    # No defer_settings_version_bump here: the offset key never
+                    # bumps the version, and holding everyone's bumps while the
+                    # assistant answers kept other tabs from seeing a save.
+                    for update in updates:
+                        update_id = update.get("update_id")
+                        if isinstance(update_id, int):
+                            offset = update_id + 1
+                            await run_write(_save_offset, update_id)
+                        try:
+                            await _process_update(client, update)
+                        except (asyncio.CancelledError, KeyboardInterrupt):
+                            raise
+                        # noinspection PyBroadException
+                        except Exception as e:  # noqa: BLE001
+                            print(f"[telegram_listener] update processing failed: {e}")
             except (asyncio.CancelledError, KeyboardInterrupt):
                 raise
             except httpx.HTTPError as e:

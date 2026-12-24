@@ -84,6 +84,9 @@ def _telegram_api_base() -> str:
     return raw.rstrip("/")
 
 
+_MAX_BODY = 3500
+
+
 def _severity_emoji(severity: str) -> str:
     """Match the Apprise prefix convention so operators see the same
     visual key across both channels."""
@@ -111,7 +114,7 @@ def _format_message(title: str, body: str, severity: str) -> str:
     by operators.
     """
     emoji = _severity_emoji(severity)
-    title_clean = (title or "").strip()
+    title_clean = (title or "").strip()[:300]
     body_clean = (body or "").strip()
 
     # Telegram's HTML mode requires &, <, > escapes. Body stays
@@ -133,6 +136,10 @@ def _format_message(title: str, body: str, severity: str) -> str:
         head = f"{emoji} <b>{_esc(title_clean)}</b>"
     else:
         head = emoji
+    # Telegram refuses a message over 4096 characters, and the notification is
+    # lost with it. Cut the plain text, never the markup.
+    if len(body_clean) > _MAX_BODY:
+        body_clean = body_clean[:_MAX_BODY].rstrip() + "…"
     if body_clean:
         return f"{head}\n{_esc(body_clean)}"
     return head
@@ -181,12 +188,18 @@ async def _send_one(
     url = f"{_telegram_api_base()}/bot{token}/sendMessage"
     try:
         r = await client.post(url, json=payload)
+        no_topic = ""
+        if r.status_code == 400 and "message_thread_id" in payload and "thread not found" in r.text.lower():
+            # One topic is configured for every chat, and this chat hasn't got it.
+            payload.pop("message_thread_id")
+            no_topic = f" (chat {chat} has no topic {thread}, so it went to the main chat)"
+            r = await client.post(url, json=payload)
         if r.status_code == 200:
             try:
                 j = r.json()
                 if isinstance(j, dict) and j.get("ok"):
-                    print(f"[notify] telegram ok event={event!r} chat={chat}")
-                    return {"ok": True, "detail": "sent", "status": 200}
+                    print(f"[notify] telegram ok event={event!r} chat={chat}{no_topic}")
+                    return {"ok": True, "detail": "sent" + no_topic, "note": no_topic, "status": 200}
                 detail = (j.get("description") if isinstance(j, dict) else "") or "telegram returned ok=false"
                 print(f"[notify] telegram failed event={event!r} chat={chat}: {detail}")
                 return {"ok": False, "detail": f"telegram chat {chat}: {detail}", "status": 200}
@@ -276,7 +289,8 @@ async def send(
     ok_count = sum(1 for r in results if r.get("ok"))
     fail_count = len(results) - ok_count
     if ok_count == len(results):
-        return {"ok": True, "detail": f"sent to {ok_count} chat(s)", "status": 200}
+        notes = "".join(r.get("note", "") for r in results)
+        return {"ok": True, "detail": f"sent to {ok_count} chat(s){notes}", "status": 200}
     if ok_count == 0:
         # Every chat failed — return the first failure's detail + status
         # so the operator sees a concrete error in the toast.

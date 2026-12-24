@@ -44,6 +44,7 @@ from typing import Any, Optional
 import httpx
 
 from logic.apps._common import (
+    AppClient, pick_named, read_json,
     cache_key, fetch_gate, peek_cache, resolve_base_url, resolve_cache_ttl,
     resolve_credential_target)
 from logic.coerce import as_dict, as_list, safe_int
@@ -193,8 +194,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, **_kw)
         return err
     url = base + _API + "/org"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=10.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=10.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(url, headers=_headers(token))
             try:
                 ver = _version_from(await cli.get(base + _API + "/health",
@@ -345,8 +346,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
         return hit
     org_url = base + _API + "/org"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             orr = await cli.get(org_url, headers=_headers(token))
             if orr.status_code != 200:
                 print(f"[grafana] error: fetch host={host_id} url={orr.request.url} "
@@ -356,10 +357,7 @@ async def fetch_data(host_row: dict, chip: dict, *,
                     raise RuntimeError(f"upstream auth failed: HTTP {orr.status_code} "
                                        f"(check the Grafana token) — {org_url}")
                 raise RuntimeError(f"upstream returned HTTP {orr.status_code} for {org_url}")
-            try:
-                org = str(as_dict(orr.json()).get("name") or "").strip()
-            except (ValueError, TypeError):
-                org = ""
+            org = str(as_dict(read_json(orr)).get("name") or "").strip()
             # Version (nice-to-have, no auth needed).
             try:
                 version = _version_from(
@@ -550,8 +548,8 @@ async def _skill_get(base: str, path: str, *, token: str, params: dict,
     status wasn't 200). The caller discriminates with one ``isinstance(r, dict)``
     (which also narrows the response type)."""
     try:
-        async with httpx.AsyncClient(verify=False, timeout=timeout,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=timeout,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + path, headers=_headers(token), params=params)
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0,
@@ -746,7 +744,6 @@ async def _test_datasource_skill(host_row: dict, chip: dict, *,
     token, base, err = _resolve_skill_target(host_row, chip)
     if err:
         return err
-    nl = needle.lower()
     print(f"[grafana] INFO grafana_test_datasource host={host_id} target={needle!r}")
     r = await _skill_get(base, _API + "/datasources", token=token, params={},
                          timeout=15.0, verb="fetch")
@@ -756,25 +753,17 @@ async def _test_datasource_skill(host_row: dict, chip: dict, *,
         rows = [as_dict(x) for x in as_list(r.json())]
     except (ValueError, TypeError):
         return {"ok": False, "status": 502, "detail": "non-JSON from upstream"}
-    target = None
-    for ds in rows:  # exact name first
-        if nl == str(ds.get("name") or "").strip().lower():
-            target = ds
-            break
-    if target is None:  # substring fallback
-        for ds in rows:
-            if nl in str(ds.get("name") or "").strip().lower():
-                target = ds
-                break
+    target, no_match = pick_named(rows, needle, what="datasource", loose=True,
+                                  names=lambda ds: ds.get("name"))
     if target is None:
-        return {"ok": False, "status": 404, "detail": f"no datasource matched \"{needle}\""}
+        return no_match or {}
     uid = str(target.get("uid") or "").strip()
     name = str(target.get("name") or needle).strip()
     if not uid:
         return {"ok": False, "status": 404, "detail": f"“{name}” has no uid to health-check"}
     try:
-        async with httpx.AsyncClient(verify=False, timeout=_DS_HEALTH_TIMEOUT_S,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=_DS_HEALTH_TIMEOUT_S,
+                             follow_redirects=True) as cli:
             hr = await cli.get(base + _API + f"/datasources/uid/{uid}/health",
                                headers=_headers(token))
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
@@ -907,9 +896,8 @@ async def _alerts_skill(host_row: dict, chip: dict, *,
 
 async def _resolve_alert_rule(cli: httpx.AsyncClient, base: str, token: str,
                               name: str) -> "tuple[Optional[dict], Optional[dict]]":
-    """Resolve an alert rule by TITLE via ``GET /api/v1/provisioning/alert-rules``
-    (exact title, case-insensitive, then substring). Returns ``(rule, None)`` or
-    ``(None, error_dict)`` where the error lists the available rule titles."""
+    """Resolve an alert rule by TITLE via ``GET /api/v1/provisioning/alert-rules``.
+    Returns ``(rule, None)`` or ``(None, error_dict)``; see ``pick_named``."""
     r = await cli.get(base + "/api/v1/provisioning/alert-rules", headers=_headers(token))
     guard = _status_guard(r)
     if guard:
@@ -923,17 +911,8 @@ async def _resolve_alert_rule(cli: httpx.AsyncClient, base: str, token: str,
         rules = as_list(r.json())
     except (ValueError, TypeError):
         return None, {"ok": False, "status": 502, "detail": "non-JSON from upstream"}
-    want = (name or "").strip().lower()
-    for rule in rules:
-        if isinstance(rule, dict) and str(rule.get("title") or "").strip().lower() == want:
-            return rule, None
-    for rule in rules:
-        if isinstance(rule, dict) and want and want in str(rule.get("title") or "").strip().lower():
-            return rule, None
-    titles = ", ".join(str(rd.get("title") or "").strip()
-                       for rd in rules if isinstance(rd, dict) and str(rd.get("title") or "").strip())
-    return None, {"ok": False, "status": 404,
-                  "detail": f"no alert rule titled “{name}” — available: {titles or '(none)'}"}
+    return pick_named(rules, name, what="alert rule", names=lambda x: x.get("title"),
+                      ids=lambda x: x.get("uid"))
 
 
 async def _pause_alert_skill(host_row: dict, chip: dict, *, arg: Optional[str],
@@ -953,8 +932,8 @@ async def _pause_alert_skill(host_row: dict, chip: dict, *, arg: Optional[str],
     verb = "pause" if pause else "unpause"
     print(f"[grafana] INFO grafana_{verb}_alert host={host_id} rule={name!r}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             rule, rerr = await _resolve_alert_rule(cli, base, token, name)
             if rerr:
                 return rerr

@@ -38,6 +38,7 @@ import sqlite3
 from logic.coerce import as_dict
 import time
 from typing import Any, Awaitable, Callable, Optional
+from logic.writes import run_write
 
 from logic import backups, gather, ops as _ops
 from logic.db import db_conn, prune_rows_older_than
@@ -1043,19 +1044,23 @@ async def _run_gather_refresh(_params: dict) -> tuple[str, Awaitable[tuple[int, 
         # omnigrid_ops_total with cache-refresh noise.
         _ops.assert_op_type("gather_refresh")
         try:
-            with db_conn() as c:
-                c.execute(
-                    "INSERT INTO history "
-                    "(ts, op_type, target_kind, target_name, target_id, "
-                    " target_stack, status, duration, events, error, actor) "
-                    "VALUES (?, ?, 'schedule', ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        started, "gather_refresh",
-                        "fleet cache", op_id, None,
-                        status, duration,
-                        "[]", err, SCHEDULER_ACTOR,
-                    ),
-                )
+            def _store():
+                """This run's History entry."""
+                with db_conn() as c:
+                    c.execute(
+                        "INSERT INTO history "
+                        "(ts, op_type, target_kind, target_name, target_id, "
+                        " target_stack, status, duration, events, error, actor) "
+                        "VALUES (?, ?, 'schedule', ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            started, "gather_refresh",
+                            "fleet cache", op_id, None,
+                            status, duration,
+                            "[]", err, SCHEDULER_ACTOR,
+                        ),
+                    )
+
+            await run_write(_store)
         except sqlite3.Error as e:
             print(f"[scheduler] gather_refresh history write failed: {e}")
         return duration, status
@@ -1115,19 +1120,23 @@ async def _run_backup(_params: dict) -> tuple[str, Awaitable[tuple[int, str]]]:
         duration = int(time.time() - started)
         _ops.assert_op_type("backup")
         try:
-            with db_conn() as c:
-                c.execute(
-                    "INSERT INTO history "
-                    "(ts, op_type, target_kind, target_name, target_id, "
-                    " target_stack, status, duration, events, error, actor) "
-                    "VALUES (?, ?, 'schedule', ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        started, "backup",
-                        backup_name or "backup", op_id, None,
-                        status, duration,
-                        "[]", err, SCHEDULER_ACTOR,
-                    ),
-                )
+            def _store():
+                """This run's History entry."""
+                with db_conn() as c:
+                    c.execute(
+                        "INSERT INTO history "
+                        "(ts, op_type, target_kind, target_name, target_id, "
+                        " target_stack, status, duration, events, error, actor) "
+                        "VALUES (?, ?, 'schedule', ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            started, "backup",
+                            backup_name or "backup", op_id, None,
+                            status, duration,
+                            "[]", err, SCHEDULER_ACTOR,
+                        ),
+                    )
+
+            await run_write(_store)
         except sqlite3.Error as e:
             print(f"[scheduler] backup history write failed: {e}")
         return duration, status
@@ -1245,20 +1254,24 @@ async def _run_asset_inventory_refresh(
         duration = int(time.time() - started)
         _ops.assert_op_type("asset_inventory_refresh")
         try:
-            with db_conn() as c:
-                c.execute(
-                    "INSERT INTO history "
-                    "(ts, op_type, target_kind, target_name, target_id, "
-                    " target_stack, status, duration, events, error, actor) "
-                    "VALUES (?, ?, 'schedule', ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        started, "asset_inventory_refresh",
-                        f"{count} asset(s)" if status == "success" else "asset inventory",
-                        op_id, None,
-                        status, duration,
-                        "[]", err, SCHEDULER_ACTOR,
-                    ),
-                )
+            def _store():
+                """This run's History entry."""
+                with db_conn() as c:
+                    c.execute(
+                        "INSERT INTO history "
+                        "(ts, op_type, target_kind, target_name, target_id, "
+                        " target_stack, status, duration, events, error, actor) "
+                        "VALUES (?, ?, 'schedule', ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            started, "asset_inventory_refresh",
+                            f"{count} asset(s)" if status == "success" else "asset inventory",
+                            op_id, None,
+                            status, duration,
+                            "[]", err, SCHEDULER_ACTOR,
+                        ),
+                    )
+
+            await run_write(_store)
         except Exception as e:  # noqa: BLE001
             print(f"[scheduler] asset_inventory_refresh history write failed: {e}")
         return duration, status
@@ -1325,20 +1338,24 @@ async def _run_prune_logs(params: dict) -> tuple[str, Awaitable[tuple[int, str]]
         target_name = f"{removed} log file(s){target_suffix}"
         _ops.assert_op_type("prune_logs")
         try:
-            with db_conn() as c:
-                c.execute(
-                    "INSERT INTO history "
-                    "(ts, op_type, target_kind, target_name, target_id, "
-                    " target_stack, status, duration, events, error, actor) "
-                    "VALUES (?, ?, 'schedule', ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        started, "prune_logs",
-                        target_name,
-                        op_id, None,
-                        status, duration,
-                        "[]", err, SCHEDULER_ACTOR,
-                    ),
-                )
+            def _store():
+                """This run's History entry."""
+                with db_conn() as c:
+                    c.execute(
+                        "INSERT INTO history "
+                        "(ts, op_type, target_kind, target_name, target_id, "
+                        " target_stack, status, duration, events, error, actor) "
+                        "VALUES (?, ?, 'schedule', ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            started, "prune_logs",
+                            target_name,
+                            op_id, None,
+                            status, duration,
+                            "[]", err, SCHEDULER_ACTOR,
+                        ),
+                    )
+
+            await run_write(_store)
         except Exception as e:  # noqa: BLE001
             print(f"[scheduler] prune_logs history write failed: {e}")
         return duration, status
@@ -1404,20 +1421,24 @@ async def _run_prune_notifications(
         target_name = f"{removed} notification(s){target_suffix}"
         _ops.assert_op_type("prune_notifications")
         try:
-            with db_conn() as c:
-                c.execute(
-                    "INSERT INTO history "
-                    "(ts, op_type, target_kind, target_name, target_id, "
-                    " target_stack, status, duration, events, error, actor) "
-                    "VALUES (?, ?, 'schedule', ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        started, "prune_notifications",
-                        target_name,
-                        op_id, None,
-                        status, duration,
-                        "[]", err, SCHEDULER_ACTOR,
-                    ),
-                )
+            def _store():
+                """This run's History entry."""
+                with db_conn() as c:
+                    c.execute(
+                        "INSERT INTO history "
+                        "(ts, op_type, target_kind, target_name, target_id, "
+                        " target_stack, status, duration, events, error, actor) "
+                        "VALUES (?, ?, 'schedule', ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            started, "prune_notifications",
+                            target_name,
+                            op_id, None,
+                            status, duration,
+                            "[]", err, SCHEDULER_ACTOR,
+                        ),
+                    )
+
+            await run_write(_store)
         except Exception as e:  # noqa: BLE001
             print(f"[scheduler] prune_notifications history write dropped: {e}")
         return duration, status
@@ -1642,7 +1663,7 @@ async def _run_swarm_agent_health(
                                 label="schedule swarm_autoheal_restart",
                             )
                             _swarm_autoheal_last_restart_ts = started
-                            _persist_swarm_autoheal_restart_ts(started)
+                            await run_write(_persist_swarm_autoheal_restart_ts, started)
                             action_taken = "restart_triggered"
                             triggered_op_id = op.id
                             print(
@@ -1752,7 +1773,7 @@ async def _run_swarm_agent_health(
                         # correct baseline.
                         _swarm_autoheal_last_notify_ts = started
                         _swarm_autoheal_last_notify_set = current_set
-                        _persist_swarm_autoheal_notify_state(started, current_set)
+                        await run_write(_persist_swarm_autoheal_notify_state, started, current_set)
                     print(
                         f"[scheduler] swarm_agent_health: {action_taken} "
                         f"action; unhealthy={unhealthy_hosts} "
@@ -1786,33 +1807,37 @@ async def _run_swarm_agent_health(
             return duration, status
         _ops.assert_op_type("swarm_agent_health")
         try:
-            with db_conn() as c:
-                c.execute(
-                    "INSERT INTO history "
-                    "(ts, op_type, target_kind, target_name, target_id, "
-                    " target_stack, status, duration, events, error, actor) "
-                    "VALUES (?, ?, 'schedule', ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        started, "swarm_agent_health",
-                        target_name,
-                        op_id, None,
-                        status, duration,
-                        json.dumps([
-                            {
-                                "action": action_taken,
-                                "unhealthy": unhealthy_hosts,
-                                # `triggered_op_id` is the spawned restart
-                                # Operation's id when action_taken is
-                                # `restart_triggered`; None otherwise. Lets
-                                # the operator jump from schedule row →
-                                # restart Op row with one click instead of
-                                # hunting through history.
-                                "triggered_op_id": triggered_op_id,
-                            },
-                        ]),
-                        err, SCHEDULER_ACTOR,
-                    ),
-                )
+            def _store():
+                """This run's History entry."""
+                with db_conn() as c:
+                    c.execute(
+                        "INSERT INTO history "
+                        "(ts, op_type, target_kind, target_name, target_id, "
+                        " target_stack, status, duration, events, error, actor) "
+                        "VALUES (?, ?, 'schedule', ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            started, "swarm_agent_health",
+                            target_name,
+                            op_id, None,
+                            status, duration,
+                            json.dumps([
+                                {
+                                    "action": action_taken,
+                                    "unhealthy": unhealthy_hosts,
+                                    # `triggered_op_id` is the spawned restart
+                                    # Operation's id when action_taken is
+                                    # `restart_triggered`; None otherwise. Lets
+                                    # the operator jump from schedule row →
+                                    # restart Op row with one click instead of
+                                    # hunting through history.
+                                    "triggered_op_id": triggered_op_id,
+                                },
+                            ]),
+                            err, SCHEDULER_ACTOR,
+                        ),
+                    )
+
+            await run_write(_store)
             _swarm_autoheal_last_persisted_action = action_taken
         except Exception as e:  # noqa: BLE001
             print(f"[scheduler] swarm_agent_health history write failed: {e}")
@@ -1897,7 +1922,7 @@ async def _run_port_scan_refresh(
             if not get_setting_bool(Settings.PORT_SCAN_ENABLED):
                 first_skip_reason = "master_toggle_off"
                 duration = int(time.time() - started)
-                _record_history_row(
+                await run_write(_record_history_row,
                     op_id, started, duration, "success",
                     None, "0 selected (master toggle off)",
                     {
@@ -2194,7 +2219,7 @@ async def _run_port_scan_refresh(
 
             if not picks:
                 duration = int(time.time() - started)
-                _record_history_row(
+                await run_write(_record_history_row,
                     op_id, started, duration, "success",
                     None, "0 selected (nothing eligible)",
                     {
@@ -2356,7 +2381,7 @@ async def _run_port_scan_refresh(
             "skipped": skipped,
             "skipped_first": first_skip_reason or None,
         }
-        _record_history_row(
+        await run_write(_record_history_row,
             op_id, started, duration, status,
             err, target_name, events_payload,
         )
@@ -2457,19 +2482,23 @@ async def _run_config_backup(_params: dict) -> tuple[str, Awaitable[tuple[int, s
         duration = int(time.time() - started)
         _ops.assert_op_type("config_backup")
         try:
-            with db_conn() as c:
-                c.execute(
-                    "INSERT INTO history "
-                    "(ts, op_type, target_kind, target_name, target_id, "
-                    " target_stack, status, duration, events, error, actor) "
-                    "VALUES (?, ?, 'schedule', ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        started, "config_backup",
-                        snap_name or "config_backup", op_id, None,
-                        status, duration,
-                        "[]", err, SCHEDULER_ACTOR,
-                    ),
-                )
+            def _store():
+                """This run's History entry."""
+                with db_conn() as c:
+                    c.execute(
+                        "INSERT INTO history "
+                        "(ts, op_type, target_kind, target_name, target_id, "
+                        " target_stack, status, duration, events, error, actor) "
+                        "VALUES (?, ?, 'schedule', ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            started, "config_backup",
+                            snap_name or "config_backup", op_id, None,
+                            status, duration,
+                            "[]", err, SCHEDULER_ACTOR,
+                        ),
+                    )
+
+            await run_write(_store)
         except sqlite3.Error as e:
             print(f"[scheduler] config_backup history write failed: {e}")
         return duration, status
@@ -2522,20 +2551,24 @@ async def _run_prune_config_backups(_params: dict) -> tuple[str, Awaitable[tuple
         target_name = f"{removed_count} config backup(s) (keep={keep})"
         _ops.assert_op_type("prune_config_backups")
         try:
-            with db_conn() as c:
-                c.execute(
-                    "INSERT INTO history "
-                    "(ts, op_type, target_kind, target_name, target_id, "
-                    " target_stack, status, duration, events, error, actor) "
-                    "VALUES (?, ?, 'schedule', ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        started, "prune_config_backups",
-                        target_name,
-                        op_id, None,
-                        status, duration,
-                        "[]", err, SCHEDULER_ACTOR,
-                    ),
-                )
+            def _store():
+                """This run's History entry."""
+                with db_conn() as c:
+                    c.execute(
+                        "INSERT INTO history "
+                        "(ts, op_type, target_kind, target_name, target_id, "
+                        " target_stack, status, duration, events, error, actor) "
+                        "VALUES (?, ?, 'schedule', ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            started, "prune_config_backups",
+                            target_name,
+                            op_id, None,
+                            status, duration,
+                            "[]", err, SCHEDULER_ACTOR,
+                        ),
+                    )
+
+            await run_write(_store)
         except Exception as e:  # noqa: BLE001
             print(f"[scheduler] prune_config_backups history write failed: {e}")
         return duration, status
@@ -2742,8 +2775,13 @@ async def fire_schedule(schedule: dict) -> str:
 
     # Stamp the fire time + op_id right now so the next tick doesn't
     # re-fire this schedule while it's still running.
-    with db_conn() as c:
-        record_run(c, int(schedule["id"]), op_id, duration=None, status=None)
+
+    def _store():
+        """The database part, run in a worker thread."""
+        with db_conn() as c:
+            record_run(c, int(schedule["id"]), op_id, duration=None, status=None)
+
+    await run_write(_store)
 
     # SSE — fire START event so the Schedules tab can flip the row's
     # last_op_id + spinner without waiting for the next 5s poll cycle.
@@ -2771,15 +2809,19 @@ async def fire_schedule(schedule: dict) -> str:
             print(f"[scheduler] waiter for {op_id} failed: {wait_err}")
             duration, status = 0, "error"
         try:
-            with db_conn() as record_conn:
-                # Pass `update_run_at=False` — the fire-time was
-                # already stamped at fire moment (line 2366). The
-                # waiter only records the duration + status of the
-                # completed op; bumping `last_run_at` here would
-                # drift the operator-visible "Last execution" time
-                # forward by the op's runtime.
-                record_run(record_conn, int(schedule["id"]), op_id, duration, status,
-                           update_run_at=False)
+            def _store():
+                """The database part, run in a worker thread."""
+                with db_conn() as record_conn:
+                    # Pass `update_run_at=False` — the fire-time was
+                    # already stamped at fire moment (line 2366). The
+                    # waiter only records the duration + status of the
+                    # completed op; bumping `last_run_at` here would
+                    # drift the operator-visible "Last execution" time
+                    # forward by the op's runtime.
+                    record_run(record_conn, int(schedule["id"]), op_id, duration, status,
+                               update_run_at=False)
+
+            await run_write(_store)
         except sqlite3.Error as rec_err:
             print(f"[scheduler] record_run update for {op_id} failed: {rec_err}")
         # SSE — fire END event with the resolved duration + status so
@@ -2996,27 +3038,32 @@ async def scheduler_loop() -> None:
     # "error")`` so the next tick can fire normally.
     try:
         live_op_ids = set(_ops.ops.keys())
-        with db_conn() as c:
-            ghosts = c.execute(
-                "SELECT id, name, last_op_id FROM schedules "
-                "WHERE last_op_id IS NOT NULL AND last_duration IS NULL"
-            ).fetchall()
-            for row in ghosts:
-                last_op_id = row["last_op_id"]
-                if last_op_id and last_op_id not in live_op_ids:
-                    # Pass `update_run_at=False` — ghost-clear runs at
-                    # restart and MUST preserve the schedule's original
-                    # fire-time. Without this guard the "Last execution"
-                    # column displays the container restart moment, not
-                    # the actual schedule fire moment (operator-flagged).
-                    record_run(c, int(row["id"]), last_op_id,
-                               duration=0, status="error",
-                               update_run_at=False)
-                    print(
-                        f"[scheduler] cleared ghost run for "
-                        f"'{row['name']}' (op {last_op_id} not live "
-                        f"post-restart)"
-                    )
+
+        def _store():
+            """The database part, run in a worker thread."""
+            with db_conn() as _c:
+                ghosts = _c.execute(
+                    "SELECT id, name, last_op_id FROM schedules "
+                    "WHERE last_op_id IS NOT NULL AND last_duration IS NULL"
+                ).fetchall()
+                for row in ghosts:
+                    last_op_id = row["last_op_id"]
+                    if last_op_id and last_op_id not in live_op_ids:
+                        # Pass `update_run_at=False` — ghost-clear runs at
+                        # restart and MUST preserve the schedule's original
+                        # fire-time. Without this guard the "Last execution"
+                        # column displays the container restart moment, not
+                        # the actual schedule fire moment (operator-flagged).
+                        record_run(_c, int(row["id"]), last_op_id,
+                                   duration=0, status="error",
+                                   update_run_at=False)
+                        print(
+                            f"[scheduler] cleared ghost run for "
+                            f"'{row['name']}' (op {last_op_id} not live "
+                            f"post-restart)"
+                        )
+
+        await run_write(_store)
     except Exception as e:  # noqa: BLE001
         print(f"[scheduler] ghost-clear sweep failed: {e}")
 
@@ -3060,12 +3107,16 @@ async def scheduler_loop() -> None:
                     # Still stamp last_run_at so a persistently-broken
                     # schedule doesn't re-fire every tick forever.
                     try:
-                        with db_conn() as c:
-                            record_run(
-                                c, int(s["id"]),
-                                f"err-{secrets.token_hex(4)}",
-                                duration=0, status="error",
-                            )
+                        def _store_2():
+                            """The database part, run in a worker thread."""
+                            with db_conn() as _c:
+                                record_run(
+                                    _c, int(s["id"]),
+                                    f"err-{secrets.token_hex(4)}",
+                                    duration=0, status="error",
+                                )
+
+                        await run_write(_store_2)
                     except Exception as ee:  # noqa: BLE001
                         print(f"[scheduler] record_run(error) failed: {ee}")
         except (asyncio.CancelledError, KeyboardInterrupt):

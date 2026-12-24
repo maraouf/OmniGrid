@@ -1817,7 +1817,7 @@
               <div class="flex-1 min-w-0 flex flex-col sm:flex-row sm:items-baseline sm:gap-3">
                 <span class="font-semibold fs-md mono truncate inline-flex items-center gap-1.5">
                   <!-- Direct-Docker node brand icon (e.g. truenas) when set. -->
-                  <img x-show="node.icon" :src="'/img/icons/' + node.icon + '.svg'" alt="" class="w-4 h-4 shrink-0" @error="$el.style.display='none'">
+                  <img x-show="node.icon" :src="node.icon ? '/img/icons/' + node.icon + '.svg' : null" alt="" class="w-4 h-4 shrink-0" @error="$el.style.display='none'">
                   <span class="truncate" x-text="node.name"></span>
                   <!-- "Direct" pill — this node is managed directly over SSH
                        (no Portainer). Signals the backend at a glance. -->

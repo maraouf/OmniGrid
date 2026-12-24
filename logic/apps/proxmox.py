@@ -53,6 +53,7 @@ from typing import Any, Optional
 import httpx
 
 from logic.apps._common import (
+    AppClient, pick_named, read_json,
     DebugRecorder, cache_key, fetch_gate, peek_cache, resolve_base_url,
     resolve_cache_ttl, resolve_credential_target)
 from logic.coerce import as_dict, as_list, safe_int
@@ -185,8 +186,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, **_kw)
         return err
     url = base + _API + "/version"
     try:
-        async with httpx.AsyncClient(verify=_verify(chip), timeout=10.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=_verify(chip), timeout=10.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(url, headers=_headers(token))
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "detail": f"{type(e).__name__}: {e}", "status": 0}
@@ -413,8 +414,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
     perms_snippet = ""
     perms_probed = False
     try:
-        async with httpx.AsyncClient(verify=_verify(chip), timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=_verify(chip), timeout=20.0,
+                             follow_redirects=True) as cli:
             rr = await cli.get(res_url, headers=_headers(token))
             if rr.status_code != 200:
                 print(f"[proxmox] error: fetch host={host_id} url={rr.request.url} "
@@ -753,6 +754,15 @@ def _guest_row(r: dict) -> Optional[dict]:
     return out
 
 
+async def _read_guests(cli: "httpx.AsyncClient", base: str, token: str,
+                       *kinds: str) -> list:
+    """The cluster's guests of these ``kinds`` (``qemu`` / ``lxc``). Raises when
+    the list can't be read, so that isn't taken for "no such VM"."""
+    body = read_json(await cli.get(base + _API + "/cluster/resources", headers=_headers(token)))
+    return [r for r in as_list(as_dict(body).get("data"))
+            if isinstance(r, dict) and str(r.get("type") or "").lower() in kinds]
+
+
 async def _guests_skill(host_row: dict, chip: dict, *, kind: str,
                         host_id: Optional[str] = None) -> dict:
     """Read-only: list VMs (``kind='qemu'``) or containers (``kind='lxc'``) as
@@ -763,13 +773,11 @@ async def _guests_skill(host_row: dict, chip: dict, *, kind: str,
     label = "VMs" if kind == "qemu" else "containers"
     print(f"[proxmox] INFO proxmox_{kind} host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=_verify(chip), timeout=20.0,
-                                     follow_redirects=True) as cli:
-            body = await _get(cli, base + _API + "/cluster/resources", token)
+        async with AppClient(verify=_verify(chip), timeout=20.0,
+                             follow_redirects=True) as cli:
+            guests = await _read_guests(cli, base, token, kind)
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0, "detail": f"fetch failed: {type(e).__name__}: {e}"}
-    guests = [r for r in as_list(as_dict(body).get("data"))
-              if isinstance(r, dict) and str(r.get("type") or "").lower() == kind]
     if not guests:
         return {"ok": True, "status": 200, "detail": f"📦 No Proxmox {label} found."}
     guests.sort(key=lambda _r: (str(_r.get("status") or "") != "running",
@@ -800,8 +808,8 @@ async def _power_skill(host_row: dict, chip: dict, *, arg: Optional[str],
                        action: str, host_id: Optional[str] = None) -> dict:
     """Start (``action='start'``), gracefully stop (``action='shutdown'``) or
     gracefully reboot (``action='reboot'``) ONE guest. Resolves the target from
-    ``/cluster/resources`` by exact VMID (the per-row button) else a name
-    substring (AI / Telegram), then ``POST /nodes/{node}/{type}/{vmid}/status/
+    ``/cluster/resources`` by VMID (the per-row button) or name (AI /
+    Telegram; see ``pick_named``), then ``POST /nodes/{node}/{type}/{vmid}/status/
     {action}``. ``reboot`` is the graceful ACPI/agent restart (NOT a hard reset).
     Never raises."""
     needle = (arg or "").strip()
@@ -811,25 +819,18 @@ async def _power_skill(host_row: dict, chip: dict, *, arg: Optional[str],
     token, base, err = _resolve_skill_target(host_row, chip)
     if err:
         return err
-    nl = needle.lower()
     print(f"[proxmox] INFO proxmox_{action} host={host_id} target={needle!r}")
     try:
-        async with httpx.AsyncClient(verify=_verify(chip), timeout=20.0,
-                                     follow_redirects=True) as cli:
-            body = await _get(cli, base + _API + "/cluster/resources", token)
-            guests = [r for r in as_list(as_dict(body).get("data"))
-                      if isinstance(r, dict)
-                      and str(r.get("type") or "").lower() in ("qemu", "lxc")]
-            target = None
-            for r in guests:
-                if str(safe_int(r.get("vmid"))) == needle:  # exact VMID (button)
-                    target = r
-                    break
-                if target is None and nl in str(r.get("name") or "").lower():
-                    target = r
+        async with AppClient(verify=_verify(chip), timeout=20.0,
+                             follow_redirects=True) as cli:
+            guests = await _read_guests(cli, base, token, "qemu", "lxc")
+            # Stopping or rebooting takes the exact guest; starting one does no
+            # harm, so part of its name is enough there.
+            target, no_match = pick_named(
+                guests, needle, what="VM or container", loose=action == "start",
+                names=lambda r: r.get("name"), ids=lambda r: safe_int(r.get("vmid")))
             if target is None:
-                return {"ok": False, "status": 404,
-                        "detail": f"no Proxmox VM / container matched \"{needle}\""}
+                return no_match
             node = str(target.get("node") or "").strip()
             typ = str(target.get("type") or "").strip().lower()
             vmid = safe_int(target.get("vmid"))

@@ -835,7 +835,7 @@ export default {
     return JSON.stringify({
       tuning,
       plain,
-      api_key_dirty: !!((this.weatherForm || {}).api_key || ''),
+      api_key_dirty: (this.weatherForm || {}).api_key || '',
       clear_api_key: !!((this.weatherForm || {}).clear_api_key),
     });
   },

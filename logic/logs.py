@@ -421,6 +421,7 @@ _SECRET_PATTERNS: tuple = (
      r"\1[REDACTED]"),
     # api_key / apikey / token / secret / x-api-key / authorization
     # — the cluster of names that downstream tools use.
+    (r"(?i)([?&]key=)([^\s&'\"]+)", r"\1[REDACTED]"),
     (r"(?i)((?:api[_-]?key|apikey|token|secret|x-api-key|authorization)\s*[:=]\s*)([^\s,;'\"&]+)",
      r"\1[REDACTED]"),
     # AWS-style access keys (AKIA...) and secret keys (40-char base64).
@@ -463,7 +464,7 @@ def redact_secrets(text: str) -> str:
 # noinspection DuplicatedCode
 def recent_lines_window(*, hours: int = 24,
                         levels: Optional[Iterable[str]] = None,
-                        limit: int = 200) -> list[dict]:
+                        limit: int = 200, tag_prefix: str = "") -> list[dict]:
     """Return log lines from the past ``hours`` of PERSISTENT log
     files (NOT just the in-memory ring buffer), newest-last, filtered
     by severity level. Used by the AI palette so the assistant can
@@ -485,8 +486,11 @@ def recent_lines_window(*, hours: int = 24,
                   uncapped (use sparingly — a busy fleet writes
                   thousands of lines per hour).
 
+    ``tag_prefix`` — keep only lines whose ``[tag]`` starts with this.
+
     Each entry: ``{ts: float, level: str, text: str}`` matching the
-    in-memory `recent_lines` shape.
+    in-memory `recent_lines` shape. Reads whole files: call it from a worker
+    thread, never on the event loop.
 
     Format expected (from `_persist_line`):
        ``2026-05-08T12:34:56Z ERROR <message>\\n``
@@ -519,8 +523,15 @@ def recent_lines_window(*, hours: int = 24,
     # midnight (today's file + yesterday's file).
     days_back = max(1, (hours + 23) // 24 + 1) if hours and hours > 0 else 1
     today = datetime.fromtimestamp(now, tz=tz).date()
+    # The timestamps sort as text, so a line is only parsed once it is kept.
+    cutoff_iso = (datetime.fromtimestamp(cutoff_ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                  if cutoff_ts > 0 else "")
+    tag_start = f"[{tag_prefix}" if tag_prefix else ""
+    capped = limit is not None and limit > 0
     out: list[dict] = []
     for delta in range(days_back):
+        if capped and len(out) >= limit:
+            break  # older days can't add anything newer
         day = today - timedelta(days=delta)
         # Skip files older than cutoff. The cutoff_date is the
         # earliest day we still care about.
@@ -530,29 +541,30 @@ def recent_lines_window(*, hours: int = 24,
         path = safe_log_path(name)
         if not path or not os.path.isfile(path):  # type: ignore[attr-defined]
             continue
+        # Format: ``ISO_TS LEVEL <message>\n``. ISO_TS is 20 chars + space;
+        # LEVEL is 5 chars + space.
+        kept: deque = deque(maxlen=limit if capped else None)
         try:
             with open(path, encoding="utf-8", errors="replace") as f:
-                file_lines = f.readlines()
+                for raw in f:
+                    if len(raw) < 29 or raw[:20] < cutoff_iso:
+                        continue
+                    if levels_set is not None and raw[21:26].strip().lower() not in levels_set:
+                        continue
+                    if tag_start and not raw.startswith(tag_start, 27):
+                        continue
+                    kept.append(raw)
         except OSError:
             continue
-        # Parse newest-last. Format: ``ISO_TS LEVEL <message>\n``.
-        # ISO_TS is 20 chars + space; LEVEL is 5 chars + space.
-        for raw in file_lines:
-            raw = raw.rstrip("\n")
-            if len(raw) < 28:  # ts(20) + space + level(5) + space + at-least-1
-                continue
+        for raw in kept:
             ts_str = raw[:20]
             level_str = raw[21:26].strip().lower()
-            text = raw[27:]
+            text = raw[27:].rstrip("\n")
             try:
                 # parse the trailing-Z UTC timestamp into epoch seconds
                 ts_dt = datetime.strptime(ts_str, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
                 ts_epoch = ts_dt.timestamp()
             except ValueError:
-                continue
-            if cutoff_ts > 0 and ts_epoch < cutoff_ts:
-                continue
-            if levels_set is not None and level_str not in levels_set:
                 continue
             out.append({"ts": ts_epoch, "level": level_str, "text": text})
     # Sort newest-last across the day-spanning collection (within a

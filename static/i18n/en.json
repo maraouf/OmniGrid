@@ -5554,6 +5554,9 @@
       "destructive_hint": "This command matched a destructive pattern. Type the hostname to confirm.",
       "copied_output": "Copied SSH output"
     },
+    "ai_action_target_unknown": "Nothing here is called \"{name}\", so nothing was changed.",
+    "ai_action_target_many": "\"{name}\" matches more than one: {names}. Name one of them; nothing was changed.",
+    "ai_pause_needs_selection": "Select the hosts to pause on the Hosts page first. Nothing was paused.",
     "ai_action_no_target": "AI action requires a target — name an item or open one in the drawer first.",
     "ai_memory_added": "Memory added",
     "ai_memory_forgotten": "Memory forgotten",

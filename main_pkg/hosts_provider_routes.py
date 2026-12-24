@@ -59,6 +59,7 @@ Endpoints:
 # FastAPI's Depends() injection). Real bugs OUTSIDE these noise classes are
 # fixed inline.
 from main import *  # noqa: E402,F401,F403
+from logic.writes import in_turn  # noqa: E402
 # IDE contract: PyCharm/Pyright can't trace `from X import *`, so
 # every name resolved through the wildcard above would be flagged as
 # "Unresolved reference". The explicit imports below resolve at runtime
@@ -1480,7 +1481,8 @@ class ReauthIn(BaseModel):
 
 
 @app.post("/api/admin/reauth")
-async def api_admin_reauth(
+@in_turn
+def api_admin_reauth(
     body: ReauthIn,
     _request: Request,
     u: AdminUser,
@@ -1640,7 +1642,8 @@ def _require_reauth(request: Request, u: AdminUser) -> auth.User:
 
 # noinspection DuplicatedCode
 @app.post("/api/hosts/bulk/pause")
-async def api_hosts_bulk_pause(
+@in_turn
+def api_hosts_bulk_pause(
     body: HostsBulkPauseIn,
     request: Request,
     _u: auth.User = Depends(_require_reauth),
@@ -1760,7 +1763,8 @@ async def api_hosts_bulk_pause(
 
 # noinspection DuplicatedCode
 @app.post("/api/hosts/bulk/resume")
-async def api_hosts_bulk_resume(
+@in_turn
+def api_hosts_bulk_resume(
     body: HostsBulkResumeIn,
     request: Request,
     _u: AdminUser,
@@ -1858,7 +1862,8 @@ async def api_hosts_bulk_resume(
 # noinspection PyTypeChecker,PyUnresolvedReferences
 # noinspection DuplicatedCode
 @app.post("/api/hosts/bulk/snmp_vendors")
-async def api_hosts_bulk_snmp_vendors(
+@in_turn
+def api_hosts_bulk_snmp_vendors(
     body: HostsBulkSnmpVendorsIn,
     request: Request,
     _u: AdminUser,
@@ -1933,7 +1938,8 @@ async def api_hosts_bulk_snmp_vendors(
 # noinspection PyTypeChecker,PyUnresolvedReferences
 # noinspection DuplicatedCode
 @app.post("/api/hosts/bulk/snmp_tunables")
-async def api_hosts_bulk_snmp_tunables(
+@in_turn
+def api_hosts_bulk_snmp_tunables(
     body: HostsBulkSnmpTunablesIn,
     request: Request,
     _u: AdminUser,

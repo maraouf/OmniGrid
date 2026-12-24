@@ -404,6 +404,30 @@ async def _tls_probe(hostname: str, port: int, timeout_seconds: float, verify_tl
         return out
 
 
+# How much of a page is searched for the expected text.
+_BODY_LIMIT = 2 * 1024 * 1024
+
+
+async def fetch_status(client: httpx.AsyncClient, url: str, *, seconds: float,
+                       want_body: bool = False, extensions: Optional[dict] = None) -> tuple[int, str]:
+    """GET ``url``: its status and, when asked, the start of the page.
+
+    The page itself is not downloaded otherwise. A camera or radio stream never
+    ends, and httpx's timeout only limits the wait for the NEXT piece, so one
+    such address held up every probe after it for good."""
+    deadline = asyncio.get_running_loop().time() + seconds
+    async with asyncio.timeout_at(deadline + seconds):
+        async with client.stream("GET", url, headers={"User-Agent": "OmniGrid/http-probe"},  # noqa: S310
+                                 extensions=extensions or {}) as r:
+            page = bytearray()
+            if want_body:
+                async for piece in r.aiter_bytes():
+                    page += piece
+                    if len(page) >= _BODY_LIMIT or asyncio.get_running_loop().time() > deadline:
+                        break
+            return r.status_code, bytes(page).decode(r.encoding or "utf-8", errors="replace")
+
+
 def _status_in_accepted(status_code: int, accepted: Optional[Sequence[int]]) -> bool:
     """Status check — explicit list when supplied, else operator-
     tunable range via the ``HTTP_PROBE_DEFAULT_ACCEPTED_*_CODE``
@@ -542,19 +566,12 @@ async def probe_http_health(
             # admin already has host-network access, and probes
             # against RFC1918 / link-local home-lab gear are
             # LEGITIMATE deployment intent.
-            resp = await client.get(url_clean, headers={"User-Agent": "OmniGrid/http-probe"})  # noqa: S310
-            status_code = resp.status_code
-            latency_ms = int((time.monotonic() - t0) * 1000)
             cm_local = (content_match or "").strip()
-            if cm_local:
-                try:
-                    body_text = resp.text or ""
-                    content_match_ok = (cm_local in body_text)
-                except (ValueError, UnicodeDecodeError):
-                    # Binary body / encoding failure — treat as
-                    # "match not found" rather than blowing up.
-                    content_match_ok = False
-    except httpx.TimeoutException:
+            status_code, page = await fetch_status(
+                client, url_clean, seconds=timeout, want_body=bool(cm_local))
+            latency_ms = int((time.monotonic() - t0) * 1000)
+            content_match_ok = not cm_local or cm_local in page
+    except (httpx.TimeoutException, TimeoutError):
         http_error = "http timeout"
     except httpx.ConnectError as e:
         http_error = _clarify_http_connect_error(str(e))
@@ -587,22 +604,15 @@ async def probe_http_health(
                         timeout=timeout, verify=_verify, follow_redirects=True,
                     ) as _client2:
                         # codeql[py/full-ssrf] — same gate as the primary GET.
-                        _resp2 = await _client2.get(  # noqa: S310
-                            url_clean,
-                            headers={"User-Agent": "OmniGrid/http-probe"},
-                            extensions={"sni_hostname": _ip},
-                        )
-                    status_code = _resp2.status_code
+                        cm_local = (content_match or "").strip()
+                        status_code, page = await fetch_status(
+                            _client2, url_clean, seconds=timeout,
+                            want_body=bool(cm_local), extensions={"sni_hostname": _ip})
+                        content_match_ok = not cm_local or cm_local in page
                     latency_ms = int((time.monotonic() - t0) * 1000)
                     http_error = None  # retry succeeded — clear the SNI error
                     print(f"[http_probe] no-SNI retry OK for {url_clean} "
                           f"(via {_ip}, default vhost) status={status_code}")
-                    cm_local = (content_match or "").strip()
-                    if cm_local:
-                        try:
-                            content_match_ok = (cm_local in (_resp2.text or ""))
-                        except (ValueError, UnicodeDecodeError):
-                            content_match_ok = False
                 except (httpx.HTTPError, OSError) as _retry_err:
                     # No-SNI retry ALSO failed. The server refuses a handshake
                     # whose SNI doesn't match a configured vhost EVEN with no

@@ -31,9 +31,11 @@ import json
 import time
 from typing import Optional
 
+from logic.coerce import as_dict
 from logic.db import db_conn, prune_rows_older_than
 from logic.tuning import Tunable, tuning_int
 from logic import prayer_times as _pt
+from logic.writes import run_write
 
 # Obligatory prayers, in order — Sunrise is informational, never reminded.
 _PRAYER_KEYS = ("fajr", "dhuhr", "asr", "maghrib", "isha")
@@ -251,7 +253,7 @@ def _format_prayer_time(username: str, hhmm: str) -> str:
 
 
 async def _fire_reminder(username: str, *, name: str, hhmm: str, lead: int,
-                         label: str, prayer_key: str) -> None:
+                         label: str, prayer_key: str) -> bool:
     """Fire ONE prayer reminder through the standard notify() event system.
 
     Delivery + per-user routing (which mediums) is entirely notify()'s job:
@@ -260,14 +262,17 @@ async def _fire_reminder(username: str, *, name: str, hhmm: str, lead: int,
     Profile -> Notifications — exactly like every other notify event. The
     title/body feed the template placeholders: the ``"Prayer: <name>"``
     title becomes ``{name}`` (the notify template engine splits on ": ");
-    the detail line becomes ``{message}``."""
+    the detail line becomes ``{message}``.
+
+    ``lead`` is the minutes really left. False when every channel failed, so the
+    next check tries again while there is still time."""
     from logic.ops import notify  # noqa: PLC0415
     minutes = "minute" if lead == 1 else "minutes"
     detail = f"{name} at {_format_prayer_time(username, hhmm)}"
     if label:
         detail += f" · {label}"
     detail += f" — in {lead} {minutes}"
-    await notify(
+    outcome = await notify(
         f"Prayer: {name}",
         detail,
         event="prayer_reminder",
@@ -276,6 +281,47 @@ async def _fire_reminder(username: str, *, name: str, hhmm: str, lead: int,
         target_id=prayer_key,
         metadata={"prayer": prayer_key, "host": label},
     )
+    return bool(outcome["sent"]) or not outcome["failed"]
+
+
+async def _send_due(lead: int, now: int) -> None:
+    """Send every reminder whose time has come, once per user, day and prayer."""
+    # Users in the same city share one request.
+    fetched: dict[str, dict] = {}
+    for u in _located_users():
+        key = f"{round(u['lat'], 3)},{round(u['lon'], 3)}"
+        if key not in fetched:
+            try:
+                fetched[key] = await _pt.fetch(u["lat"], u["lon"], label=u.get("label") or "")
+            except Exception as e:  # noqa: BLE001
+                if isinstance(e, (asyncio.CancelledError, KeyboardInterrupt)):
+                    raise
+                print(f"[prayer_reminders] fetch failed for "
+                      f"{u['username']} ({key}): {e}", flush=True)
+                fetched[key] = {}
+        body = fetched[key]
+        greg = as_dict(body.get("gregorian")).get("date") or ""
+        if body.get("error") or not body.get("configured") or not greg:
+            continue
+        for pk in _PRAYER_KEYS:
+            row = as_dict(as_dict(body.get("timings")).get(pk))
+            ts = row.get("ts")
+            # Inside the lead window, prayer not yet passed.
+            if not isinstance(ts, int) or not ts - lead * 60 <= now < ts:
+                continue
+            if _already_sent(u["username"], greg, pk):
+                continue
+            left = max(1, round((ts - now) / 60))
+            delivered = await _fire_reminder(
+                u["username"], name=row.get("name") or pk.title(), hhmm=row.get("time") or "",
+                lead=left, label=u.get("label") or "", prayer_key=pk)
+            if not delivered:
+                print(f"[prayer_reminders] {u['username']}: {pk} not delivered, "
+                      f"trying again", flush=True)
+                continue
+            await run_write(_mark_sent, u["username"], greg, pk)
+            print(f"[prayer_reminders] {u['username']}: {pk} "
+                  f"reminder fired ({left}m before)", flush=True)
 
 
 async def reminder_loop() -> None:
@@ -284,73 +330,21 @@ async def reminder_loop() -> None:
     await asyncio.sleep(_FIRST_TICK_DELAY_SECONDS)
     last_prune_ts = 0.0
     while True:
-        interval = _check_interval_seconds()
         lead = _lead_minutes()
         # Three gates, all cheap, all re-read per tick so an Admin change
         # applies without restart: 0 lead disables the feature; Prayer Times
         # must be enabled (to fetch); the prayer_reminder notify event must
-        # be enabled globally (Admin -> Notifications, default OFF). The
-        # event gate short-circuits ALL per-user work + delivery.
-        if lead <= 0 or not _pt.is_enabled() or not _event_enabled():
-            await asyncio.sleep(max(interval, 15))
-            continue
-        lead_seconds = lead * 60
-        now = int(time.time())
-        users = _located_users()
-        if users:
-            # Cache fetched bodies per (lat,lon) within this tick so two
-            # users in the same city share one upstream call. Keyed by a
-            # quantised "lat,lon" string so the dict's key type stays a
-            # plain str (avoids the tuple-key inference noise).
-            body_cache: dict[str, dict] = {}
-            for u in users:
-                key = f"{round(u['lat'], 3)},{round(u['lon'], 3)}"
-                pbody = body_cache.get(key)
-                if pbody is None:
-                    try:
-                        pbody = await _pt.fetch(u["lat"], u["lon"],
-                                                label=u.get("label") or "")
-                    except Exception as e:  # noqa: BLE001
-                        if isinstance(e, (asyncio.CancelledError, KeyboardInterrupt)):
-                            raise
-                        print(f"[prayer_reminders] fetch failed for "
-                              f"{u['username']} ({key}): {e}", flush=True)
-                        pbody = {}
-                    body_cache[key] = pbody
-                if not pbody or pbody.get("error") or not pbody.get("configured"):
-                    continue
-                greg = (pbody.get("gregorian") or {}).get("date") or ""
-                timings = pbody.get("timings") or {}
-                if not greg or not isinstance(timings, dict):
-                    continue
-                for pk in _PRAYER_KEYS:
-                    row = timings.get(pk) or {}
-                    ts = row.get("ts")
-                    if not isinstance(ts, int):
-                        continue
-                    reminder_ts = ts - lead_seconds
-                    # Inside the lead window, prayer not yet passed.
-                    if not (reminder_ts <= now < ts):
-                        continue
-                    if _already_sent(u["username"], greg, pk):
-                        continue
-                    await _fire_reminder(
-                        u["username"],
-                        name=row.get("name") or pk.title(),
-                        hhmm=row.get("time") or "",
-                        lead=lead, label=u.get("label") or "", prayer_key=pk)
-                    # One notify() per (user, day, prayer); notify() itself
-                    # applies the per-user routing / per-medium gates, so the
-                    # dedup mark is unconditional (no re-attempt spam).
-                    _mark_sent(u["username"], greg, pk)
-                    print(f"[prayer_reminders] {u['username']}: {pk} "
-                          f"reminder fired (lead {lead}m)", flush=True)
-        # Periodic dedup prune.
-        nowf = time.time()
-        if (nowf - last_prune_ts) >= _PRUNE_EVERY_SECONDS:
-            removed = await asyncio.to_thread(_prune_dedup)
-            last_prune_ts = nowf
-            if removed:
-                print(f"[prayer_reminders] pruned {removed} old dedup row(s)",
-                      flush=True)
-        await asyncio.sleep(max(interval, 15))
+        # be enabled globally (Admin -> Notifications, default OFF).
+        try:
+            if lead > 0 and _pt.is_enabled() and _event_enabled():
+                await _send_due(lead, int(time.time()))
+            if time.time() - last_prune_ts >= _PRUNE_EVERY_SECONDS:
+                last_prune_ts = time.time()
+                removed = await asyncio.to_thread(_prune_dedup)
+                if removed:
+                    print(f"[prayer_reminders] pruned {removed} old dedup row(s)", flush=True)
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            raise
+        except Exception as e:  # noqa: BLE001 — one bad round must not end them all
+            print(f"[prayer_reminders] round failed: {type(e).__name__}: {e}", flush=True)
+        await asyncio.sleep(max(_check_interval_seconds(), 15))

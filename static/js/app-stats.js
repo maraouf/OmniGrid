@@ -513,7 +513,10 @@ export default {
       if (!r.ok) {
         return;
       }
-      this.statsSamples = await r.json();
+      const body = await r.json();
+      if (this.statsSamplesRange === r_arg) {  // another range was picked meanwhile
+        this.statsSamples = body;
+      }
     } catch (_) {
     } finally {
       this.statsSamplesLoaded = true;
@@ -533,7 +536,10 @@ export default {
       if (!r.ok) {
         return;
       }
-      this.statsIncidents = await r.json();
+      const body = await r.json();
+      if (this.statsIncidentsHours === h) {
+        this.statsIncidents = body;
+      }
     } catch (_) {
     } finally {
       this.statsIncidentsLoaded = true;
@@ -553,7 +559,10 @@ export default {
       if (!r.ok) {
         return;
       }
-      this.statsNetwork = await r.json();
+      const body = await r.json();
+      if (this.statsNetworkHours === h) {
+        this.statsNetwork = body;
+      }
     } catch (_) {
     } finally {
       this.statsNetworkLoaded = true;
@@ -1214,8 +1223,19 @@ export default {
       if (!rows) {
         continue;
       }
+      const own = new Map();
       for (const r of rows) {
-        const bin = Math.round((r.ts || 0) / BIN) * BIN;
+        const slot = Math.round((r.ts || 0) / BIN) * BIN;
+        own.set(slot, (own.get(slot) || []).concat(r));
+      }
+      // One value per container per slot: a sampler that runs more often than
+      // the slot is long would otherwise be counted twice in every other slot.
+      const mean = (list, k) => list.reduce((sum, r) => sum + (r[k] || 0), 0) / list.length;
+      for (const [bin, list] of own) {
+        const r = {
+          cpu: mean(list, 'cpu'), mem_used: mean(list, 'mem_used'),
+          mem_limit: mean(list, 'mem_limit'), size_root: mean(list, 'size_root'),
+        };
         const agg = byBin.get(bin) || {ts: bin, cpu: 0, mem_used: 0, mem_limit: 0, size_root: 0};
         agg.cpu += r.cpu || 0;
         agg.mem_used += r.mem_used || 0;

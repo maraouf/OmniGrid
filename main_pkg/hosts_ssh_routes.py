@@ -59,6 +59,7 @@ Endpoints:
 # FastAPI's Depends() injection). Real bugs OUTSIDE these noise classes are
 # fixed inline.
 from main import *  # noqa: E402,F401,F403
+from logic.writes import run_write  # noqa: E402
 # Explicit re-imports for PyCharm static analysis — the star-import
 # above propagates these at runtime but PyCharm cannot trace `from X
 # import *` to resolve symbol references. Each name listed here is
@@ -1285,7 +1286,7 @@ async def api_ssh_test(
     result = await _ssh.test_connection(host_id, _load_hosts_config())
     actor = getattr(request.state, "user", None)
     actor_name = getattr(actor, "username", None) or "unknown"
-    _ssh_write_audit_row(
+    await run_write(_ssh_write_audit_row,
         op_id=uuid.uuid4().hex[:8],
         actor=actor_name,
         host_id=host_id,
@@ -1346,7 +1347,7 @@ async def api_ssh_run(
     result["destructive"] = destructive_hits
     actor = getattr(request.state, "user", None)
     actor_name = getattr(actor, "username", None) or "unknown"
-    _ssh_write_audit_row(
+    await run_write(_ssh_write_audit_row,
         op_id=uuid.uuid4().hex[:8],
         actor=actor_name,
         host_id=host_id,
@@ -1745,7 +1746,7 @@ async def ws_ssh_terminal(websocket: WebSocket, host_id: str):
             await websocket.close(code=4500, reason="connect_failed")
             return
 
-        audit_row_id = _ssh_terminal_audit_open(
+        audit_row_id = await run_write(_ssh_terminal_audit_open,
             host_id=host_id, actor=actor, resolved=resolved,
         )
 
@@ -1931,7 +1932,7 @@ async def ws_ssh_terminal(websocket: WebSocket, host_id: str):
                 await asyncio.wait_for(conn.wait_closed(), timeout=_ssh_close_to)
             except (asyncio.TimeoutError, OSError, RuntimeError):
                 pass
-        _ssh_terminal_audit_close(
+        await run_write(_ssh_terminal_audit_close,
             row_id=audit_row_id,
             started_at=started_at,
             status=final_status,

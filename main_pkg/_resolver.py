@@ -37,13 +37,14 @@ neither side defines the name.
 from __future__ import annotations
 
 import sys
+from typing import Any
 
 # Per-(consumer, name) in-flight set. Threading-safe enough for our
 # single-replica deployment (CPython set ops are atomic under the GIL).
 _LOOKUP_GUARD: set[tuple[str, str]] = set()
 
 
-def resolve(consumer_module: str, name: str):
+def resolve(consumer_module: str, name: str) -> Any:
     """Look up ``name`` in ``main`` + every loaded sibling ``main_pkg.*``.
 
     Raises ``AttributeError`` on a true miss so the consumer module's
@@ -62,6 +63,7 @@ def resolve(consumer_module: str, name: str):
             n for n in tuple(sys.modules)
             if n.startswith("main_pkg.") and n != consumer_module
         )
+        is_none = False
         for mod_name in candidates:
             mod = sys.modules.get(mod_name)
             if mod is None:
@@ -69,6 +71,11 @@ def resolve(consumer_module: str, name: str):
             val = mod.__dict__.get(name)
             if val is not None:
                 return val
+            is_none = is_none or name in mod.__dict__
+        if is_none:
+            # Defined, with nothing in it yet (a task that never ran). Calling
+            # that "missing" failed every request that only asked.
+            return None
         raise AttributeError(name)
     finally:
         _LOOKUP_GUARD.discard(key)

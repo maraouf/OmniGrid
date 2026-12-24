@@ -5,10 +5,14 @@ database can't share the test runner's process.
 """
 from __future__ import annotations
 
+import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
+
+import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -50,3 +54,19 @@ def run_isolated(tmp_path: pathlib.Path, body: str, *, prelude: str = PRELUDE,
                        capture_output=True, encoding="utf-8", errors="replace", timeout=180)
     assert r.returncode == 0, (r.stdout + r.stderr)[-3000:]
     return r.stdout
+
+
+def run_page(tmp_path: pathlib.Path, js: str, env: dict | None = None):
+    """Run ``js`` against the page's real component in Node (see page_env.mjs)
+    and return what it hands to ``done(...)``. Skipped where Node isn't there."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    script = tmp_path / "page_check.mjs"
+    helper = (ROOT / "tests" / "page_env.mjs").as_uri()
+    script.write_text(f"import {{make, done}} from {json.dumps(helper)};\n{js}", encoding="utf-8")
+    r = subprocess.run([node, str(script)], cwd=ROOT, env={**os.environ, **(env or {})},
+                       capture_output=True, encoding="utf-8", errors="replace", timeout=180)
+    line = next((x for x in r.stdout.splitlines() if x.startswith("RESULT ")), None)
+    assert line, (r.stdout + r.stderr)[-3000:]
+    return json.loads(line[len("RESULT "):])

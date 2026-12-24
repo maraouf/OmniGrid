@@ -30,10 +30,10 @@ def _guard_source() -> str:
 
 
 def test_a_refusal_is_exempt_from_the_slow_first_attempt_gate():
-    """429 and 503 mean "not now", not "still working"."""
+    """429, 503 and 529 mean "not now", not "still working"."""
     src = _guard_source()
     assert "is_refusal" in src, "the refusal carve-out is gone"
-    assert "(429, 503)" in src, "the refusal statuses are no longer named"
+    assert "(429, 503, 529)" in src, "the refusal statuses are no longer named"
     assert "elapsed_ms >= first_max_ms and not is_refusal" in src, (
         "the elapsed-time gate no longer exempts refusals — a fast 503 will be "
         "declined again")

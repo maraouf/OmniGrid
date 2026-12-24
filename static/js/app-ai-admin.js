@@ -398,7 +398,7 @@ export default {
       active: active,
       model: (p.model || '').trim(),
       base_url: (p.base_url || '').trim(),
-      has_key: !!((p.api_key || '').trim()) || !!p.api_key_set,
+      has_key: (p.api_key || '').trim() || !!p.api_key_set,  // a newly typed key needs its own Test
     });
   },
   // Save gate: when AI is disabled, Save freely (nothing goes anywhere).
@@ -503,6 +503,7 @@ export default {
   },
   async loadAiDashboard(_force) {
     if (this.aiDashboardLoading) {
+      this._aiDashboardAgain = true;  // the range changed while this one loads
       return;
     }
     this.aiDashboardLoading = true;
@@ -521,6 +522,10 @@ export default {
       // gate in the partial expects this flag to distinguish "still
       // fetching" from "fetch completed, result is empty / failed".
       this.aiDashboardLoaded = true;
+    }
+    if (this._aiDashboardAgain) {
+      this._aiDashboardAgain = false;
+      return this.loadAiDashboard(true);
     }
     // Always refresh the memory list when the dashboard loads — the
     // AI tab and the memory pane share the same scope.

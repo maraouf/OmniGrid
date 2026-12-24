@@ -78,7 +78,8 @@ import httpx
 from functools import partial as _partial
 
 from logic.apps import _servarr
-from logic.apps._common import cache_key, fetch_gate, peek_cache, resolve_cache_ttl
+from logic.apps._common import (
+    AppClient, cache_key, fetch_gate, peek_cache, read_json, resolve_cache_ttl)
 from logic.coerce import as_dict, as_list, safe_float, safe_int
 
 # Servarr-family shared helpers (logic/apps/_servarr.py) bound to Sonarr's
@@ -92,7 +93,6 @@ _parse_disks = _servarr.parse_disks
 _primary_disk = _servarr.primary_disk
 _storage_summary_line = _servarr.storage_summary_line
 _year_suffix = _servarr.year_suffix
-_norm_title = _servarr.norm_title
 _GIB = _servarr.GIB
 _fetch_version = _partial(_servarr.fetch_version, api_version="v3")
 _resolve_skill_target = _partial(_servarr.resolve_skill_target, app_label="Sonarr")
@@ -352,8 +352,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
         return hit
     series_url = base + "/api/v3/series"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(series_url, headers=_headers(api_key))
             missing = await _missing_episode_count(cli, base, api_key)
             queue = 0
@@ -740,8 +740,8 @@ async def _upcoming_skill(host_row: dict, chip: dict, *,
     }
     print(f"[sonarr] INFO sonarr_upcoming host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/api/v3/calendar",
                               headers=_headers(api_key), params=params)
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
@@ -795,8 +795,8 @@ async def _queue_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[sonarr] INFO sonarr_queue host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/api/v3/queue", headers=_headers(api_key),
                               params={"pageSize": "20", "includeSeries": "true",
                                       "includeEpisode": "true"})
@@ -860,25 +860,17 @@ async def _queue_skill(host_row: dict, chip: dict, *,
 
 async def _sonarr_lookup(cli: httpx.AsyncClient, base: str, api_key: str,
                          query: str) -> Optional[dict]:
-    """Resolve a series via Sonarr's TVDB-backed lookup. A numeric ``query``
-    uses ``term=tvdb:<id>``; else the raw title. Returns the series dict (which
-    carries ``id > 0`` when already in the library) or ``None``."""
+    """Resolve a series via Sonarr's TVDB-backed lookup: the top hit for a title.
+    A number is a title first ("1883") and a TVDB id only when no show is called
+    that; ``tvdb:<id>`` is always an id. Returns the series dict (which carries
+    ``id > 0`` when already in the library) or ``None``."""
     q = (query or "").strip()
-    term = f"tvdb:{q}" if q.isdigit() else q
-    try:
-        r = await cli.get(base + "/api/v3/series/lookup",
-                          headers=_headers(api_key), params={"term": term})
-        if r.status_code != 200:
-            return None
-        arr = r.json()
-    except (httpx.HTTPError, OSError, ValueError, TypeError):
-        return None
-    if not isinstance(arr, list):
-        return None
-    for s in arr:
-        if isinstance(s, dict) and s.get("tvdbId"):
-            return s
-    return None
+    url = base + "/api/v3/series/lookup"
+    found = await _servarr.lookup_first(cli, url, api_key, q, id_field="tvdbId",
+                                        exact_title=q if q.isdigit() else "")
+    if found or not q.isdigit():
+        return found
+    return await _servarr.lookup_first(cli, url, api_key, f"tvdb:{q}", id_field="tvdbId")
 
 
 # noinspection DuplicatedCode
@@ -895,8 +887,8 @@ async def _series_info_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[sonarr] INFO sonarr_series_info host={host_id} query={query!r}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/api/v3/series", headers=_headers(api_key))
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0, "detail": f"lookup failed: {type(e).__name__}: {e}"}
@@ -947,8 +939,8 @@ async def _add_series_skill(host_row: dict, chip: dict, *,
         return err
     label = query
     try:
-        async with httpx.AsyncClient(verify=False, timeout=25.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=25.0,
+                             follow_redirects=True) as cli:
             series = await _sonarr_lookup(cli, base, api_key, query)
             if not series:
                 return {"ok": False, "status": 404,
@@ -958,13 +950,13 @@ async def _add_series_skill(host_row: dict, chip: dict, *,
                 return {"ok": True, "status": 200,
                         "detail": f"📺 {label} is already in your Sonarr library."}
             qp = await cli.get(base + "/api/v3/qualityprofile", headers=_headers(api_key))
-            profiles = qp.json() if qp.status_code == 200 else []
+            profiles = read_json(qp)
             if not isinstance(profiles, list) or not profiles:
                 return {"ok": False, "status": 0,
                         "detail": "no quality profile configured in Sonarr"}
             profile_id = safe_int((profiles[0] or {}).get("id"))
             rf = await cli.get(base + "/api/v3/rootfolder", headers=_headers(api_key))
-            folders = rf.json() if rf.status_code == 200 else []
+            folders = read_json(rf)
             folders = [f for f in folders if isinstance(f, dict) and f.get("path")] \
                 if isinstance(folders, list) else []
             if not folders:
@@ -1025,8 +1017,8 @@ async def _remove_series_skill(host_row: dict, chip: dict, *,
     if err:
         return err
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/api/v3/series", headers=_headers(api_key))
             if r.status_code in (401, 403):
                 return {"ok": False, "status": r.status_code, "detail": "auth failed (check api_key)"}
@@ -1036,10 +1028,10 @@ async def _remove_series_skill(host_row: dict, chip: dict, *,
                 series = r.json()
             except (ValueError, TypeError):
                 return {"ok": False, "status": 502, "detail": "non-JSON from upstream"}
-            s = _find_in_library(series, query)
-            if not s:
-                return {"ok": False, "status": 404,
-                        "detail": f"no series matching “{query}” in your Sonarr library"}
+            s, no_match = _servarr.pick_title(series, query, what="series in Sonarr",
+                                              id_field="tvdbId")
+            if s is None:
+                return no_match
             sid = safe_int(s.get("id"))
             label = f"{str(s.get('title') or query)}{_year_suffix(s.get('year'))}"
             print(f"[sonarr] INFO sonarr_remove_series host={host_id} id={sid} title={label!r}")
@@ -1074,8 +1066,8 @@ async def _search_series_skill(host_row: dict, chip: dict, *,
     if err:
         return err
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/api/v3/series", headers=_headers(api_key))
             if r.status_code in (401, 403):
                 return {"ok": False, "status": r.status_code, "detail": "auth failed (check api_key)"}

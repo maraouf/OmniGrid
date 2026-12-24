@@ -1138,11 +1138,7 @@ export default {
         // is the cost of the two paths existing at all; the alternative —
         // dispatching by a rule written fresh here — is how they drift.
         const _actionId = (j.action || '').toString().trim();
-        let _actionDesc = _actionId ? this._actionDescriptorById(_actionId) : null;
-        if (_actionDesc && _actionId === 'run_app_skill'
-          && this._appSkillIsDestructive(j.action_data)) {
-          _actionDesc = Object.assign({}, _actionDesc, {destructive: true});
-        }
+        const _actionDesc = this._aiActionDescriptor(_actionId, j.action_data);
         // Same reasoning as the first round: a reply that is only a directive
         // has nothing left after the directive lines are stripped, so name
         // the action rather than claiming the model said nothing.

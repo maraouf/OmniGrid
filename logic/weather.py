@@ -32,6 +32,7 @@ from typing import Callable, Optional
 
 import httpx
 
+from logic.coerce import as_dict, safe_int
 from logic.db import get_setting, get_setting_bool, read_location_setting
 from logic.env_keys import EnvKey, env_get
 from logic.settings_keys import Settings
@@ -361,6 +362,28 @@ async def fetch(lat: float, lon: float, *, label: str = "", force: bool = False)
 # --------------------------------------------------------------------
 # Open-Meteo (default — no API key required, NO moon data)
 # --------------------------------------------------------------------
+async def _get_json(url: str, params: dict) -> dict:
+    """GET one weather answer. Raises ValueError with a reason fit to show.
+
+    httpx's own text holds the full address, and for WeatherAPI.com the API key
+    is part of it; that text went to the log, the page and Telegram."""
+    try:
+        async with httpx.AsyncClient(timeout=_fetch_timeout()) as client:
+            r = await client.get(url, params=params)
+            answer = as_dict(r.json()) if r.content else {}
+    except httpx.TimeoutException:
+        raise ValueError(f"no answer within {_fetch_timeout():.0f} s") from None
+    except httpx.HTTPError as e:
+        raise ValueError(f"could not reach the service ({type(e).__name__})") from None
+    except ValueError:
+        raise ValueError("the service sent something that isn't weather data; check its address") from None
+    if r.status_code >= 400:
+        err = answer.get("error")
+        said = (err.get("message") if isinstance(err, dict) else answer.get("reason")) or ""
+        raise ValueError(f"the service answered HTTP {r.status_code}" + (f": {said}" if said else ""))
+    return answer
+
+
 async def _fetch_open_meteo(
     lat: float, lon: float, *, label: str, fetched_at: int,
 ) -> dict:
@@ -384,15 +407,12 @@ async def _fetch_open_meteo(
         "timezone": "auto",
     }
     try:
-        async with httpx.AsyncClient(timeout=_fetch_timeout()) as client:
-            r = await client.get(upstream, params=params)
-            r.raise_for_status()
-            j = r.json() or {}
-    except Exception as e:  # noqa: BLE001
+        j = await _get_json(upstream, params)
+    except ValueError as e:
         return {"configured": True, "supports_moon": False, "provider": "open-meteo",
                 "error": str(e), "label": label, "upstream": upstream}
-    cur = j.get("current") or {}
-    code = int(cur.get("weather_code") or 0)
+    cur = as_dict(j.get("current"))
+    code = safe_int(cur.get("weather_code"))
     desc, icon = _WMO_CODES.get(code, ("Unknown", "weather-cloud"))
     forecast = []
     _raw_daily = j.get("daily")
@@ -473,11 +493,8 @@ async def _fetch_weatherapi(
         "alerts": "no",
     }
     try:
-        async with httpx.AsyncClient(timeout=_fetch_timeout()) as client:
-            r = await client.get(upstream, params=params)
-            r.raise_for_status()
-            j = r.json() or {}
-    except Exception as e:  # noqa: BLE001
+        j = await _get_json(upstream, params)
+    except ValueError as e:
         return {"configured": True, "supports_moon": True, "provider": "weatherapi",
                 "error": str(e), "label": label, "upstream": upstream}
     # WeatherAPI signals key / quota / location failures via an in-body
@@ -499,7 +516,7 @@ async def _fetch_weatherapi(
                 "label": label, "upstream": upstream}
     current = (j.get("current") or {}) if isinstance(j.get("current"), dict) else {}
     cond_obj = (current.get("condition") or {}) if isinstance(current.get("condition"), dict) else {}
-    code = int(cond_obj.get("code") or 0)
+    code = safe_int(cond_obj.get("code"))
     desc = (cond_obj.get("text") or "Unknown").strip()
     location = (j.get("location") or {}) if isinstance(j.get("location"), dict) else {}
     forecast_obj = (j.get("forecast") or {}) if isinstance(j.get("forecast"), dict) else {}
@@ -509,14 +526,14 @@ async def _fetch_weatherapi(
         for d in days_raw[:7]:
             if not isinstance(d, dict):
                 continue
-            day_block = d.get("day") or {}
-            astro = d.get("astro") or {}
-            day_cond = day_block.get("condition") or {}
+            day_block = as_dict(d.get("day"))
+            astro = as_dict(d.get("astro"))
+            day_cond = as_dict(day_block.get("condition"))
             forecast.append({
                 "date": d.get("date") or "",
                 "temp_max_c": day_block.get("maxtemp_c"),
                 "temp_min_c": day_block.get("mintemp_c"),
-                "code": int(day_cond.get("code") or 0),
+                "code": safe_int(day_cond.get("code")),
                 "condition": (day_cond.get("text") or "").strip(),
                 "precip_mm": day_block.get("totalprecip_mm"),
                 "humidity": day_block.get("avghumidity"),

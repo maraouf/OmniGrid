@@ -156,3 +156,18 @@ def test_the_post_merge_mounts_override_is_pool_aware():
         " provider-side dedup is now defeated downstream")
     assert 'm_total += float(_m.get("d") or 0)' not in src, (
         "the naive mounts sum is back")
+
+
+def test_a_volume_mounted_twice_is_counted_once():
+    """A NAS listing its data volume again under /opt: one row repeated."""
+    volume = (39030 * GIB, 28019 * GIB)
+    assert dedupe_shared_pool_totals([volume, (2 * GIB, GIB), volume]) == (39032 * GIB, 28020 * GIB)
+
+
+def test_snmp_free_memory_leaves_swap_out():
+    from logic import snmp
+    stats = snmp.extract_vendor_info({"ucd_mem_cpu": {
+        "1.3.6.1.4.1.2021.4.5.0": 2_083_840, "1.3.6.1.4.1.2021.4.6.0": 640_000,
+        "1.3.6.1.4.1.2021.4.11.0": 2_055_168}}, existing={})
+    assert stats["host_mem_free"] == 640_000 * 1024
+    assert stats["host_mem_used"] + stats["host_mem_free"] == stats["host_mem_total"]

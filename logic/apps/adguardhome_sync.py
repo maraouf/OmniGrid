@@ -66,6 +66,7 @@ import httpx
 _VERSION_RE = re.compile(r'class="h6 text-muted mb-0"\s*>\s*(?P<version>[^<(]+?)\s*\(', re.I)
 
 from logic.apps._common import (
+    AppClient, is_web_page,
     cache_key, fetch_preamble, peek_cache, resolve_base_url, resolve_cache_ttl)
 from logic.coerce import as_list, safe_int
 
@@ -283,8 +284,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, *,
         # follow_redirects=True: a reverse proxy in front of the sync UI may
         # 307/308 (http->https / trailing-slash); without following, that
         # surfaces as a bare "HTTP 307".
-        async with httpx.AsyncClient(verify=False, timeout=10.0,
-                                     follow_redirects=True, auth=auth) as cli:
+        async with AppClient(verify=False, timeout=10.0,
+                             follow_redirects=True, auth=auth) as cli:
             r = await cli.get(url, headers={"Accept": "application/json"})
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         print(f"[adguardsync] warning: test-connection {url} failed — {type(e).__name__}: {e}")
@@ -327,8 +328,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
     print(f"[adguardsync] INFO fetch host={host_id} svc_idx={service_idx} url={url}")
     version = ""
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True, auth=auth) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True, auth=auth) as cli:
             r = await cli.get(url, headers={"Accept": "application/json"})
             # Best-effort version scrape from the root web-UI page (the only
             # place the sync tool exposes it) — reuse the open client; a miss
@@ -493,8 +494,8 @@ async def _sync_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[adguardsync] INFO adguardsync_sync host={host_id}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=30.0,
-                                     follow_redirects=True, auth=auth) as cli:
+        async with AppClient(verify=False, timeout=30.0,
+                             follow_redirects=True, auth=auth) as cli:
             r = await cli.post(base + "/api/v1/sync")
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         print(f"[adguardsync] warning: sync host={host_id} failed — {type(e).__name__}: {e}")
@@ -713,8 +714,8 @@ async def _logs_skill(host_row: dict, chip: dict, *,
             time_fmt = ""
     print(f"[adguardsync] INFO adguardsync_logs host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True, auth=auth) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True, auth=auth) as cli:
             r = await cli.get(base + "/api/v1/logs")
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0, "detail": f"logs fetch failed: {type(e).__name__}: {e}"}
@@ -722,6 +723,9 @@ async def _logs_skill(host_row: dict, chip: dict, *,
         return {"ok": False, "status": r.status_code, "detail": "auth failed (check username / password)"}
     if r.status_code != 200:
         return {"ok": False, "status": r.status_code, "detail": f"HTTP {r.status_code}"}
+    if is_web_page(r):
+        return {"ok": False, "status": 502,
+                "detail": "a web page came back instead of the sync log; check the chip's address"}
     try:
         text = (r.text or "").strip()
     except (ValueError, TypeError):
@@ -743,8 +747,8 @@ async def _clear_logs_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[adguardsync] INFO adguardsync_clear_logs host={host_id}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True, auth=auth) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True, auth=auth) as cli:
             r = await cli.post(base + "/api/v1/clear-logs")
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0, "detail": f"clear-logs failed: {type(e).__name__}: {e}"}

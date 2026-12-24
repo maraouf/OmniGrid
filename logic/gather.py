@@ -14,6 +14,7 @@ add import gymnastics without reducing real complexity.
 """
 import asyncio
 import contextlib
+import ipaddress
 import itertools
 import json
 import sqlite3
@@ -27,6 +28,7 @@ from logic.coerce import safe_int
 from logic.stack_drift import command_text
 from logic.db import db_conn
 from logic.settings_keys import Settings
+from logic.writes import run_write
 
 # Canonical label-value sets for `omnigrid_items_total{status, type}`
 # . Single source of truth for the label cartesian product so
@@ -73,6 +75,22 @@ _refresh_numbers = itertools.count(1)
 _stored_refresh = 0
 
 
+# The last complete answer for each part of the list, per Portainer endpoint.
+# When one part doesn't answer, this one stands in for it.
+_CORE_PARTS = {"services", "containers", "tasks", "nodes"}
+_last_parts: dict[tuple, tuple[float, list]] = {}
+
+
+def _part_key(part: str) -> tuple:
+    return portainer.PORTAINER_URL, portainer.PORTAINER_ENDPOINT_ID, part
+
+
+def _is_not_a_swarm(e: BaseException) -> bool:
+    """Docker's own answer on a host without Swarm: there are no services, tasks
+    or nodes to list. That is a result, not a failure."""
+    return isinstance(e, httpx.HTTPStatusError) and "swarm" in e.response.text.lower()
+
+
 def get_cache() -> dict:
     """Return the live cache dict. Callers may read fields but should
     treat it as read-only — use :func:`invalidate_cache` to force a
@@ -101,6 +119,17 @@ def _load_hosts_config_for_gather() -> list[dict]:
     return parsed if isinstance(parsed, list) else []
 
 
+def _short_name(name: object) -> str:
+    """``docker`` for ``Docker.example.com``. An address stays whole: cut at the
+    first dot, every ``192.168.x.x`` would count as the same machine."""
+    text = str(name or "").strip().lower()
+    try:
+        ipaddress.ip_address(text)
+        return text
+    except ValueError:
+        return text.split(".", 1)[0]
+
+
 def _match_hosts_row(host: str, hosts_cfg: list[dict]) -> Optional[dict]:
     """Resolve a Swarm/Docker node name to a ``hosts_config`` row.
 
@@ -121,7 +150,7 @@ def _match_hosts_row(host: str, hosts_cfg: list[dict]) -> Optional[dict]:
     """
     if not host or not isinstance(hosts_cfg, list):
         return None
-    host_short = str(host).split(".", 1)[0].lower()
+    host_short = _short_name(host)
     host_low = str(host).lower()
     # Pass 1: exact id match.
     for h in hosts_cfg:
@@ -134,7 +163,7 @@ def _match_hosts_row(host: str, hosts_cfg: list[dict]) -> Optional[dict]:
         if not isinstance(h, dict):
             continue
         hid = str(h.get("id") or "").lower()
-        if hid and hid.split(".", 1)[0] == host_short:
+        if hid and _short_name(hid) == host_short:
             return h
     # Pass 3: provider-name match (short form).
     for h in hosts_cfg:
@@ -142,7 +171,7 @@ def _match_hosts_row(host: str, hosts_cfg: list[dict]) -> Optional[dict]:
             continue
         for key in ("beszel_name", "pulse_name", "webmin_name"):
             v = str(h.get(key) or "").lower()
-            if v and v.split(".", 1)[0] == host_short:
+            if v and _short_name(v) == host_short:
                 return h
     return None
 
@@ -496,10 +525,9 @@ def apply_host_snapshot_fallback(
             # reporting `TrueNAS` found nothing under `truenas` and its
             # card rendered with no host figures at all. Every other
             # node-name-to-curated-host lookup already folds case.
-            short = str(host).split(".", 1)[0].lower()
+            short = _short_name(host)
             for k, v in snapshots.items():
-                kl = str(k).lower()
-                if kl == short or kl.split(".", 1)[0] == short:
+                if _short_name(k) == short:
                     snap = v
                     break
         if not snap:
@@ -1270,9 +1298,15 @@ async def _classify_item_status(reg_client: "httpx.AsyncClient", item: dict,
                         if (node_platforms or {}).get(p.get("node") or "", "")})
         same = False
         if plats:
-            async with cap:
-                same = await registry.same_image_for_platforms(
-                    reg_client, item["image"], item["current_digest"], remote, plats)
+            try:
+                async with cap:
+                    same = await registry.same_image_for_platforms(
+                        reg_client, item["image"], item["current_digest"], remote, plats)
+            except registry.NoAnswer as e:
+                # Not knowing isn't an update: keep what the last check said.
+                item["digest_check_error"] = str(e)
+                if _keep_last_result(item):
+                    return
         if same:
             item["status"] = "up-to-date"
             item["digest_differs_other_arch"] = True
@@ -1283,6 +1317,145 @@ async def _classify_item_status(reg_client: "httpx.AsyncClient", item: dict,
 
 
 # noinspection DuplicatedCode
+def _is_own_job(svc: dict) -> bool:
+    """The short-lived job OmniGrid runs to fetch an image before an update."""
+    return str((svc.get("Spec") or {}).get("Name") or "").startswith("omnigrid-prefetch-")
+
+
+def _replica_counts(svc: dict, tasks: list, nodes: list) -> tuple[int, int]:
+    """``(running, wanted)`` for one service.
+
+    A job is done when it has finished, so its completed tasks count as running;
+    otherwise every job that did its work reads as stopped."""
+    spec = svc.get("Spec") or {}
+    mode = spec.get("Mode") or {}
+    job = mode.get("ReplicatedJob") or mode.get("GlobalJob")
+    good = ("running", "complete") if job is not None else ("running",)
+    now = ((svc.get("JobStatus") or {}).get("JobIteration") or {}).get("Index")
+    running = sum(
+        1 for t in tasks
+        if (t.get("Status") or {}).get("State") in good
+        and (t.get("DesiredState") == "running" if job is None
+             else now is None or (t.get("JobIteration") or {}).get("Index") == now))
+    if "Replicated" in mode:
+        return running, (mode["Replicated"] or {}).get("Replicas", 1)
+    if "ReplicatedJob" in mode:
+        return running, (job or {}).get("TotalCompletions") or (job or {}).get("MaxConcurrent") or 1
+    if "Global" in mode or "GlobalJob" in mode:
+        # Only nodes that satisfy the placement constraints and take work: a
+        # manager-pinned service isn't degraded because workers exist, and
+        # Swarm itself removes the task from a drained node.
+        placement = (spec.get("TaskTemplate") or {}).get("Placement") or {}
+        eligible = [n for n in nodes
+                    if _node_matches(n, placement.get("Constraints") or [])
+                    and (n.get("Spec") or {}).get("Availability") != "drain"]
+        return running, len(eligible) or 1
+    return running, 1
+
+
+def _task_placements(tasks: list, node_names: dict) -> list:
+    """Where a service's tasks are. Skips a task Swarm hasn't placed yet (no node
+    and not started): it showed as a phantom "? — pending" row beside the running
+    ones. A placed-but-pending task and a failed one still show."""
+    out = []
+    for t in tasks:
+        st = t.get("Status") or {}
+        node_id = t.get("NodeID")
+        waiting = (st.get("State") or "").lower() in (
+            "", "new", "pending", "allocated", "assigned", "accepted", "preparing")
+        if t.get("DesiredState") == "shutdown" or (not node_id and waiting):
+            continue
+        out.append({"node": node_names.get(node_id, "?"),
+                    "state": st.get("State"), "err": st.get("Err")})
+    return out
+
+
+def _task_failures(tasks: list, node_names: dict) -> tuple[list, str]:
+    """``(last ten failed attempts, headline error)``, newest first, so the drawer
+    can show why a service won't start without ``docker service ps``.
+
+    A ``shutdown`` task often carries an error that means nothing (exit 255 from
+    being replaced in a rolling update): it stays in the list, marked benign, and
+    never becomes the headline."""
+    failed = []
+    for t in tasks:
+        st = t.get("Status") or {}
+        err = (st.get("Err") or "").strip()
+        state = (st.get("State") or "").lower()
+        if not err and state not in ("rejected", "failed", "orphaned"):
+            continue
+        ts_raw = st.get("Timestamp") or t.get("CreatedAt") or ""
+        failed.append({"node": node_names.get(t.get("NodeID"), "?"), "state": st.get("State"),
+                       "err": err, "ts": ts_raw, "ts_epoch": _parse_docker_ts(ts_raw) or 0,
+                       "benign": state == "shutdown"})
+    failed.sort(key=lambda x: x["ts_epoch"], reverse=True)
+    return failed[:10], next((f["err"] for f in failed if f["err"] and not f["benign"]), "")
+
+
+def _spec_digest(svc: dict, tasks: list) -> Optional[str]:
+    """The image digest Swarm pinned: in the service's own spec, else in a task's,
+    a running one first."""
+    image = _container_spec(svc.get("Spec")).get("Image") or ""
+    if "@" in image:
+        return image.split("@", 1)[1]
+    pinned = [t for t in tasks if "@" in (_container_spec(t, "Spec").get("Image") or "")]
+    pinned.sort(key=lambda t: (t.get("Status") or {}).get("State") != "running")
+    return _container_spec(pinned[0], "Spec")["Image"].split("@", 1)[1] if pinned else None
+
+
+def _container_spec(holder: Any, key: str = "TaskTemplate") -> dict:
+    return ((holder or {}).get(key) or {}).get("ContainerSpec") or {}
+
+
+def _service_item(svc: dict, tasks: list, nodes: list, node_names: dict, ignores: list, *,
+                  digest: Optional[str], app_version: str = "",
+                  stack_id: Any = None, backend: str = "portainer") -> dict:
+    """The list entry for one Swarm service, the same for Portainer and for a
+    manager reached directly."""
+    spec = svc.get("Spec") or {}
+    cs = _container_spec(spec)
+    labels = spec.get("Labels") or {}
+    image = (cs.get("Image") or "").split("@", 1)[0]
+    stack_name = labels.get("com.docker.stack.namespace")
+    running, desired = _replica_counts(svc, tasks, nodes)
+    task_history, task_error = _task_failures(tasks, node_names)
+    if desired == 0 or running == 0:
+        health = "offline"
+    else:
+        health = "degraded" if running < desired else "healthy"
+    network_issue = service_network_issue(spec, stack_name)
+    if network_issue and health == "healthy":
+        health = "degraded"
+    return {
+        "id": f"svc:{svc['ID'][:12]}",
+        "raw_id": svc["ID"],
+        "name": spec.get("Name", ""),
+        "type": "service",
+        "image": image,
+        "app_version": (app_version or _extract_app_version(cs.get("Labels") or {})
+                        or _extract_app_version(labels)),
+        "tag": registry.tag_of(image),
+        "current_digest": digest,
+        "stack": stack_name,
+        "stack_id": stack_id,
+        "replicas": {"desired": desired, "running": running},
+        "placements": _task_placements(tasks, node_names),
+        "task_error": task_error,
+        "task_history": task_history,
+        "network_issue": network_issue,
+        "command": command_text(list(cs.get("Command") or []) + list(cs.get("Args") or [])),
+        "health": health,
+        "state": "running" if running > 0 else "stopped",
+        "removable": False,
+        "hub_link": registry.hub_link(image),
+        "ignored": _is_ignored_row(image, stack_name, ignores),
+        "created": spec.get("CreatedAt") or svc.get("CreatedAt"),
+        "updated": spec.get("UpdatedAt") or svc.get("UpdatedAt"),
+        "ports": _extract_service_ports(svc),
+        "backend": backend,
+    }
+
+
 def _build_direct_service_items(services: list, tasks: list, nodes: list,
                                 backend: str, ignores: list) -> list:
     """Build ``type:"service"`` items for a direct-Docker node that is a Swarm
@@ -1303,112 +1476,12 @@ def _build_direct_service_items(services: list, tasks: list, nodes: list,
             tasks_by_service.setdefault(t["ServiceID"], []).append(t)
     out: list = []
     for svc in (services if isinstance(services, list) else []):
-        if not isinstance(svc, dict) or not svc.get("ID"):
+        if not isinstance(svc, dict) or not svc.get("ID") or _is_own_job(svc):
             continue
-        spec = svc.get("Spec") or {}
-        cs = (spec.get("TaskTemplate") or {}).get("ContainerSpec") or {}
-        full_image = cs.get("Image") or ""
-        image_name_tag = full_image.split("@", 1)[0] if "@" in full_image else full_image
-        current_digest = full_image.split("@", 1)[1] if "@" in full_image else None
-        labels = spec.get("Labels") or {}
-        stack_name = labels.get("com.docker.stack.namespace")
         svc_tasks = tasks_by_service.get(svc["ID"], [])
-        if not current_digest:
-            for t in svc_tasks:
-                t_img = ((t.get("Spec") or {}).get("ContainerSpec") or {}).get("Image") or ""
-                if "@" in t_img:
-                    current_digest = t_img.split("@", 1)[1]
-                    if (t.get("Status") or {}).get("State") == "running":
-                        break
-        running = sum(1 for t in svc_tasks
-                      if (t.get("Status") or {}).get("State") == "running"
-                      and t.get("DesiredState") == "running")
-        mode = spec.get("Mode") or {}
-        if "Replicated" in mode:
-            desired = mode["Replicated"].get("Replicas", 1)
-        elif "Global" in mode:
-            placement = (spec.get("TaskTemplate") or {}).get("Placement") or {}
-            constraints = placement.get("Constraints") or []
-            eligible = [n for n in (nodes if isinstance(nodes, list) else [])
-                        if _node_matches(n, constraints)]
-            desired = len(eligible) or 1
-        else:
-            desired = 1
-        placements = []
-        for t in svc_tasks:
-            if t.get("DesiredState") == "shutdown":
-                continue
-            st = t.get("Status") or {}
-            state = (st.get("State") or "").lower()
-            node_id = t.get("NodeID")
-            if not node_id and state in ("", "new", "pending", "allocated",
-                                         "assigned", "accepted", "preparing"):
-                continue
-            placements.append({"node": node_label_by_id.get(node_id, "?"),
-                               "state": st.get("State"), "err": st.get("Err")})
-        # Task-level failure history — same shape as the Portainer path so the
-        # service drawer's failure-history pane works for direct services.
-        # Surface tasks in a genuinely-failed state OR carrying a non-empty Err;
-        # mark shutdown-with-err as benign (rolling-update replacement) so the
-        # headline task_error prefers a real failure.
-        failed_tasks = []
-        for t in svc_tasks:
-            st = t.get("Status") or {}
-            err = (st.get("Err") or "").strip()
-            state = (st.get("State") or "").lower()
-            if not err and state not in ("rejected", "failed", "orphaned"):
-                continue
-            ts_raw = st.get("Timestamp") or t.get("CreatedAt") or ""
-            failed_tasks.append({
-                "node": node_label_by_id.get(t.get("NodeID"), "?"),
-                "state": st.get("State"),
-                "err": err,
-                "ts": ts_raw,
-                "ts_epoch": _parse_docker_ts(ts_raw) or 0,
-                "benign": state == "shutdown",
-            })
-        failed_tasks.sort(key=lambda x: x.get("ts_epoch") or 0, reverse=True)
-        task_history = failed_tasks[:10]
-        task_error = next(
-            (ft["err"] for ft in failed_tasks if ft.get("err") and not ft.get("benign")),
-            "")
-        if desired == 0 or running == 0:
-            health = "offline"
-        elif running < desired:
-            health = "degraded"
-        else:
-            health = "healthy"
-        network_issue = service_network_issue(spec, stack_name)
-        if network_issue and health == "healthy":
-            health = "degraded"
-        out.append({
-            "id": f"svc:{svc['ID'][:12]}",
-            "raw_id": svc["ID"],
-            "name": spec.get("Name", ""),
-            "type": "service",
-            "image": image_name_tag,
-            "app_version": (_extract_app_version(cs.get("Labels") or {})
-                            or _extract_app_version(labels)),
-            "tag": registry.tag_of(image_name_tag),
-            "current_digest": current_digest,
-            "stack": stack_name,
-            "stack_id": None,
-            "replicas": {"desired": desired, "running": running},
-            "placements": placements,
-            "task_error": task_error,
-            "task_history": task_history,
-            "network_issue": network_issue,
-            "command": command_text(list(cs.get("Command") or []) + list(cs.get("Args") or [])),
-            "health": health,
-            "state": "running" if running > 0 else "stopped",
-            "removable": False,
-            "hub_link": registry.hub_link(image_name_tag),
-            "ignored": _is_ignored_row(image_name_tag, stack_name, ignores),
-            "created": spec.get("CreatedAt") or svc.get("CreatedAt"),
-            "updated": spec.get("UpdatedAt") or svc.get("UpdatedAt"),
-            "ports": _extract_service_ports(svc),
-            "backend": backend,
-        })
+        out.append(_service_item(svc, svc_tasks, nodes if isinstance(nodes, list) else [],
+                                 node_label_by_id, ignores,
+                                 digest=_spec_digest(svc, svc_tasks), backend=backend))
     return out
 
 
@@ -1512,17 +1585,17 @@ async def _gather_one_docker_node(node: dict, ignores: list) -> "tuple[list, str
         items: list = []
         _swarm_nodes: list = []
         if is_manager:
-            try:
-                _ss, services, _s = await cli.get("/services")
-                _ts, sw_tasks, _t = await cli.get("/tasks")
-                _ns, sw_nodes, _n = await cli.get("/nodes")
-                _swarm_nodes = sw_nodes if isinstance(sw_nodes, list) else []
-                items.extend(_build_direct_service_items(
-                    services if isinstance(services, list) else [],
-                    sw_tasks if isinstance(sw_tasks, list) else [],
-                    _swarm_nodes, backend, ignores))
-            except docker_direct.DockerDirectError as e:
-                print(f"[docker] swarm services on node {node_id!r} skipped: {e}")
+            # Their running containers are left out below, so a list that failed
+            # must fail the node: skipped, the services would just be gone.
+            parts = []
+            for part in ("services", "tasks", "nodes"):
+                pstatus, rows, _p = await cli.get(f"/{part}")
+                if pstatus != 200 or not isinstance(rows, list):
+                    raise docker_direct.DockerDirectError(f"GET /{part} returned HTTP {pstatus}")
+                parts.append(rows)
+            _swarm_nodes = parts[2]
+            items.extend(_build_direct_service_items(
+                parts[0], parts[1], _swarm_nodes, backend, ignores))
         img_cache: dict = {}
         for cont in containers:
             if not isinstance(cont, dict) or not cont.get("Id"):
@@ -1681,9 +1754,15 @@ async def merge_docker_nodes_into_cache() -> None:
         _snapshots = {}
     reg_sem = asyncio.Semaphore(portainer.registry_concurrency())
     async with httpx.AsyncClient(timeout=reg_to) as reg_client:
-        for node in nodes_cfg:
+        # All at once: one node that is off would otherwise hold up the others
+        # for its whole connection timeout.
+        reads = await asyncio.gather(
+            *(_gather_one_docker_node(node, ignores) for node in nodes_cfg), return_exceptions=True)
+        for node, read in zip(nodes_cfg, reads):
             try:
-                node_items, label, ninfo_map = await _gather_one_docker_node(node, ignores)
+                if isinstance(read, BaseException):
+                    raise read
+                node_items, label, ninfo_map = read
             except (asyncio.CancelledError, KeyboardInterrupt):
                 raise
             except Exception as e:  # noqa: BLE001
@@ -1819,6 +1898,15 @@ def _node_attr(node: dict, key: str):
     return None
 
 
+def _node_ip_in(node: dict, wanted: str) -> bool:
+    """``node.ip == 10.0.0.0/8`` or one address."""
+    try:
+        return (ipaddress.ip_address((node.get("Status") or {}).get("Addr") or "")
+                in ipaddress.ip_network(wanted, strict=False))
+    except ValueError:
+        return False
+
+
 def _node_matches(node: dict, constraints: list[str]) -> bool:
     """Return True if the node satisfies every Swarm placement constraint."""
     for c in constraints or []:
@@ -1829,9 +1917,11 @@ def _node_matches(node: dict, constraints: list[str]) -> bool:
                 break
         if not op:
             continue  # unrecognised — don't filter it out
-        left, right = c.split(op, 1)
-        actual = _node_attr(node, left.strip())
-        equal = (str(actual) == right.strip())
+        left, right = (part.strip() for part in c.split(op, 1))
+        if left == "node.ip":
+            equal = _node_ip_in(node, right)
+        else:  # Swarm compares without regard to case
+            equal = str(_node_attr(node, left)).lower() == right.lower()
         if op == "==" and not equal:
             return False
         if op == "!=" and equal:
@@ -1892,7 +1982,7 @@ async def gather() -> None:
         metrics.populate_from_cache(_cache)
         # Idempotent first-success seed for the prune-node sample
         # schedule. No-op once seeded; cheap when nodes are still empty.
-        _seed_default_schedules_after_first_gather()
+        await run_write(_seed_default_schedules_after_first_gather)
 
 
 async def _gather_impl() -> None:
@@ -1913,6 +2003,8 @@ async def _gather_impl() -> None:
         # Portainer not configured — direct-Docker nodes (if any) are the SOLE
         # backend, so the operator still sees their containers / Node card.
         await _safe_merge_docker("no-portainer path")
+        _cache.pop("_stale", None)
+        await _after_refresh()
         return
     # Per-use TUNABLE read so a Save in Admin → Portainer takes
     # effect on the next gather. Defensive fallback to legacy 60s
@@ -1943,13 +2035,21 @@ async def _gather_impl() -> None:
             Portainer-unreachable detection below.
             """
             try:
-                return await coro
+                answer = await coro
+                if label:
+                    if not isinstance(answer, list):
+                        raise ValueError(f"{label}: expected a list, got {type(answer).__name__}")
+                    _last_parts[_part_key(label)] = (time.time(), answer)
+                return answer
             except (asyncio.CancelledError, KeyboardInterrupt):
                 raise
             except Exception as gather_err:  # noqa: BLE001
+                if label and _is_not_a_swarm(gather_err):
+                    return fb
                 print(f"[gather] {gather_err}")
                 if label:
                     _failed.add(label)
+                    return _last_parts.get(_part_key(label), (0.0, fb))[1]
                 return fb
 
         # Parallel fan-out — closes the doc/code drift the project conventions
@@ -1974,13 +2074,21 @@ async def _gather_impl() -> None:
         # still re-merge the INDEPENDENT direct-Docker nodes (their own backend,
         # reachable over SSH regardless of Portainer), and return. `mark_reachable`
         # keeps the gather authoritative alongside the lifespan probe loop.
-        if {"services", "containers", "tasks", "nodes"}.issubset(_failed):
-            portainer.mark_reachable(False)
+        #
+        # When only SOME failed, the last answer stands in for each of them:
+        # an empty one would make every service vanish, or show as stopped, over
+        # one slow request. With no last answer yet (just started), the list on
+        # screen stays as it is.
+        _core_failed = _CORE_PARTS & _failed
+        _no_answer_yet = [p for p in _core_failed if _part_key(p) not in _last_parts]
+        if _core_failed == _CORE_PARTS or _no_answer_yet:
+            if _core_failed == _CORE_PARTS:
+                portainer.mark_reachable(False)
             _since = portainer.reachability_state().get("unreachable_since")
             _cache["_stale_portainer"] = True
             _cache["_portainer_unreachable_since"] = _since
-            print("[gather] Portainer unreachable — keeping last-good snapshot "
-                  f"(unreachable since {_since})")
+            print(f"[gather] warning: no answer from Portainer for {', '.join(sorted(_core_failed))} — "
+                  f"keeping the last list (unreachable since {_since})")
             await _safe_merge_docker("portainer-unreachable path")
             return
         # Reachable — clear any prior stale markers so the cache reads fresh.
@@ -1988,7 +2096,14 @@ async def _gather_impl() -> None:
         _cache.pop("_stale_portainer", None)
         _cache.pop("_portainer_unreachable_since", None)
 
-        node_map = {n["ID"]: n["Description"]["Hostname"] for n in nodes}
+        if _core_failed:
+            _ages = ", ".join(f"{p} ({time.time() - _last_parts[_part_key(p)][0]:.0f}s old)"
+                              for p in sorted(_core_failed))
+            print(f"[gather] warning: Portainer didn't answer for part of the list; "
+                  f"using the last answer: {_ages}")
+
+        node_map = {n["ID"]: (n.get("Description") or {}).get("Hostname") or n["ID"]
+                    for n in nodes if isinstance(n, dict) and n.get("ID")}
         # hostname -> "linux/amd64" for the index -> sub-manifest check in
         # `enrich`. Docker spells the arch `x86_64`; registry.normalize_platform
         # converts to the OCI spelling, which is the whole point of going
@@ -2003,7 +2118,7 @@ async def _gather_impl() -> None:
             _p = registry.normalize_platform(_plat.get("OS", ""), _plat.get("Architecture", ""))
             if _p:
                 node_platforms[_host] = _p
-        stack_by_name = {s["Name"]: s for s in stacks_list}
+        stack_by_name = {s["Name"]: s for s in stacks_list if isinstance(s, dict) and s.get("Name")}
 
         # Per-node capacity + oldest-running-task timestamp. Keyed by
         # hostname so the frontend doesn't need to join NodeID → host
@@ -2159,11 +2274,13 @@ async def _gather_impl() -> None:
         # "beszel,pulse,node_exporter,webmin" → merged, best-of
         # Merge order runs providers in increasing "authority" for
         # their specialty:
-        # 1. Beszel          (broad coverage, cross-platform)
-        # 2. Pulse           (deep on PVE, silent on non-PVE)
-        # 3. node-exporter   (deep on Linux — per-mount disks, NICs)
-        # 4. Webmin          (distro-native — pending updates, mounts
-        #                     per-host API, runs last as tiebreaker)
+        # 1. Pulse           (the hypervisor's view, silent on non-PVE)
+        # 2. SNMP            (network gear, coarse on everything else)
+        # 3. Beszel          (broad coverage, cross-platform)
+        # 4. node-exporter   (deep on Linux — per-mount disks, NICs)
+        # 5. Webmin          (distro-native — pending updates, mounts)
+        # 6. Ping            (reachability only)
+        # The same order as the Hosts page (_merge_one_host).
         # The ``_merge_best`` helper (below) only overwrites when the
         # new source has a meaningful value, so enabling Pulse on a
         # mixed fleet doesn't wipe Beszel's cpu/mem reading on hosts
@@ -2206,70 +2323,8 @@ async def _gather_impl() -> None:
                     return True
             return False
 
-        if "beszel" in active_sources and df_hosts:
-            # One HTTP call to the hub fetches every system's latest
-            # snapshot. Docker hostname → Beszel ``host`` field via
-            # ``beszel_aliases`` (JSON map in the settings table) so
-            # operators don't have to rename a host on either side when
-            # the two naturally differ (e.g. Swarm hostname
-            # ``docker01`` but Beszel host ``docker.example.com``).
-            # Nodes absent from the alias map fall back to identity.
-            # NOTE: we match against Beszel's ``host`` (agent hostname),
-            # not ``name`` (user-editable label), because ``host`` is
-            # stable and typically matches what Docker reports.
-            import json as _json
-            hub_url = get_setting(Settings.BESZEL_HUB_URL) or ""
-            ident = get_setting(Settings.BESZEL_IDENTITY) or ""
-            passw = get_setting(Settings.BESZEL_PASSWORD) or ""
-            verify = (get_setting(Settings.BESZEL_VERIFY_TLS, "true") or "true").lower() == "true"
-            try:
-                aliases = _json.loads(get_setting(Settings.BESZEL_ALIASES, "{}") or "{}")
-                if not isinstance(aliases, dict):
-                    aliases = {}
-            except ValueError:
-                aliases = {}
-            result = await _beszel.probe_hub(hub_url, ident, passw, verify_tls=verify)
-            err = result.get("error")
-            systems = result.get("systems") or {}
-            hosts_cfg = _load_hosts_config_for_gather()
-            for host in df_hosts:
-                if host in nodes_info:
-                    if err:
-                        nodes_info[host]["exporter_error"] = f"beszel: {err}"
-                        continue
-                    # Resolution order: explicit alias → hosts_config
-                    # row's beszel_name (for short-vs-FQDN case) →
-                    # bare Docker hostname. First meaningful value wins.
-                    beszel_name = aliases.get(host, "")
-                    if not beszel_name:
-                        row = _match_hosts_row(host, hosts_cfg)
-                        if row and (row.get("beszel_name") or "").strip():
-                            beszel_name = row["beszel_name"].strip()
-                    if not beszel_name:
-                        beszel_name = host
-                    stats = systems.get(beszel_name)
-                    if not isinstance(stats, dict):
-                        # No matching Beszel system — surface the miss
-                        # with both names in the error so the operator
-                        # knows whether to add an alias or rename in
-                        # Beszel.
-                        hint = (
-                            f"'{beszel_name}' (aliased from '{host}')"
-                            if beszel_name != host else f"'{host}'"
-                        )
-                        nodes_info[host]["exporter_error"] = (
-                            f"beszel: no system named {hint} in the hub"
-                        )
-                        continue
-                    _merge_best(nodes_info[host], stats)
-                    if _provider_returned_data(stats):
-                        nodes_info[host].setdefault("_providers", []).append("beszel")
-
-        # Pulse (rcourtman/Pulse) — Proxmox VE monitoring. Runs BETWEEN
-        # Beszel and node-exporter: overwrites Beszel for PVE hosts
-        # where Pulse has the authoritative view (cpu / mem / disk /
-        # uptime from the hypervisor itself), but node-exporter still
-        # wins if both are enabled.
+        # Pulse (rcourtman/Pulse) — Proxmox VE monitoring. Runs first: it sees a
+        # machine from the outside, so every agent inside one overrides it.
         if "pulse" in active_sources and df_hosts:
             import json as _json
             from logic import pulse as _pulse
@@ -2436,6 +2491,67 @@ async def _gather_impl() -> None:
                 _merge_best(nodes_info[host], stats)
                 if _provider_returned_data(stats):
                     nodes_info[host].setdefault("_providers", []).append("snmp")
+
+        # Beszel — after Pulse and SNMP, so its numbers from inside the machine
+        # win over the hypervisor's and the device's view of it.
+        if "beszel" in active_sources and df_hosts:
+            # One HTTP call to the hub fetches every system's latest
+            # snapshot. Docker hostname → Beszel ``host`` field via
+            # ``beszel_aliases`` (JSON map in the settings table) so
+            # operators don't have to rename a host on either side when
+            # the two naturally differ (e.g. Swarm hostname
+            # ``docker01`` but Beszel host ``docker.example.com``).
+            # Nodes absent from the alias map fall back to identity.
+            # NOTE: we match against Beszel's ``host`` (agent hostname),
+            # not ``name`` (user-editable label), because ``host`` is
+            # stable and typically matches what Docker reports.
+            import json as _json
+            hub_url = get_setting(Settings.BESZEL_HUB_URL) or ""
+            ident = get_setting(Settings.BESZEL_IDENTITY) or ""
+            passw = get_setting(Settings.BESZEL_PASSWORD) or ""
+            verify = (get_setting(Settings.BESZEL_VERIFY_TLS, "true") or "true").lower() == "true"
+            try:
+                aliases = _json.loads(get_setting(Settings.BESZEL_ALIASES, "{}") or "{}")
+                if not isinstance(aliases, dict):
+                    aliases = {}
+            except ValueError:
+                aliases = {}
+            result = await _beszel.probe_hub(hub_url, ident, passw, verify_tls=verify)
+            err = result.get("error")
+            systems = result.get("systems") or {}
+            hosts_cfg = _load_hosts_config_for_gather()
+            for host in df_hosts:
+                if host in nodes_info:
+                    if err:
+                        nodes_info[host]["exporter_error"] = f"beszel: {err}"
+                        continue
+                    # Resolution order: explicit alias → hosts_config
+                    # row's beszel_name (for short-vs-FQDN case) →
+                    # bare Docker hostname. First meaningful value wins.
+                    beszel_name = aliases.get(host, "")
+                    if not beszel_name:
+                        row = _match_hosts_row(host, hosts_cfg)
+                        if row and (row.get("beszel_name") or "").strip():
+                            beszel_name = row["beszel_name"].strip()
+                    if not beszel_name:
+                        beszel_name = host
+                    stats = _beszel.lookup(systems, beszel_name)
+                    if not isinstance(stats, dict):
+                        # No matching Beszel system — surface the miss
+                        # with both names in the error so the operator
+                        # knows whether to add an alias or rename in
+                        # Beszel.
+                        hint = (
+                            f"'{beszel_name}' (aliased from '{host}')"
+                            if beszel_name != host else f"'{host}'"
+                        )
+                        nodes_info[host]["exporter_error"] = (
+                            f"beszel: no system named {hint} in the hub"
+                        )
+                        continue
+                    _merge_best(nodes_info[host], stats)
+                    if _provider_returned_data(stats):
+                        nodes_info[host].setdefault("_providers", []).append("beszel")
 
         # node-exporter runs AFTER beszel + pulse when enabled, so its
         # richer Linux-native fields (per-mount disks via node_filesystem_*,
@@ -2617,8 +2733,14 @@ async def _gather_impl() -> None:
         # routed to the same daemon and the lists are identical; we detect
         # that and skip the map so we don't mislabel everything.
         hostnames = [h for h in node_map.values() if h]
-        container_node_by_id: dict[str, str] = {}
-        if len(hostnames) >= 2:
+        # The agent names the node on each container it lists. Only what it
+        # didn't name has to be worked out below, one request per node.
+        container_node_by_id: dict[str, str] = {
+            c["Id"]: name for c in containers
+            if (name := portainer.node_named_on(c)) in hostnames}
+        _unnamed = [c for c in containers if c["Id"] not in container_node_by_id
+                    and not (c.get("Labels") or {}).get("com.docker.swarm.node.id")]
+        if len(hostnames) >= 2 and _unnamed:
             per_node = await asyncio.gather(*(
                 safe(portainer.pg(client, f"{ep}/containers/json?all=1", agent_target=h), [])
                 for h in hostnames
@@ -2626,9 +2748,9 @@ async def _gather_impl() -> None:
             id_sets = [{c["Id"] for c in lst} for lst in per_node]
             sizes = [len(s) for s in id_sets]
             # If Portainer is NOT honouring the agent-target header, every
-            # per-node call returns the same set and sizes are identical.
-            # If sizes differ, the header IS being routed per node.
-            some_differ = len(set(sizes)) > 1
+            # per-node call returns the same set. Compared by content: two nodes
+            # that run the same NUMBER of containers are still two nodes.
+            some_differ = any(s != id_sets[0] for s in id_sets)
             # Some containers (Swarm global services, Portainer's own
             # agent) intentionally run on every node with different
             # container IDs. But some container IDs end up in multiple
@@ -2645,8 +2767,8 @@ async def _gather_impl() -> None:
             ambiguous = 0
             for h, s in zip(hostnames, id_sets):
                 for cid in s:
-                    if appearances[cid] == 1:
-                        container_node_by_id[cid] = h
+                    if appearances[cid] == 1 and some_differ:
+                        container_node_by_id.setdefault(cid, h)
                         pinned += 1
                     else:
                         ambiguous += 1
@@ -2656,9 +2778,6 @@ async def _gather_impl() -> None:
             print(f"[gather] per-node sweep: hostnames={hostnames} "
                   f"sizes={sizes} agent_routing={some_differ} "
                   f"pinned={pinned} ambiguous_refs={ambiguous}")
-            if not some_differ:
-                # Header being ignored for every call — no signal.
-                container_node_by_id.clear()
 
         # Resolve-by-probe. For containers the sweep left ambiguous AND
         # that have NO Swarm node-id label (plain compose containers
@@ -2762,17 +2881,26 @@ async def _gather_impl() -> None:
         # image don't trigger N image-inspect calls.
         image_digest_cache: dict[str, Optional[str]] = {}
         # image_id -> OCI app version label (or "" when none). Populated as a
-        # side-effect of _digest_for_image_id (which already inspects the image)
+        # side-effect of _digest_of (which already inspects the image)
         # so service items can resolve a version without an extra round-trip.
         image_version_cache: dict[str, str] = {}
 
-        async def _digest_for_image_id(image_id: str) -> Optional[str]:
+        async def _digest_of(of: dict) -> Optional[str]:
+            """The registry digest of the image a container runs, asked of the
+            node it runs on: another node may not have that image at all."""
+            image_id = of.get("ImageID") or of.get("Image")
             if not image_id:
                 return None
-            if image_id in image_digest_cache:
+            if image_digest_cache.get(image_id):
                 return image_digest_cache[image_id]
+            on_node = (node_map.get((of.get("Labels") or {}).get("com.docker.swarm.node.id"))
+                       or container_node_by_id.get(of["Id"]))
+            asked = f"{image_id}@{on_node}"
+            if asked in image_digest_cache:
+                return None
+            image_digest_cache[asked] = None
             try:
-                img_doc = await portainer.pg(client, f"{ep}/images/{image_id}/json")
+                img_doc = await portainer.pg(client, f"{ep}/images/{image_id}/json", agent_target=on_node)
                 # Cache the image's OCI version label while we have the doc open.
                 image_version_cache[image_id] = _extract_app_version(
                     (img_doc.get("Config") or {}).get("Labels") or {})
@@ -2783,51 +2911,21 @@ async def _gather_impl() -> None:
                         return digest
             except (httpx.HTTPError, OSError, ValueError) as digest_err:
                 print(f"[digest-fallback] {image_id[:12]}: {digest_err}")
-            image_digest_cache[image_id] = None
             return None
 
         with db_conn() as c:
             ignores = [dict(r) for r in c.execute("SELECT * FROM ignores").fetchall()]
 
-        def is_ignored(image, ig_stack):
-            """True if `image` or `ig_stack` matches any row in the ignores table."""
-            for ig in ignores:
-                p = ig["pattern"]
-                if ig["kind"] == "image" and p and p in (image or ""):
-                    return True
-                if ig["kind"] == "stack" and p and p == (ig_stack or ""):
-                    return True
-            return False
-
         items: list[dict] = []
 
         # --- Swarm services ---
         for svc in services:
-            spec = svc.get("Spec", {}) or {}
-            cs = (spec.get("TaskTemplate") or {}).get("ContainerSpec") or {}
-            full_image = cs.get("Image", "") or ""
-            image_name_tag = full_image.split("@", 1)[0] if "@" in full_image else full_image
-            current_digest = full_image.split("@", 1)[1] if "@" in full_image else None
-            labels = spec.get("Labels") or {}
-            stack_name = labels.get("com.docker.stack.namespace")
-            stack = stack_by_name.get(stack_name) if stack_name else None
-
+            if _is_own_job(svc):
+                continue
+            stack = stack_by_name.get(((svc.get("Spec") or {}).get("Labels") or {}).get(
+                "com.docker.stack.namespace"))
             svc_tasks = tasks_by_service.get(svc["ID"], [])
-            # If the service-level spec isn't digest-pinned (common when the image
-            # failed to resolve at deploy time), fall back to a task-level digest.
-            # Swarm stamps each dispatched task's ContainerSpec.Image with the digest
-            # it actually scheduled, so a running task is authoritative for "what's
-            # deployed right now."
-            if not current_digest:
-                for t in svc_tasks:
-                    t_img = ((t.get("Spec") or {}).get("ContainerSpec") or {}).get("Image", "") or ""
-                    if "@" in t_img:
-                        # Prefer a running task, else take the first digest we see.
-                        if (t.get("Status") or {}).get("State") == "running":
-                            current_digest = t_img.split("@", 1)[1]
-                            break
-                        if not current_digest:
-                            current_digest = t_img.split("@", 1)[1]
+            current_digest = _spec_digest(svc, svc_tasks)
             if not current_digest:
                 # Final fallback: inspect the running container for this service on
                 # any node. The container's image ID (sha256:...) maps to the image's
@@ -2837,177 +2935,29 @@ async def _gather_impl() -> None:
                 svc_containers = containers_by_service.get(svc["ID"], [])
                 for c in svc_containers:
                     if (c.get("State") or "").lower() == "running":
-                        current_digest = await _digest_for_image_id(c.get("ImageID") or c.get("Image"))
+                        current_digest = await _digest_of(c)
                         if current_digest:
                             break
                 if not current_digest:
                     # Even a stopped/crashlooping container's image tells us what
                     # the service last tried to run.
                     for c in svc_containers:
-                        current_digest = await _digest_for_image_id(c.get("ImageID") or c.get("Image"))
+                        current_digest = await _digest_of(c)
                         if current_digest:
                             break
-            running = sum(
-                1 for t in svc_tasks
-                if (t.get("Status") or {}).get("State") == "running"
-                and t.get("DesiredState") == "running"
-            )
-            mode = spec.get("Mode", {}) or {}
-            if "Replicated" in mode:
-                desired = mode["Replicated"].get("Replicas", 1)
-            elif "Global" in mode:
-                # Only count nodes that actually satisfy the service's placement
-                # constraints, so a manager-pinned global service isn't flagged as
-                # degraded just because worker nodes exist.
-                placement = ((spec.get("TaskTemplate") or {}).get("Placement") or {})
-                constraints = placement.get("Constraints") or []
-                eligible = [n for n in nodes if _node_matches(n, constraints)]
-                desired = len(eligible) or 1
-            else:
-                desired = 1
-            placements = []
-            for t in svc_tasks:
-                if t.get("DesiredState") == "shutdown":
-                    continue
-                node_id = t.get("NodeID")
-                st = t.get("Status") or {}
-                state = (st.get("State") or "").lower()
-                # Skip tasks Swarm hasn't actually PLACED on a node yet — no
-                # NodeID AND still in a pre-run / unscheduled state
-                # (new / pending / allocated / assigned / accepted / preparing).
-                # These are transient or unschedulable task records, NOT real
-                # placements; without this filter they rendered as phantom
-                # "? — pending" rows in the drawer's Placement list alongside
-                # the genuinely-running nodes. A placed-but-pending task (has a
-                # NodeID) still shows, and a genuinely-failed task
-                # (rejected / failed) still shows so the failure is visible.
-                if not node_id and state in (
-                        "", "new", "pending", "allocated", "assigned",
-                        "accepted", "preparing"):
-                    continue
-                placements.append({
-                    "node": node_map.get(node_id, "?"),
-                    "state": st.get("State"),
-                    "err": st.get("Err"),
-                })
-
-            # `task_error` + `task_history` — surface task-level failures
-            # so the SPA can render them in the item drawer without making
-            # the user SSH into the manager and run `docker service ps
-            # --no-trunc`. Common failure modes: VXLAN sandbox-join
-            # errors after a network reconfig, image pull failures,
-            # placement constraint mismatches, mounted-volume errors.
-            #
-            # `task_error` is the most-recent non-empty `Status.Err` from
-            # any failed/rejected task, picked by `Status.Timestamp` so
-            # the freshest error wins. `task_history` captures up to the
-            # last 10 failed attempts (timestamp + state + node + err)
-            # so the user can see whether the failure is sticky
-            # (same error every retry → root-cause is environmental,
-            # e.g. missing secret) vs flapping (different errors each
-            # time → likely a network / scheduling race).
-            failed_tasks = []
-            for t in svc_tasks:
-                st = t.get("Status") or {}
-                err = (st.get("Err") or "").strip()
-                state = (st.get("State") or "").lower()
-                # Surface tasks in genuinely-failed states OR with a
-                # non-empty Err string. State 'rejected' / 'failed' /
-                # 'orphaned' are unambiguous; 'shutdown' often carries
-                # a benign error (replaced by newer task during a
-                # service-update rolling restart — exit 255 from
-                # SIGKILL is the canonical pattern). Keep shutdown
-                # tasks in the history so the operator can drill into
-                # them via "Show recent failed attempts", but flag
-                # them so the "Latest task error" headline computation
-                # below can prefer a real failure over a benign
-                # shutdown-replacement record.
-                if not err and state not in ("rejected", "failed", "orphaned"):
-                    continue
-                ts_raw = st.get("Timestamp") or t.get("CreatedAt") or ""
-                failed_tasks.append({
-                    "node": node_map.get(t.get("NodeID"), "?"),
-                    "state": st.get("State"),
-                    "err": err,
-                    "ts": ts_raw,
-                    "ts_epoch": _parse_docker_ts(ts_raw) or 0,
-                    # Mark shutdown-with-err records as benign so the
-                    # SPA's headline "Latest task error" panel doesn't
-                    # alarm on rolling-update shutdowns when the
-                    # current task is running healthy.
-                    "benign": state == "shutdown",
-                })
-            failed_tasks.sort(key=lambda x: x.get("ts_epoch") or 0, reverse=True)
-            task_history = failed_tasks[:10]
-            # `task_error` is the headline failure surfaced in the
-            # drawer. Prefer a NON-benign failure (rejected / failed
-            # / orphaned, or shutdown-with-err only when EVERY entry
-            # is benign — meaning we have nothing more meaningful).
-            # This suppresses the "Latest task error: non-zero exit
-            # (255)" headline on healthy services that recently
-            # rolled a service-update.
-            task_error = next(
-                (ft["err"] for ft in failed_tasks if ft.get("err") and not ft.get("benign")),
-                "",
-            )
-
-            if desired == 0:
-                health = "offline"
-            elif running == 0:
-                health = "offline"
-            elif running < desired:
-                health = "degraded"
-            else:
-                health = "healthy"
-            network_issue = service_network_issue(spec, stack_name)
-            if network_issue and health == "healthy":
-                health = "degraded"
-
-            # Running app version. The image tag is often uninformative
-            # (everything pinned to :latest), so surface the OCI version label:
-            # try the service's running container's Labels (Docker merges the
-            # image's labels in), then the image-version cache (filled if we
-            # inspected the image for a digest above), then the service /
-            # ContainerSpec deploy labels. Zero extra round-trips.
-            svc_app_version = ""
+            # Running app version. The image tag often says nothing (`latest`), so
+            # read the version label: from the service's container (Docker merges
+            # the image's labels in), then from an image inspected above. The
+            # deploy labels are the last resort, in `_service_item`.
+            app_version = ""
             for _vc in containers_by_service.get(svc["ID"], []):
-                svc_app_version = _extract_app_version(_vc.get("Labels") or {})
-                if svc_app_version:
+                app_version = (_extract_app_version(_vc.get("Labels") or {})
+                               or image_version_cache.get(_vc.get("ImageID") or _vc.get("Image") or "", ""))
+                if app_version:
                     break
-                _vid = _vc.get("ImageID") or _vc.get("Image")
-                if _vid and image_version_cache.get(_vid):
-                    svc_app_version = image_version_cache[_vid]
-                    break
-            if not svc_app_version:
-                svc_app_version = (_extract_app_version(cs.get("Labels") or {})
-                                   or _extract_app_version(labels))
-
-            items.append({
-                "id": f"svc:{svc['ID'][:12]}",
-                "raw_id": svc["ID"],
-                "name": spec.get("Name", ""),
-                "type": "service",
-                "image": image_name_tag,
-                "app_version": svc_app_version,
-                "tag": registry.tag_of(image_name_tag),
-                "current_digest": current_digest,
-                "stack": stack_name,
-                "stack_id": stack.get("Id") if isinstance(stack, dict) else None,
-                "replicas": {"desired": desired, "running": running},
-                "placements": placements,
-                "task_error": task_error,
-                "task_history": task_history,
-                "network_issue": network_issue,
-                "command": command_text(list(cs.get("Command") or []) + list(cs.get("Args") or [])),
-                "health": health,
-                "state": "running" if running > 0 else "stopped",
-                "removable": False,
-                "hub_link": registry.hub_link(image_name_tag),
-                "ignored": is_ignored(image_name_tag, stack_name),
-                "created": spec.get("CreatedAt") or svc.get("CreatedAt"),
-                "updated": spec.get("UpdatedAt") or svc.get("UpdatedAt"),
-                "ports": _extract_service_ports(svc),
-            })
+            items.append(_service_item(
+                svc, svc_tasks, nodes, node_map, ignores, digest=current_digest,
+                app_version=app_version, stack_id=stack.get("Id") if isinstance(stack, dict) else None))
 
         # --- Standalone / compose (non-Swarm) containers + orphan Swarm task containers ---
         # We intentionally include Swarm task containers that are NOT currently
@@ -3019,7 +2969,8 @@ async def _gather_impl() -> None:
             labels = cont.get("Labels") or {}
             state = (cont.get("State") or "").lower()
             is_swarm_task = bool(labels.get("com.docker.swarm.service.id"))
-            if is_swarm_task and state == "running":
+            if is_swarm_task and (state == "running" or _is_own_job(
+                    {"Spec": {"Name": labels.get("com.docker.swarm.service.name")}})):
                 continue
             image_ref = cont.get("Image", "") or ""
             # Orphan Swarm task containers report their image as
@@ -3136,7 +3087,7 @@ async def _gather_impl() -> None:
                 "state": state,
                 "removable": health == "offline",
                 "hub_link": registry.hub_link(image_ref),
-                "ignored": is_ignored(image_ref, compose_project),
+                "ignored": _is_ignored_row(image_ref, compose_project, ignores),
                 "created": cont.get("Created"),
                 "ports": _extract_container_ports(cont),
             })
@@ -3202,39 +3153,45 @@ async def _gather_impl() -> None:
         # cards, tagged backend="docker:<id>". Runs BEFORE the items-snapshot
         # write so the instant-paint snapshot includes them.
         await _safe_merge_docker("main path")
-        # Persist the just-built cache so a container restart can boot
-        # with a fully populated `_cache` and serve the FIRST
-        # `/api/items` request instantly. Single-row table — replaces
-        # the prior snapshot wholesale, so removed/ignored items
-        # auto-clear on the next successful gather. Failures are logged
-        # + swallowed inside the helper; the gather must never break on
-        # a snapshot write.
-        try:
-            await asyncio.to_thread(save_items_snapshot)
-        except Exception as e:  # noqa: BLE001
-            print(f"[gather] save_items_snapshot failed: {e}")
-        # Flush the registry digest RESULT cache to SQLite so a container
-        # restart boots WARM — the first post-restart gather reuses the
-        # digests resolved this cycle instead of re-HEADing every image.
-        # Offloaded to a thread so the (small, infrequent) SQLite write never
-        # stalls the event loop. Failures are logged + swallowed inside the
-        # helper; the gather must never break on a cache flush.
-        try:
-            from logic import registry as _registry # noqa: PLC0415
-            await asyncio.to_thread(_registry.persist_digest_cache_to_db)
-        except Exception as e:  # noqa: BLE001
-            print(f"[gather] persist_digest_cache_to_db failed: {e}")
-        # Warm release notes for every image that just became updatable, so
-        # the Update confirm dialog opens with them already resolved instead
-        # of a spinner. Background — the gather never waits on GitHub.
-        try:
-            from logic import registry as _registry  # noqa: PLC0415
-            _warm = _registry.release_notes_to_warm(_cache.get("items") or [])
-            if _warm:
-                import main as _main  # noqa: PLC0415
-                _main.spawn_background_task(
-                    _registry.warm_release_notes(_warm),
-                    label=f"release-notes warm ({len(_warm)})",
-                )
-        except Exception as e:  # noqa: BLE001
-            print(f"[gather] release-notes warm skipped: {e}")
+        await _after_refresh()
+
+
+async def _after_refresh() -> None:
+    """What every refresh ends with, with or without Portainer: keep the list for
+    the next start, keep the digests, and fetch the notes of new updates."""
+    # Persist the just-built cache so a container restart can boot
+    # with a fully populated `_cache` and serve the FIRST
+    # `/api/items` request instantly. Single-row table — replaces
+    # the prior snapshot wholesale, so removed/ignored items
+    # auto-clear on the next successful gather. Failures are logged
+    # + swallowed inside the helper; the gather must never break on
+    # a snapshot write.
+    try:
+        await asyncio.to_thread(save_items_snapshot)
+    except Exception as e:  # noqa: BLE001
+        print(f"[gather] save_items_snapshot failed: {e}")
+    # Flush the registry digest RESULT cache to SQLite so a container
+    # restart boots WARM — the first post-restart gather reuses the
+    # digests resolved this cycle instead of re-HEADing every image.
+    # Offloaded to a thread so the (small, infrequent) SQLite write never
+    # stalls the event loop. Failures are logged + swallowed inside the
+    # helper; the gather must never break on a cache flush.
+    try:
+        from logic import registry as _registry # noqa: PLC0415
+        await asyncio.to_thread(_registry.persist_digest_cache_to_db)
+    except Exception as e:  # noqa: BLE001
+        print(f"[gather] persist_digest_cache_to_db failed: {e}")
+    # Warm release notes for every image that just became updatable, so
+    # the Update confirm dialog opens with them already resolved instead
+    # of a spinner. Background — the gather never waits on GitHub.
+    try:
+        from logic import registry as _registry  # noqa: PLC0415
+        _warm = _registry.release_notes_to_warm(_cache.get("items") or [])
+        if _warm:
+            import main as _main  # noqa: PLC0415
+            _main.spawn_background_task(
+                _registry.warm_release_notes(_warm),
+                label=f"release-notes warm ({len(_warm)})",
+            )
+    except Exception as e:  # noqa: BLE001
+        print(f"[gather] release-notes warm skipped: {e}")

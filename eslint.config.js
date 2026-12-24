@@ -54,6 +54,15 @@ export default [
   // v9's flat config takes the LAST matching block's `sourceType` so the
   // module override below for `static/js/app*.js` wins for those files
   // and the default `"script"` below applies to everything else.
+  // The page run in Node by the tests: browser names over Node's own.
+  {
+    files: ["tests/**/*.mjs"],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: "module",
+      globals: {...globals.browser, ...globals.node},
+    },
+  },
   {
     files: ["static/**/*.js"],
     languageOptions: {

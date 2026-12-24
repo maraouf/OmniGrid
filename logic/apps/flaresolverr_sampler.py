@@ -57,6 +57,8 @@ async def _probe_one(host_id: str, service_idx: int,
         from logic.apps import flaresolverr as _fs  # noqa: PLC0415
         data = await _fs.fetch_data(host_row, chip, host_id=host_id,
                                     service_idx=int(service_idx), force=True)
+        if not data.get("sessions_read"):
+            return  # up, but the count is unknown: a zero would be made up
         sessions = int(data.get("sessions") or 0)
         ready = 1 if data.get("ready") else 0
     except (asyncio.CancelledError, KeyboardInterrupt):

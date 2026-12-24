@@ -1497,8 +1497,8 @@ export default {
     // snmpThroughputBpsSeries fix. Static 10 GB ceiling at 5min raw
     // = generous; at 7d buckets it's a per-bucket-MB/s straitjacket
     // that filters every delta on hosts pushing >16 Mbit/s sustained.
-    // Scaled cap = max(10 GB, dt × 125 MB/s) gives 1 Gbit/s headroom.
-    const _BYTE_RATE_CEILING = 125 * 1024 * 1024;
+    // The same ceiling as logic/counter_rate.py: above any real link.
+    const _BYTE_RATE_CEILING = 50 * 1024 * 1024 * 1024;
     const _STATIC_BYTE_FLOOR = 10 * 1024 * 1024 * 1024;
     // skip-don't-synthesize. Same null-slot pattern as
     // `snmpThroughputBpsSeries`. First slot null (no predecessor);

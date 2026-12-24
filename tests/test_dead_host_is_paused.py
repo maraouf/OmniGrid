@@ -77,7 +77,7 @@ async def main_():
         import types
         import main_pkg.hosts_routes as hr
         hr._load_hosts_config = lambda: [HOST]
-        await hr.api_hosts_provider_resume(
+        await asyncio.to_thread(hr.api_hosts_provider_resume,
             "h1", "node_exporter", types.SimpleNamespace(headers={}, cookies={}),
             types.SimpleNamespace(username="admin"))
     else:

@@ -65,15 +65,11 @@ def _coerce_counter_pair(a_raw: Any, b_raw: Any) -> Optional[tuple[int, int]]:
 
 from logic import node_exporter as _ne  # noqa: E402
 from logic import tuning  # noqa: E402
+from logic.counter_rate import rate, seconds_ok  # noqa: E402
 from logic.tuning import Tunable  # noqa: E402
 from logic.db import WriteBatch, db_conn  # noqa: E402
+from logic.writes import run_write  # noqa: E402
 from logic.host_resume import node_exporter_paused  # noqa: E402
-
-# Sanity bounds — same values, same rationale as host_net_sampler.
-_MIN_DELTA_SECONDS = 60
-_MAX_DELTA_SECONDS = 900
-_MIN_DELTA_BYTES = 0
-_MAX_DELTA_BYTES = 10 * 1024 * 1024 * 1024  # 10 GB
 
 # Per-host previous absolute counters for delta math (net rx / net tx /
 # disk read / disk written / cpu_total / cpu_idle). Lives across ticks
@@ -113,33 +109,12 @@ from logic.settings_keys import Settings  # noqa: E402
 from logic.merge import is_positive_number as _is_meaningful_number  # noqa: E402
 
 
-def _delta_seconds_ok(delta_seconds: float) -> bool:
-    """True when a counter-rate time delta is in-bounds (skip-don't-synthesize:
-    reject clock skew / long outages outside the sane window)."""
-    return _MIN_DELTA_SECONDS <= delta_seconds <= _MAX_DELTA_SECONDS
-
-
-def _delta_bytes_ok(delta_bytes: int) -> bool:
-    """True when a counter byte delta is in-bounds (reject negative / rollover /
-    absurd jumps so a reboot or wrap isn't stored as a spike)."""
-    return _MIN_DELTA_BYTES <= delta_bytes <= _MAX_DELTA_BYTES
-
-
-def _sanity_ok(delta_seconds: float, delta_rx: int, delta_tx: int) -> bool:
-    """Net-pair sanity check (kept for the existing call sites). Returns
-    True only when BOTH rx AND tx deltas are in bounds — a single
-    out-of-bounds field skips the whole pair so the rates stay paired."""
-    if not _delta_seconds_ok(delta_seconds):
-        return False
-    return _delta_bytes_ok(delta_rx) and _delta_bytes_ok(delta_tx)
-
-
 def _compute_row(
     host_id: str,
     now: float,
     stats: dict,
     prev: Optional[tuple],
-) -> tuple[Optional[dict], Optional[tuple[float, int, int, int, int, float, float]]]:
+) -> tuple[Optional[dict], Optional[tuple]]:
     """Pure-function core: turn a probe payload + previous counters into
     an INSERT-shaped row plus the next-tick counter cache.
 
@@ -202,7 +177,7 @@ def _compute_row(
     tx_rate: Optional[float] = None
     dr_rate: Optional[float] = None
     dw_rate: Optional[float] = None
-    next_counter: Optional[tuple[float, int, int, int, int, float, float]] = None
+    next_counter: Optional[tuple] = None
 
     rx = tx = dr = dw = 0
     if have_net_counters and rx_total is not None and tx_total is not None:
@@ -211,6 +186,7 @@ def _compute_row(
             have_net_counters = False
         else:
             rx, tx = _net
+            have_net_counters = bool(rx or tx)  # 0 / 0: not reported
     if have_disk_counters and dr_total is not None and dw_total is not None:
         _disk = _coerce_counter_pair(dr_total, dw_total)
         if _disk is None:
@@ -218,11 +194,16 @@ def _compute_row(
         else:
             dr, dw = _disk
 
-    # Cache the current counters (zeros where unavailable) so the next
-    # tick has a baseline. A rejected delta still advances the cache so
-    # we don't keep diffing against a stale anchor forever.
+    # Cache the current counters so the next tick has a baseline. A rejected
+    # delta still advances it, so a stale anchor is not diffed forever. What
+    # this probe did NOT report is None, never 0: the next real reading minus
+    # zero would be everything since boot, drawn as one huge burst.
     if have_net_counters or have_disk_counters or have_cpu_counters:
-        next_counter = (now, rx, tx, dr, dw, float(cpu_total_secs), float(cpu_idle_secs))
+        next_counter = (now,
+                        rx if have_net_counters else None, tx if have_net_counters else None,
+                        dr if have_disk_counters else None, dw if have_disk_counters else None,
+                        float(cpu_total_secs) if have_cpu_counters else None,
+                        float(cpu_idle_secs) if have_cpu_counters else None)
 
     # Decompose `prev` tolerantly — earliest entries were 3-tuples;
     # the disk-counter expansion grew the shape to 5-tuple; the CPU-
@@ -239,34 +220,26 @@ def _compute_row(
     prev_cpu_total: Optional[float] = None
     prev_cpu_idle: Optional[float] = None
     if prev is not None:
-        if len(prev) >= 3:
-            prev_ts = _safe_float(prev[0])
-            prev_rx = _safe_int(prev[1])
-            prev_tx = _safe_int(prev[2])
-        if len(prev) >= 5:
-            prev_dr = _safe_int(prev[3])
-            prev_dw = _safe_int(prev[4])
-        if len(prev) >= 7:
-            prev_cpu_total = _safe_float(prev[5])
-            prev_cpu_idle = _safe_float(prev[6])
+        padded = (*prev, *(None,) * 7)
+        prev_ts = _safe_float(padded[0])
+        prev_rx, prev_tx, prev_dr, prev_dw = (
+            None if v is None else _safe_int(v) for v in padded[1:5])
+        prev_cpu_total, prev_cpu_idle = (
+            None if v is None else _safe_float(v) for v in padded[5:7])
 
     if prev_ts is not None:
         delta_s = now - prev_ts
-        if _delta_seconds_ok(delta_s):
-            # Net rate pair — both fields must be in bounds.
-            if have_net_counters and prev_rx is not None and prev_tx is not None:
-                d_rx = rx - prev_rx
-                d_tx = tx - prev_tx
-                if _delta_bytes_ok(d_rx) and _delta_bytes_ok(d_tx):
-                    rx_rate = d_rx / delta_s
-                    tx_rate = d_tx / delta_s
-            # Disk rate pair — evaluated INDEPENDENTLY of net.
-            if have_disk_counters and prev_dr is not None and prev_dw is not None:
-                d_dr = dr - prev_dr
-                d_dw = dw - prev_dw
-                if _delta_bytes_ok(d_dr) and _delta_bytes_ok(d_dw):
-                    dr_rate = d_dr / delta_s
-                    dw_rate = d_dw / delta_s
+        if seconds_ok(delta_s):
+            # Each pair is stored whole or not at all, and disk is judged
+            # INDEPENDENTLY of net.
+            if have_net_counters:
+                pair = rate(prev_rx, rx, delta_s), rate(prev_tx, tx, delta_s)
+                if None not in pair:
+                    rx_rate, tx_rate = pair
+            if have_disk_counters:
+                pair = rate(prev_dr, dr, delta_s), rate(prev_dw, dw, delta_s)
+                if None not in pair:
+                    dr_rate, dw_rate = pair
             # CPU-seconds delta. Skip when:
             # - no previous CPU sample (first tick / restart),
             # - delta_total <= 0 (clock skew / counter reset),
@@ -911,19 +884,24 @@ async def record_provider_outcome(
             if cfg and host_id in cfg and provider not in cfg[host_id]:
                 deleted = 0
                 try:
-                    with db_conn() as c:
-                        cur = c.execute(
-                            "DELETE FROM host_failure_state "
-                            "WHERE host_id = ? AND provider = ?",
-                            (host_id, provider),
-                        )
-                        deleted = cur.rowcount or 0
-                        cur = c.execute(
-                            "DELETE FROM host_provider_last_ok "
-                            "WHERE host_id = ? AND provider = ?",
-                            (host_id, provider),
-                        )
-                        deleted += cur.rowcount or 0
+                    def _store():
+                        """The database part, run in a worker thread."""
+                        with db_conn() as c:
+                            cur = c.execute(
+                                "DELETE FROM host_failure_state "
+                                "WHERE host_id = ? AND provider = ?",
+                                (host_id, provider),
+                            )
+                            _deleted = cur.rowcount or 0
+                            cur = c.execute(
+                                "DELETE FROM host_provider_last_ok "
+                                "WHERE host_id = ? AND provider = ?",
+                                (host_id, provider),
+                            )
+                            _deleted += cur.rowcount or 0
+                        return _deleted
+
+                    deleted = await run_write(_store)
                 except (sqlite3.Error, RuntimeError, OSError) as e:
                     print(f"[host_metrics_sampler] {log_label} orphan cleanup failed: {e}")
                 if deleted:
@@ -1921,9 +1899,9 @@ def recent_samples(host_id: str, since_ts: int, limit: int = 500) -> list[dict]:
                 f"SELECT {_SAMPLES_COLS} "
                 "FROM host_metrics_samples "
                 "WHERE host_id=? AND ts >= ? "
-                "ORDER BY ts ASC LIMIT ?",
+                "ORDER BY ts DESC LIMIT ?",
                 (host_id, int(since_ts), int(limit)),
-            ).fetchall()
+            ).fetchall()[::-1]  # newest `limit`, oldest first
     # noinspection PyBroadException
     except Exception as e: # noqa: BLE001
         print(f"[host_metrics_sampler] recent_samples({host_id!r}) failed: {e}")
@@ -1978,7 +1956,7 @@ def series_collectors_present(host_id: str, hours: int) -> dict:
     """
     hours = max(1, min(168, int(hours or 1)))
     since = int(time.time() - hours * 3600)
-    raw = recent_samples(host_id, since, limit=hours * 60)
+    raw = recent_samples(host_id, since, limit=hours * 130)
     has = {"disk_io": False, "net": False, "fs": False, "mem": False, "cpu": False}
     for r in raw:
         if r.get("disk_read_bps") is not None or r.get("disk_write_bps") is not None:
@@ -2012,7 +1990,7 @@ def history_series(host_id: str, hours: int) -> list[dict]:
     """
     hours = max(1, min(168, int(hours or 1)))
     since = int(time.time() - hours * 3600)
-    raw = recent_samples(host_id, since, limit=hours * 60)
+    raw = recent_samples(host_id, since, limit=hours * 130)
     # Server-side bucket for long windows. Same target (~96 points)
     # as the SNMP history endpoint so every chart family aggregates
     # uniformly at the 7d range.
@@ -2062,24 +2040,23 @@ def history_series(host_id: str, hours: int) -> list[dict]:
     series: list[dict] = []
     for r in raw:
         mem_total = r.get("mem_total") or 0
-        mem_used = r.get("mem_used") or 0
+        mem_used = r.get("mem_used")
         disk_total = r.get("disk_total") or 0
-        disk_used = r.get("disk_used") or 0
-        nr = r.get("net_rx_bps") or 0.0
-        ns = r.get("net_tx_bps") or 0.0
-        net = nr + ns
-        # Disk I/O rates added in backfilled to 0 for rows
-        # written before the column existed, so old history points
-        # render flat until the new sampler ticks land.
-        dr = r.get("disk_read_bps") or 0.0
-        dw = r.get("disk_write_bps") or 0.0
+        disk_used = r.get("disk_used")
+        # Not measured stays None: the chart leaves a gap instead of a dip to 0.
+        nr = r.get("net_rx_bps")
+        ns = r.get("net_tx_bps")
+        net = None if nr is None and ns is None else (nr or 0.0) + (ns or 0.0)
+        # Rows written before these columns existed have no disk rates.
+        dr = r.get("disk_read_bps")
+        dw = r.get("disk_write_bps")
         series.append({
             "t": r["ts"],
-            "cpu": r.get("cpu_percent") or 0.0,
-            "mp": (100.0 * mem_used / mem_total) if mem_total else 0.0,
-            "dp": (100.0 * disk_used / disk_total) if disk_total else 0.0,
-            "mu": (mem_used / gib) if mem_used else 0.0,
-            "du": (disk_used / gib) if disk_used else 0.0,
+            "cpu": r.get("cpu_percent"),
+            "mp": (100.0 * mem_used / mem_total) if mem_total and mem_used is not None else None,
+            "dp": (100.0 * disk_used / disk_total) if disk_total and disk_used is not None else None,
+            "mu": None if mem_used is None else mem_used / gib,
+            "du": None if disk_used is None else disk_used / gib,
             "b": net,
             "nr": nr,
             "ns": ns,
@@ -2246,7 +2223,7 @@ node_devstat_bytes_total{device="ada0",type="write"} 9999999
     t0 = 1700000000.0
     row1, next1 = _compute_row("h1", t0, parsed, None)
     assert next1 is not None
-    assert next1 == (t0, 1000000, 500000, 4000000, 2000000), f"baseline mismatch: {next1}"
+    assert next1[:5] == (t0, 1000000, 500000, 4000000, 2000000), f"baseline mismatch: {next1}"
     assert row1 is not None and row1["net_rx_bps"] is None and row1["net_tx_bps"] is None
     assert row1["disk_read_bps"] is None and row1["disk_write_bps"] is None
     assert row1["mem_total"] == 8589934592
@@ -2286,7 +2263,7 @@ node_devstat_bytes_total{device="ada0",type="write"} 9999999
     assert row3["net_tx_bps"] is None
     assert row3["disk_read_bps"] is not None, "disk pair must compute when its delta is in bounds"
     assert row3["disk_write_bps"] is not None
-    assert next3 == (t2, 100, 50, next2[3] + 1024 * 1024, next2[4] + 512 * 1024)
+    assert next3[:5] == (t2, 100, 50, next2[3] + 1024 * 1024, next2[4] + 512 * 1024)
 
     # Tick 4 — disk counter wrap (50 GB jump). Disk rates must skip;
     # net rates ALSO skip because we just rebaselined them in tick 3
@@ -2300,7 +2277,7 @@ node_devstat_bytes_total{device="ada0",type="write"} 9999999
     # the comparison on the previous line doesn't carry the narrowing
     # forward through the dict update.
     assert next3 is not None
-    wrap["host_disk_read_total"] = next3[3] + (50 * 1024 * 1024 * 1024)  # 50 GB
+    wrap["host_disk_read_total"] = next3[3] + 100 * 1024 ** 5  # 100 PB in 5 minutes
     wrap["host_disk_write_total"] = next3[4] + 1024
     t3 = t2 + 300
     row4, next4 = _compute_row("h1", t3, wrap, next3)
@@ -2319,7 +2296,7 @@ node_devstat_bytes_total{device="ada0",type="write"} 9999999
     short["host_net_tx_total"] = next4[2] + 1024
     short["host_disk_read_total"] = next4[3] + 1024
     short["host_disk_write_total"] = next4[4] + 1024
-    t4 = t3 + 30  # below _MIN_DELTA_SECONDS=60
+    t4 = t3 + 3  # too close together for a rate
     row5, _ = _compute_row("h1", t4, short, next4)
     assert row5 is not None
     assert row5["net_rx_bps"] is None and row5["net_tx_bps"] is None
@@ -2339,7 +2316,7 @@ node_devstat_bytes_total{device="ada0",type="write"} 9999999
     assert row6["net_rx_bps"] is not None, "legacy 3-tuple prev still drives net rate"
     assert row6["disk_read_bps"] is None, "no disk anchor → skip first disk rate"
     assert row6["disk_write_bps"] is None
-    assert len(next6) == 5, "next_counter must be the new 5-tuple shape"
+    assert len(next6) == 7
 
     # Empty probe — no fields at all.
     row7, next7 = _compute_row("h3", time.time(), {}, None)

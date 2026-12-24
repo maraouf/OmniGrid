@@ -44,6 +44,7 @@ import httpx
 from logic.external_urls import ExternalURL
 
 from logic.apps._common import (
+    AppClient, pick_named, read_json,
     cache_key, fetch_gate, peek_cache, resolve_base_url, resolve_cache_ttl,
     resolve_credential_target)
 from logic.coerce import as_dict, as_list, safe_int
@@ -354,8 +355,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, **_kw)
         return err
     url = base + _API + "/user"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=10.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=10.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(url, headers=_headers(token))
             try:
                 ver = _version_from(await cli.get(base + _API + "/version",
@@ -401,8 +402,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
         return hit
     repos_url = base + _API + "/user/repos"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             rr = await cli.get(repos_url, headers=_headers(token),
                                params={"limit": "1"})
             if rr.status_code != 200:
@@ -420,6 +421,7 @@ async def fetch_data(host_row: dict, chip: dict, *,
                                        + (f" ({why})" if why else "")
                                        + f" — check the Forgejo token — {repos_url}")
                 raise RuntimeError(f"upstream returned HTTP {rr.status_code} for {repos_url}")
+            read_json(rr)  # a sign-in page answers 200 too, and counts as 0 of everything
             repos = _count_header(rr)
             # Open PRs / issues / notifications — nice-to-have; a failure on any
             # ONE must NOT fail the card.
@@ -639,8 +641,8 @@ async def _skill_get(base: str, path: str, *, token: str, params: dict,
     the auth / non-200 guard the skills used to repeat — the caller discriminates
     with one ``isinstance(r, dict)`` (which also narrows the response type)."""
     try:
-        async with httpx.AsyncClient(verify=False, timeout=timeout,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=timeout,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + path, headers=_headers(token), params=params)
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0,
@@ -932,8 +934,8 @@ async def _mark_read_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[forgejo] INFO forgejo_mark_read host={host_id} (mark all notifications read)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             r = await cli.put(base + _API + "/notifications",
                               headers=_headers(token),
                               params={"all": "true", "status-types": "unread"})
@@ -1028,8 +1030,8 @@ async def _failing_actions_skill(host_row: dict, chip: dict, *,
         return {"ok": True, "status": 200, "detail": "📦 No repositories to check."}
     import asyncio as _asyncio  # noqa: PLC0415
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             results = await _asyncio.gather(
                 *(_repo_failing_runs(cli, base, token, as_dict(rp))
                   for rp in repos[:_ACTIONS_REPO_CAP]),
@@ -1067,7 +1069,6 @@ async def _mirror_sync_skill(host_row: dict, chip: dict, *,
     token, base, err = _resolve_skill_target(host_row, chip)
     if err:
         return err
-    nl = needle.lower()
     print(f"[forgejo] INFO forgejo_mirror_sync host={host_id} target={needle!r}")
     r = await _skill_get(base, _API + "/user/repos", token=token,
                          params={"limit": "50"}, timeout=15.0, verb="fetch")
@@ -1077,18 +1078,10 @@ async def _mirror_sync_skill(host_row: dict, chip: dict, *,
         repos = [as_dict(rp) for rp in as_list(r.json())]
     except (ValueError, TypeError):
         return {"ok": False, "status": 502, "detail": "non-JSON from upstream"}
-    target = None
-    for rp in repos:  # exact full_name / name first
-        if nl in (str(rp.get("full_name") or "").lower(), str(rp.get("name") or "").lower()):
-            target = rp
-            break
-    if target is None:  # substring fallback
-        for rp in repos:
-            if nl in str(rp.get("full_name") or "").lower():
-                target = rp
-                break
+    target, no_match = pick_named(repos, needle, what="Forgejo repository", loose=True,
+                                  names=lambda rp: [rp.get("full_name"), rp.get("name")])
     if target is None:
-        return {"ok": False, "status": 404, "detail": f"no Forgejo repo matched \"{needle}\""}
+        return no_match or {}
     full = str(target.get("full_name") or "").strip()
     if "/" not in full:
         return {"ok": False, "status": 404, "detail": f"could not resolve owner/name for \"{needle}\""}
@@ -1097,8 +1090,8 @@ async def _mirror_sync_skill(host_row: dict, chip: dict, *,
                 "detail": f"“{full}” is not a mirror repository (nothing to sync)"}
     owner, name = full.split("/", 1)
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             mr = await cli.post(base + _API + f"/repos/{owner}/{name}/mirror-sync",
                                 headers=_headers(token))
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
@@ -1140,8 +1133,8 @@ async def _sync_all_mirrors_skill(host_row: dict, chip: dict, *,
     synced_names: list = []
     failed = 0
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             for rp in mirrors:
                 full = str(rp.get("full_name") or "").strip()
                 owner, name = full.split("/", 1)

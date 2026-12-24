@@ -43,6 +43,7 @@ real fingerprint when the upstream supports it.
 from __future__ import annotations
 
 import asyncio
+import errno
 import socket
 import time
 from typing import Awaitable, Iterable, Optional
@@ -268,6 +269,15 @@ def parse_port_csv(s: str) -> list[int]:
     return sorted(seen)
 
 
+def _os_reason(e: OSError) -> str:
+    """Short name for a refused-by-the-network answer: ``unreachable``, or the
+    system's own code in lower case (``eaddrnotavail``)."""
+    code = errno.errorcode.get(e.errno or 0, "")
+    if code.endswith(("HOSTUNREACH", "NETUNREACH", "HOSTDOWN")):
+        return "unreachable"
+    return code.lower().removeprefix("wsa") or "network"  # Windows spells them WSAE…
+
+
 async def _probe_one_port(host: str, port: int, timeout_s: float,
                           banner_grab: bool) -> dict:
     """Probe one port. Returns a dict shape suitable for inclusion in
@@ -316,7 +326,7 @@ async def _probe_one_port(host: str, port: int, timeout_s: float,
         out["_closed_reason"] = f"dns: {e}"
     except OSError as e:
         # ENETUNREACH / EHOSTUNREACH / EADDRNOTAVAIL etc. surface here.
-        out["_closed_reason"] = f"oserror: {type(e).__name__}: {e}"
+        out["_closed_reason"] = _os_reason(e)
     finally:
         if writer is not None:
             try:
@@ -439,32 +449,31 @@ async def scan_host(
     # is the operator's tip-off:
     #   - all `dns:` → target hostname doesn't resolve from inside
     #     the OmniGrid container (try setting an alias / FQDN).
-    #   - all `oserror: OSError: [Errno 113] EHOSTUNREACH` → no
-    #     network route from the container to the target.
+    #   - `unreachable` → nothing at that address, or no route to it.
     #   - all `refused` → target IS reachable but nothing listening
     #     on the scanned ports (likely real, but check the firewall).
     #   - mostly `timeout` → firewall silently dropping packets, OR
     #     timeout_s is too short for the WAN link.
+    # A device that is switched off gives a mix of `timeout` and
+    # `unreachable`. That is normal, so the line says it in words and declares
+    # its own level; an exception name in it would turn it red in the log.
     open_count = sum(1 for r in results if r.get("open"))
     reason_counts: dict[str, int] = {}
     for r in results:
         if r.get("open"):
             continue
         reason = r.get("_closed_reason") or "closed"
-        # Collapse OSError noise to a coarse bucket so the log line
-        # stays scannable when 100 ports all reported the same
-        # `oserror: OSError: [Errno 113] EHOSTUNREACH`.
-        if reason.startswith("oserror:"):
-            reason = reason.split(":", 2)[1].strip()  # → "OSError" or similar
-            reason = "oserror_" + reason
-        elif reason.startswith("dns:"):
+        if reason.startswith("dns:"):
             reason = "dns"
         reason_counts[reason] = reason_counts.get(reason, 0) + 1
     reason_summary = ", ".join(f"{k}={v}" for k, v in sorted(reason_counts.items()))
+    silent = bool(reason_counts) and not open_count and set(reason_counts) <= {"timeout", "unreachable"}
     print(
-        f"[port_scanner] target={target!r} ports_scanned={len(results)} "
+        f"[port_scanner] INFO target={target!r} ports_scanned={len(results)} "
         f"open={open_count} duration_ms={duration_ms} "
         f"reasons={reason_summary or '-'}"
+        + (" (no answer on any port: the device is off or away, or a firewall drops the scan)"
+           if silent else "")
     )
     # Per-port diagnostic for "ports of interest" (the host's curated /
     # catalog ports — e.g. a pinned Beszel agent on 45876). When such a
@@ -482,11 +491,11 @@ async def scan_host(
         for _dp in sorted(diagnostic_ports):
             _r = _by_port.get(_dp)
             if _r is None:
-                print(f"[port_scanner] diagnostic port {_dp} was not in the scan list "
+                print(f"[port_scanner] INFO diagnostic port {_dp} was not in the scan list "
                       f"(target={target!r}) — not scanned")
             elif not _r.get("open"):
                 _reason = _r.get("_closed_reason") or "closed"
-                print(f"[port_scanner] diagnostic port {_dp} scanned but not open "
+                print(f"[port_scanner] INFO diagnostic port {_dp} scanned but not open "
                       f"(target={target!r}, state={_reason})")
     # Strip internal-only `_closed_reason` field from the public
     # result — it's diagnostic-only, not part of the API contract.

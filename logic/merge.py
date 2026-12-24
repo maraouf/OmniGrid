@@ -149,6 +149,11 @@ def dedupe_shared_pool_totals(entries) -> tuple:
     * Full filesystems are never merged. Several at zero free would otherwise
       group together; zero is excluded so each keeps its own size.
 
+    The same volume mounted in two places (a NAS lists its data volume again
+    under ``/opt``) is one row repeated: same size AND same used, to the byte.
+    It is counted once; adding its used space again made a volume that is 72 %
+    full read 84 %.
+
     ``node_exporter`` does NOT use this. It has the real fstype and device
     name, so it keys on the actual pool, which is strictly better than
     inferring. Do not migrate it to this helper.
@@ -157,6 +162,7 @@ def dedupe_shared_pool_totals(entries) -> tuple:
     ``(deduped_total, summed_used)``.
     """
     seen_free = set()
+    seen_rows = set()
     total = 0
     used_sum = 0
     for raw_total, raw_used in entries:
@@ -169,6 +175,9 @@ def dedupe_shared_pool_totals(entries) -> tuple:
             continue
         u = max(0, min(u, t))
         free = t - u
+        if free > 0 and (t, u) in seen_rows:
+            continue
+        seen_rows.add((t, u))
         used_sum += u
         if free > 0 and free in seen_free:
             # A sibling on a pool already accounted for: its own used only,

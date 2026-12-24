@@ -145,6 +145,10 @@ def _snapshot_stats_to_db() -> int:
     return _insert_stats_rows(_stats_sample_rows())
 
 
+# When the numbers last written to the history were measured.
+_last_written_ts = 0.0
+
+
 def _stats_sample_rows() -> list:
     """The current _stats_cache as `stats_samples` rows. Read it ON the event
     loop — the cache is mutated there — then hand the rows to
@@ -153,7 +157,7 @@ def _stats_sample_rows() -> list:
     snap = _stats_cache.get("stats") or {}
     if not snap:
         return []
-    ts = time.time()
+    ts = _stats_cache.get("ts") or time.time()
     # Skip entries seeded from disk by ``seed_stats_cache_from_db`` —
     # they're flagged ``_stale=True`` and have not been overwritten by
     # a live ``gather_stats()`` yet. Persisting them would re-INSERT
@@ -268,7 +272,7 @@ async def stats_sampler_loop() -> None:
         _tick_ok = True
         _tick_err = ""
         try:
-            n = await asyncio.to_thread(_insert_stats_rows, _stats_sample_rows())
+            n = await asyncio.to_thread(_insert_stats_rows, await _measured_rows(interval))
             # Record a DB-size sample (self-throttled to ~daily) so the
             # Stats -> Database growth projection is fit on real history.
             # File stats + a write: worker thread too.
@@ -436,10 +440,10 @@ async def _docker_node_stats() -> dict:
             "has_size": cid in sroot,
         }
 
-    for backend, its in by_backend.items():
+    async def _one_node(backend: str, its: list) -> None:
         node = nodes_by_backend.get(backend)
         if not node:
-            continue
+            return
         try:
             async with docker_direct.connect(node) as cli:
                 _cstatus, conts, _s = await cli.get("/containers/json?all=1&size=1")
@@ -454,6 +458,8 @@ async def _docker_node_stats() -> dict:
             raise
         except Exception as e:  # noqa: BLE001
             print(f"[docker] stats {backend} failed: {type(e).__name__}: {e}")
+
+    await asyncio.gather(*(_one_node(backend, its) for backend, its in by_backend.items()))
     return out
 
 
@@ -710,7 +716,35 @@ async def _one_container_stats(
     return None
 
 
+_running: Optional[asyncio.Task] = None
+
+
 async def gather_stats() -> None:
+    """Measure every container now. A page and the sampler that ask at the same
+    time share one round."""
+    global _running
+    if _running is None or _running.done():
+        _running = asyncio.create_task(_gather_stats_impl(), name="gather-stats")
+    await asyncio.shield(_running)
+
+
+async def _measured_rows(interval: float) -> list:
+    """Rows for the history, from numbers that are new since the last ones.
+
+    Usage used to be measured only while somebody had a page open; the rest of
+    the time the last numbers were stored again and again, and a night looked
+    like one flat line. So this measures by itself when nobody else did."""
+    global _last_written_ts
+    if time.time() - (_stats_cache.get("ts") or 0.0) > interval / 2:
+        await gather_stats()
+    measured = _stats_cache.get("ts") or 0.0
+    if measured <= _last_written_ts:
+        return []  # couldn't be measured: a gap says so, old numbers wouldn't
+    _last_written_ts = measured
+    return _stats_sample_rows()
+
+
+async def _gather_stats_impl() -> None:
     """Compute per-item CPU/memory/disk using the latest gather cache.
 
     Services aggregate stats across all their running task containers.
@@ -824,8 +858,8 @@ async def gather_stats() -> None:
                         # a wrong DNS entry would silently route to
                         # a different host. Best-effort; fall back
                         # to "unresolved" on lookup failure.
-                        try:
-                            _addr = socket.gethostbyname(h)
+                        try:  # in a thread: a slow DNS server would stall every request
+                            _addr = await asyncio.to_thread(socket.gethostbyname, h)
                             _addr_str = f"{h}({_addr})" if _addr != h else h
                         except (OSError, socket.gaierror):
                             _addr_str = f"{h}(unresolved)"
@@ -842,29 +876,14 @@ async def gather_stats() -> None:
                 for h, lst in per_node:
                     for c in (lst or []):
                         cid = c.get("Id")
-                        if not cid or cid in seen:
+                        if not cid:
                             continue
+                        # In more than one node's list: Portainer answered for
+                        # the whole cluster, so the list doesn't say whose it is.
+                        sweep_node_by_cid[cid] = "" if cid in seen else h
                         seen[cid] = c
-                        sweep_node_by_cid[cid] = h
                 containers: list[dict[str, Any]] = list(seen.values())
-                # Resolve each hostname to its actual IP for the log
-                # so operators can verify WHICH address the Portainer
-                # agent routed to per node (the bare Swarm hostname
-                # is often just a short alias — a wrong DNS entry
-                # would silently route to a different host). Best-
-                # effort: skip resolution that fails (the DNS-skip
-                # cache absorbs the cost) and fall back to the bare
-                # hostname when the lookup raises.
-                hosts_with_addr = []
-                for _hn in hostnames:
-                    try:
-                        _ip = socket.gethostbyname(_hn)
-                        hosts_with_addr.append(
-                            f"{_hn}({_ip})" if _ip != _hn else _hn,
-                        )
-                    except (OSError, socket.gaierror):
-                        hosts_with_addr.append(f"{_hn}(unresolved)")
-                print(f"[stats] gather_stats: per-node sweep hosts={hosts_with_addr} "
+                print(f"[stats] gather_stats: per-node sweep hosts={hostnames} "
                       f"sizes={[len(lst) for _, lst in per_node]} "
                       f"merged={len(containers)}")
             else:
@@ -886,17 +905,9 @@ async def gather_stats() -> None:
         size_root_by_cid: dict[str, int] = {}
         size_rw_by_cid: dict[str, int] = {}
         svc_by_cid: dict[str, Optional[str]] = {}
-        # cid → hostname. Priority order (authoritative → heuristic):
-        # 1. per-node sweep result above — when present, this is the
-        #    DEFINITIVE answer because the container only appeared in
-        #    that node's per-node response.
-        # 2. ``com.docker.swarm.node.id`` label — Swarm's own scheduler
-        #    wrote this; reliable for anything Swarm-managed.
-        # 3. task_node_by_id via the task-ID label — fallback for
-        #    older Swarm versions that don't stamp node.id on the
-        #    container itself.
-        # 4. container_node_by_id from gather's per-node sweep —
-        #    only signal we have for plain compose containers.
+        # cid → hostname, most certain first: what Portainer's agent notes on the
+        # container, Swarm's own node label, the task it belongs to, what the
+        # last refresh worked out, and last the node whose list it was in.
         # _one_container_stats falls back to the untargeted request on
         # failure, so a wrong hint only costs one extra call.
         task_node_by_id = items_cache.get("task_node_by_id") or {}
@@ -909,15 +920,13 @@ async def gather_stats() -> None:
             size_rw_by_cid[cid] = c.get("SizeRw", 0) or 0
             labels = c.get("Labels") or {}
             svc_by_cid[cid] = labels.get("com.docker.swarm.service.id")
-            node = sweep_node_by_cid.get(cid)
-            if not node:
-                node_id_label = labels.get("com.docker.swarm.node.id")
-                node = nodes_by_id.get(node_id_label) if node_id_label else None
-            if not node:
-                task_id = labels.get("com.docker.swarm.task.id")
-                node = task_node_by_id.get(task_id) if task_id else None
-            if not node:
-                node = container_node_by_id.get(cid)
+            named = portainer.node_named_on(c)
+            node = (
+                (named if named in hostnames else "")
+                or nodes_by_id.get(labels.get("com.docker.swarm.node.id"))
+                or task_node_by_id.get(labels.get("com.docker.swarm.task.id"))
+                or container_node_by_id.get(cid)
+                or sweep_node_by_cid.get(cid) or None)
             node_by_cid[cid] = node
             if (c.get("State") or "").lower() == "running":
                 running_cids.append(cid)

@@ -639,6 +639,11 @@ export default {
     // never registers xterm's non-passive wheel handlers. Subsequent
     // opens resolve immediately via the memoized promise.
     this._loadXtermDeps().then((ok) => {
+      // Closed, or opened for another host, while the terminal code was loading:
+      // going on would log in to a machine nobody is looking at.
+      if (!this.terminalModalOpen || !this.terminalHost || this.terminalHost.id !== host.id) {
+        return;
+      }
       if (!ok) {
         // xterm.js failed to load (CSP block, 404, blocked by an
         // adblocker filter, etc.)
@@ -862,6 +867,9 @@ export default {
       }
     });
     ws.addEventListener('close', (ev) => {
+      if (this.terminalSocket !== ws) {
+        return;  // the session before this one, closing late
+      }
       if (this.terminalState === 'connecting') {
         this.terminalState = 'error';
       } else if (this.terminalState !== 'error') {
@@ -900,6 +908,9 @@ export default {
       }
     });
     ws.addEventListener('error', () => {
+      if (this.terminalSocket !== ws) {
+        return;
+      }
       if (this.terminalState !== 'error' && this.terminalState !== 'disconnected') {
         this.terminalState = 'error';
       }

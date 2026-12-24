@@ -64,7 +64,8 @@ import httpx
 from functools import partial as _partial
 
 from logic.apps import _servarr
-from logic.apps._common import cache_key, fetch_gate, peek_cache, resolve_cache_ttl
+from logic.apps._common import (
+    AppClient, cache_key, fetch_gate, peek_cache, read_json, resolve_cache_ttl)
 from logic.coerce import as_dict, as_list, safe_float, safe_int
 
 # Servarr-family shared helpers (logic/apps/_servarr.py) bound to Radarr's
@@ -78,7 +79,6 @@ _parse_disks = _servarr.parse_disks
 _primary_disk = _servarr.primary_disk
 _storage_summary_line = _servarr.storage_summary_line
 _year_suffix = _servarr.year_suffix
-_norm_title = _servarr.norm_title
 _GIB = _servarr.GIB
 _fetch_version = _partial(_servarr.fetch_version, api_version="v3")
 _resolve_skill_target = _partial(_servarr.resolve_skill_target, app_label="Radarr")
@@ -292,8 +292,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
         return hit
     movies_url = base + "/api/v3/movie"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(movies_url, headers=_headers(api_key))
             # queue / disk / health / version are nice-to-haves; a failure
             # on any of them must NOT fail the card.
@@ -591,8 +591,8 @@ async def _upcoming_skill(host_row: dict, chip: dict, *,
     }
     print(f"[radarr] INFO radarr_upcoming host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/api/v3/calendar",
                               headers=_headers(api_key), params=params)
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
@@ -644,8 +644,8 @@ async def _queue_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[radarr] INFO radarr_queue host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/api/v3/queue", headers=_headers(api_key),
                               params={"pageSize": "20", "includeMovie": "true"})
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
@@ -781,32 +781,24 @@ async def _status_skill(host_row: dict, chip: dict, *,
 # noinspection DuplicatedCode
 async def _radarr_lookup(cli: httpx.AsyncClient, base: str, api_key: str,
                          query: str) -> Optional[dict]:
-    """Resolve a movie via Radarr's TMDB-backed lookup. A numeric ``query``
-    hits ``/api/v3/movie/lookup/tmdb`` (single object); a title hits
-    ``/api/v3/movie/lookup`` (list — top hit). Returns the movie dict (which
-    carries ``id > 0`` when it's already in the library) or ``None``."""
+    """Resolve a movie via Radarr's TMDB-backed lookup: the top hit for a title.
+    A number is a title first ("1917") and a TMDB id only when no film is called
+    that; ``tmdb:<id>`` is always an id. Returns the movie dict (which carries
+    ``id > 0`` when it's already in the library) or ``None``."""
     q = (query or "").strip()
-    try:
-        if q.isdigit():
-            r = await cli.get(base + "/api/v3/movie/lookup/tmdb",
-                              headers=_headers(api_key), params={"tmdbId": q})
-            if r.status_code != 200:
-                return None
-            obj = r.json()
-            return obj if isinstance(obj, dict) and obj.get("tmdbId") else None
-        r = await cli.get(base + "/api/v3/movie/lookup",
-                          headers=_headers(api_key), params={"term": q})
-        if r.status_code != 200:
-            return None
-        arr = r.json()
-    except (httpx.HTTPError, OSError, ValueError, TypeError):
+    url = base + "/api/v3/movie/lookup"
+    tmdb = q[5:].strip() if q.lower().startswith("tmdb:") else ""
+    if not tmdb:
+        found = await _servarr.lookup_first(cli, url, api_key, q, id_field="tmdbId",
+                                            exact_title=q if q.isdigit() else "")
+        if found or not q.isdigit():
+            return found
+        tmdb = q
+    r = await cli.get(url + "/tmdb", headers=_headers(api_key), params={"tmdbId": tmdb})
+    if r.status_code == 404:
         return None
-    if not isinstance(arr, list):
-        return None
-    for m in arr:
-        if isinstance(m, dict) and m.get("tmdbId"):
-            return m
-    return None
+    obj = read_json(r)
+    return obj if isinstance(obj, dict) and obj.get("tmdbId") else None
 
 
 # noinspection DuplicatedCode
@@ -823,8 +815,8 @@ async def _movie_info_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[radarr] INFO radarr_movie_info host={host_id} query={query!r}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/api/v3/movie", headers=_headers(api_key))
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0, "detail": f"lookup failed: {type(e).__name__}: {e}"}
@@ -877,8 +869,8 @@ async def _add_movie_skill(host_row: dict, chip: dict, *,
         return err
     label = query
     try:
-        async with httpx.AsyncClient(verify=False, timeout=25.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=25.0,
+                             follow_redirects=True) as cli:
             movie = await _radarr_lookup(cli, base, api_key, query)
             if not movie:
                 return {"ok": False, "status": 404,
@@ -889,13 +881,13 @@ async def _add_movie_skill(host_row: dict, chip: dict, *,
                         "detail": f"🎬 {label} is already in your Radarr library."}
             # Resolve a quality profile (first) + the most-free root folder.
             qp = await cli.get(base + "/api/v3/qualityprofile", headers=_headers(api_key))
-            profiles = qp.json() if qp.status_code == 200 else []
+            profiles = read_json(qp)
             if not isinstance(profiles, list) or not profiles:
                 return {"ok": False, "status": 0,
                         "detail": "no quality profile configured in Radarr"}
             profile_id = safe_int((profiles[0] or {}).get("id"))
             rf = await cli.get(base + "/api/v3/rootfolder", headers=_headers(api_key))
-            folders = rf.json() if rf.status_code == 200 else []
+            folders = read_json(rf)
             folders = [f for f in folders if isinstance(f, dict) and f.get("path")] \
                 if isinstance(folders, list) else []
             if not folders:
@@ -949,8 +941,8 @@ async def _remove_movie_skill(host_row: dict, chip: dict, *,
     if err:
         return err
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/api/v3/movie", headers=_headers(api_key))
             if r.status_code in (401, 403):
                 return {"ok": False, "status": r.status_code, "detail": "auth failed (check api_key)"}
@@ -960,10 +952,10 @@ async def _remove_movie_skill(host_row: dict, chip: dict, *,
                 movies = r.json()
             except (ValueError, TypeError):
                 return {"ok": False, "status": 502, "detail": "non-JSON from upstream"}
-            m = _find_in_library(movies, query)
-            if not m:
-                return {"ok": False, "status": 404,
-                        "detail": f"no movie matching “{query}” in your Radarr library"}
+            m, no_match = _servarr.pick_title(movies, query, what="movie in Radarr",
+                                              id_field="tmdbId")
+            if m is None:
+                return no_match
             mid = safe_int(m.get("id"))
             label = f"{str(m.get('title') or query)}{_year_suffix(m.get('year'))}"
             print(f"[radarr] INFO radarr_remove_movie host={host_id} id={mid} title={label!r}")
@@ -998,8 +990,8 @@ async def _search_movie_skill(host_row: dict, chip: dict, *,
     if err:
         return err
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/api/v3/movie", headers=_headers(api_key))
             if r.status_code in (401, 403):
                 return {"ok": False, "status": r.status_code, "detail": "auth failed (check api_key)"}

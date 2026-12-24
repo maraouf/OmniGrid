@@ -45,7 +45,7 @@
            :class="!n.enabled ? 'opacity-60' : ''">
         <div class="flex items-center justify-between gap-2">
           <div class="flex items-center gap-2 min-w-0">
-            <img x-show="n.icon" :src="'/img/icons/' + n.icon + '.svg'" alt="" class="w-5 h-5 shrink-0"
+            <img x-show="n.icon" :src="n.icon ? '/img/icons/' + n.icon + '.svg' : null" alt="" class="w-5 h-5 shrink-0"
                  @error="$el.style.display='none'">
             <span class="font-medium fs-sm truncate" x-text="n.label || (t('admin.docker_nodes.unnamed') || 'Unnamed node')"></span>
             <span class="chip pill-info fs-3xs" x-text="t('admin.docker_nodes.direct_badge') || 'Direct'"></span>

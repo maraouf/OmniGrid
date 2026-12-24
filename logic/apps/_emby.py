@@ -34,6 +34,7 @@ from urllib.parse import urlencode
 import httpx
 
 from logic.apps._common import (
+    AppClient, pick_named, read_json,
     cache_key, fetch_gate, peek_cache, resolve_base_url, resolve_cache_ttl,
     resolve_credential_target)
 from logic.coerce import as_dict, as_list, safe_int
@@ -141,17 +142,16 @@ def _counts_from_libraries(library_list: list) -> dict:
 
 
 async def _virtual_folders(cli: "httpx.AsyncClient", base: str, key: str,
-                           scheme: str) -> list:
+                           scheme: str, *, strict: bool = False) -> list:
     """Every library as ``[{id, name, type}]`` from ``/Library/VirtualFolders``
     (the library's ``ItemId`` is needed to fetch its items by ``ParentId``).
-    Best-effort: ``[]`` on a non-200 / parse failure. Capped at 30 libraries."""
+    ``[]`` when it can't be read, unless ``strict``. Capped at 30 libraries."""
     try:
-        vr = await cli.get(base + "/Library/VirtualFolders",
-                           headers=headers(key, scheme))
-        if vr.status_code != 200:
-            return []
-        folders = as_list(vr.json())
-    except (httpx.HTTPError, OSError, ValueError, TypeError):
+        folders = as_list(read_json(await cli.get(base + "/Library/VirtualFolders",
+                                                  headers=headers(key, scheme))))
+    except (httpx.HTTPError, OSError):
+        if strict:
+            raise
         return []
     out: list = []
     for vf in folders[:30]:
@@ -358,8 +358,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, *,
         return err
     url = base + "/System/Info"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=10.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=10.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(url, headers=headers(key, cfg.scheme))
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "detail": f"{type(e).__name__}: {e}", "status": 0}
@@ -391,8 +391,8 @@ async def fetch_data(host_row: dict, chip: dict, *, host_id: str,
         return hit
     counts_url = base + "/Items/Counts"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             cr = await cli.get(counts_url, headers=headers(key, cfg.scheme))
             if cr.status_code != 200:
                 print(f"[{cfg.log_tag}] error: fetch host={host_id} url={cr.request.url} "
@@ -587,8 +587,8 @@ async def _skill_request(method: str, base: str, path: str, *, key: str,
     discriminates with one ``isinstance(r, dict)`` (which also narrows the
     response type for the type checker)."""
     try:
-        async with httpx.AsyncClient(verify=False, timeout=timeout,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=timeout,
+                             follow_redirects=True) as cli:
             if method == "POST":
                 r = await cli.post(base + path, headers=headers(key, cfg.scheme))
             else:
@@ -871,29 +871,26 @@ async def terminate_session_skill(host_row: dict, chip: dict, *,
     key, base, err = _resolve_skill_target(host_row, chip, cfg=cfg)
     if err:
         return err
-    nl = needle.lower()
     print(f"[{cfg.log_tag}] INFO {cfg.slug}_terminate_session host={host_id} target={needle!r}")
     sessions, ferr = await _fetch_sessions(base, key, cfg=cfg, only_playing=False)
     if ferr:
         return ferr
     assert sessions is not None
-    target_id = ""
-    target_label = ""
-    for s in sessions:
-        if not (isinstance(s, dict) and s.get("NowPlayingItem")):
-            continue
-        sid = str(s.get("Id") or "").strip()
+
+    def _title(s: dict) -> str:
         now = as_dict(s.get("NowPlayingItem"))
-        title = str(now.get("SeriesName") or now.get("Name") or "").strip()
-        user = str(s.get("UserName") or "").strip()
-        if sid and sid == needle:  # exact id — the per-row Stop button
-            target_id, target_label = sid, f"{user} — {title}".strip(" —")
-            break
-        if not target_id and (nl in title.lower() or nl in user.lower()):
-            target_id, target_label = sid, f"{user} — {title}".strip(" —")
-    if not target_id:
-        return {"ok": False, "status": 404,
-                "detail": f"no active {cfg.brand} stream matched \"{needle}\""}
+        return str(now.get("SeriesName") or now.get("Name") or "").strip()
+
+    def _label(s: dict) -> str:
+        return f"{str(s.get('UserName') or '').strip()} — {_title(s)}".strip(" —")
+
+    playing, no_match = pick_named(
+        [s for s in sessions if isinstance(s, dict) and s.get("NowPlayingItem") and s.get("Id")],
+        needle, what=f"{cfg.brand} stream", loose=True, label=_label,
+        names=lambda s: [s.get("UserName"), _title(s)], ids=lambda s: s.get("Id"))
+    if playing is None:
+        return no_match or {}
+    target_id, target_label = str(playing.get("Id") or "").strip(), _label(playing)
     sr = await _skill_request("POST", base, f"/Sessions/{target_id}/Playing/Stop",
                               key=key, cfg=cfg, timeout=15.0, verb="stop", guard=False)
     if isinstance(sr, dict):
@@ -953,6 +950,8 @@ async def terminate_transcodes_skill(host_row: dict, chip: dict, *,
         return {"ok": False, "status": 502,
                 "detail": f"{cfg.brand} didn't stop any of the {len(targets):,} transcoding stream(s)."}
     tail = (": " + "; ".join(stopped_labels)) if stopped_labels else ""
+    if stopped < len(targets):
+        tail += f". {len(targets) - stopped:,} couldn't be stopped"
     return {"ok": True, "status": 200,
             "detail": f"🛑 Stopped {stopped:,} transcoding {cfg.brand} stream(s){tail}."}
 
@@ -1084,8 +1083,8 @@ async def recently_added_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[{cfg.log_tag}] INFO {cfg.slug}_recently_added host={host_id} (live fetch, per-library)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             folders = await _virtual_folders(cli, base, key, cfg.scheme)
             if not folders:
                 # No library list — fall back to a flat ungrouped pull.
@@ -1216,27 +1215,17 @@ async def scan_library_skill(host_row: dict, chip: dict, *,
     key, base, err = _resolve_skill_target(host_row, chip, cfg=cfg)
     if err:
         return err
-    nl = needle.lower()
     print(f"[{cfg.log_tag}] INFO {cfg.slug}_scan_library host={host_id} target={needle!r}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
-            folders = await _virtual_folders(cli, base, key, cfg.scheme)
-            target_id = ""
-            target_name = ""
-            # Exact name match first, then substring.
-            for vf in folders:
-                if str(vf.get("name") or "").strip().lower() == nl:
-                    target_id, target_name = vf.get("id") or "", vf.get("name") or ""
-                    break
-            if not target_id:
-                for vf in folders:
-                    if nl in str(vf.get("name") or "").strip().lower():
-                        target_id, target_name = vf.get("id") or "", vf.get("name") or ""
-                        break
-            if not target_id:
-                return {"ok": False, "status": 404,
-                        "detail": f"no {cfg.brand} library matched \"{needle}\""}
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
+            folders = await _virtual_folders(cli, base, key, cfg.scheme, strict=True)
+            library, no_match = pick_named(
+                [vf for vf in folders if vf.get("id")], needle, what=f"{cfg.brand} library",
+                loose=True, names=lambda vf: vf.get("name"), ids=lambda vf: vf.get("id"))
+            if library is None:
+                return no_match
+            target_id, target_name = library["id"], library.get("name") or ""
             rr = await cli.post(base + f"/Items/{target_id}/Refresh",
                                 headers=headers(key, cfg.scheme))
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
@@ -1285,8 +1274,8 @@ async def send_message_skill(host_row: dict, chip: dict, *,
     body = {"Header": "OmniGrid", "Text": text, "TimeoutMs": 8000}
     sent = 0
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             for s in sessions:
                 sid = str(s.get("Id") or "").strip()
                 if not sid:

@@ -48,6 +48,7 @@ from logic import auth
 from logic import errors as _err
 from logic import oidc_providers as _providers
 from logic.db import db_conn
+from logic.writes import run_write
 
 # ----------------------------------------------------------------------------
 # Flow cookie (PKCE verifier + state + nonce). The post-login
@@ -923,33 +924,39 @@ async def _complete_callback(request: Request, provider):
     # `auto_provision_oidc` decides admin/readonly from the id_token claims
     # per this provider's admin mode (group membership for Authentik, the
     # `role` claim for UnifiedSSO) and keys the user by auth_source=provider.id.
-    with db_conn() as c:
-        u = auth.auto_provision_oidc(c, provider, email, username, claims)
-        if u.disabled:
-            raise HTTPException(
-                status_code=403, detail="Account disabled",
-                headers=_flow_clear_headers,
+
+    def _store():
+        """The database part, run in a worker thread."""
+        with db_conn() as c:
+            _u = auth.auto_provision_oidc(c, provider, email, username, claims)
+            if _u.disabled:
+                raise HTTPException(
+                    status_code=403, detail="Account disabled",
+                    headers=_flow_clear_headers,
+                )
+            auth.touch_last_login(c, _u.id)
+            _cookie_value, _expires_at = auth.create_session(
+                c, _u.id, ip, request.headers.get("user-agent"),
+                auth_method="oidc",
+                sso_provider=provider.id,
+                id_token=str(id_token),
             )
-        auth.touch_last_login(c, u.id)
-        cookie_value, expires_at = auth.create_session(
-            c, u.id, ip, request.headers.get("user-agent"),
-            auth_method="oidc",
-            sso_provider=provider.id,
-            id_token=str(id_token),
-        )
-        # Audit-trail row — first-class forensic record of the
-        # SSO sign-in. The Apprise `user_login` notification below
-        # is a SEPARATE side-channel; the history row is the
-        # canonical audit anchor. `oidc_login` op_type distinguishes
-        # this from local-auth `user_login` rows so the History tab
-        # can filter / report on SSO vs local separately.
-        from logic.ops import write_admin_audit as _write_admin_audit
-        _write_admin_audit(
-            c, "oidc_login",
-            target_kind="user", target_name=u.username, target_id=u.username,
-            actor=u.username,
-            message=f"Signed in via {provider.label} SSO from {ip}",
-        )
+            # Audit-trail row — first-class forensic record of the
+            # SSO sign-in. The Apprise `user_login` notification below
+            # is a SEPARATE side-channel; the history row is the
+            # canonical audit anchor. `oidc_login` op_type distinguishes
+            # this from local-auth `user_login` rows so the History tab
+            # can filter / report on SSO vs local separately.
+            from logic.ops import write_admin_audit as _write_admin_audit
+            _write_admin_audit(
+                c, "oidc_login",
+                target_kind="user", target_name=_u.username, target_id=_u.username,
+                actor=_u.username,
+                message=f"Signed in via {provider.label} SSO from {ip}",
+            )
+        return _u, _cookie_value, _expires_at
+
+    u, cookie_value, expires_at = await run_write(_store)
 
     # Best-effort profile picture — never blocks or fails the sign-in.
     try:
@@ -1164,8 +1171,13 @@ async def _sync_avatar(provider, user_id: int, claims: dict, access_token: str,
         if not pic:
             if owns and current:
                 await asyncio.to_thread(_remove_avatar_file, current)
-                with db_conn() as c:
-                    auth.set_user_avatar_path(c, user_id, None)
+
+                def _store():
+                    """The database part, run in a worker thread."""
+                    with db_conn() as _c:
+                        auth.set_user_avatar_path(_c, user_id, None)
+
+                await run_write(_store)
                 print(f"[oidc] avatar: {provider.label} has no picture for user {user_id} "
                       f"— cleared the stored one")
             else:
@@ -1187,8 +1199,13 @@ async def _sync_avatar(provider, user_id: int, claims: dict, access_token: str,
         # Picture changed format (e.g. PNG → WebP): drop the old file.
         await asyncio.to_thread(_remove_avatar_file, current)
     await asyncio.to_thread(_write_file, os.path.join(backups.AVATAR_DIR, fname), r.content)
-    with db_conn() as c:
-        auth.set_user_avatar_path(c, user_id, fname)
+
+    def _store_2():
+        """The database part, run in a worker thread."""
+        with db_conn() as _c:
+            auth.set_user_avatar_path(_c, user_id, fname)
+
+    await run_write(_store_2)
     print(f"[oidc] avatar: stored {provider.label} picture for user {user_id} ({len(r.content)} bytes)")
 
 

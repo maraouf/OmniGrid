@@ -69,12 +69,14 @@ TOOL_SCHEMAS: dict[str, dict] = {
         "parameters": _obj({
             "host_id": {"type": _STR, "description": "Curated host id."},
             "metric": {"type": _STR, "description":
-                       "Metric column, e.g. cpu_percent / mem_percent / disk_percent.",
+                       "cpu_percent / mem_percent / disk_percent, or where the host "
+                       "reports them load_1m / load_5m / load_15m / "
+                       "host_swap_percent / host_uptime_s.",
                        "default": "cpu_percent"},
             "hours": {"type": _INT, "description": "Look-back window in hours.",
                       "default": 6},
-            "limit": {"type": _INT, "description": "Max samples to return.",
-                      "default": 200},
+            "limit": {"type": _INT, "description": "Max samples to return, spread over the window.",
+                      "default": 150},
         }, ["host_id"]),
     },
     "get_failure_events": {

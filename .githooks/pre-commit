@@ -51,11 +51,6 @@ rc=0
 # ---------------------------------------------------------------------------
 # 1. Staged-file lint
 # ---------------------------------------------------------------------------
-# Capture the staged text-file set BEFORE normalising so we can re-stage the
-# CRLF-fixed bytes below. NUL-delimited for path-with-space safety.
-# diff-filter ACMR = Added / Copied / Modified / Renamed (skip Deletes).
-staged="$(git diff --cached --name-only --diff-filter=ACMR -z 2>/dev/null || true)"
-
 # --fix-crlf auto-normalises staged files to CRLF FIRST (the harness's
 # Edit/Write tools silently re-save edited files as LF on every edit, so
 # without this the commit would fail the lone-LF rule on every touched file).
@@ -70,9 +65,10 @@ set -e
 # partially-staged file (git add -p) gets its FULL working-tree version
 # re-staged here — acceptable for this single-operator repo; use --no-verify if
 # a partial stage must survive verbatim.
-if [ -n "$staged" ]; then
-  printf '%s' "$staged" | xargs -0 git add -- 2>/dev/null || true
-fi
+# The names go straight down the pipe: a shell variable can't hold the NULs that
+# separate them, so a commit of two or more files re-staged nothing.
+# diff-filter ACMR = Added / Copied / Modified / Renamed (skip Deletes).
+(cd "$repo_root" && git diff --cached --name-only --diff-filter=ACMR -z | xargs -0 -r git add --) || rc=1
 
 # ---------------------------------------------------------------------------
 # 2. Project-wide audits

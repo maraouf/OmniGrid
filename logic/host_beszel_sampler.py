@@ -36,6 +36,7 @@ from typing import Optional
 
 from logic import beszel as _beszel
 from logic import tuning
+from logic.counter_rate import pair_rate
 from logic.tuning import Tunable
 from logic.db import (
     db_conn,
@@ -46,14 +47,6 @@ from logic.db import (
 )
 from logic.settings_keys import Settings
 
-# Same sanity bounds as the Pulse sampler — see that module's
-# docstring for the full discussion. Out-of-bounds deltas SKIP the
-# row entirely; we never synthesize a 0 (would mask a reboot /
-# counter wrap / clock skew the chart should expose).
-_MIN_DELTA_SECONDS = 60
-_MAX_DELTA_SECONDS = 900
-_MIN_DELTA_BYTES = 0
-_MAX_DELTA_BYTES = 10 * 1024 * 1024 * 1024  # 10 GB
 
 # Per-host previous (ts, rx_bytes, tx_bytes) — module-level so the
 # delta math survives across ticks. Cleared on lifespan
@@ -137,27 +130,7 @@ def _shape_row_for_db(host_id: str, stats: dict, now: float) -> Optional[tuple]:
     disk_used = stats.get("host_disk_used")
     rx_total = stats.get("host_net_rx_total_bytes")
     tx_total = stats.get("host_net_tx_total_bytes")
-    nr_bps: Optional[float] = None
-    ns_bps: Optional[float] = None
-    if rx_total is not None and tx_total is not None:
-        prev = _last_counters.get(host_id)
-        try:
-            rx_now = float(rx_total)
-            tx_now = float(tx_total)
-        except (TypeError, ValueError):
-            rx_now = tx_now = None  # type: ignore[assignment]
-        if rx_now is not None and tx_now is not None:
-            if prev is not None:
-                prev_ts, prev_rx, prev_tx = prev
-                ds = now - prev_ts
-                drx = rx_now - prev_rx
-                dtx = tx_now - prev_tx
-                if (_MIN_DELTA_SECONDS <= ds <= _MAX_DELTA_SECONDS
-                    and _MIN_DELTA_BYTES <= drx <= _MAX_DELTA_BYTES
-                    and _MIN_DELTA_BYTES <= dtx <= _MAX_DELTA_BYTES):
-                    nr_bps = drx / ds
-                    ns_bps = dtx / ds
-            _last_counters[host_id] = (now, rx_now, tx_now)
+    nr_bps, ns_bps = pair_rate(_last_counters, host_id, now, rx_total, tx_total)
     # Chart-extras: load avg + swap + temps + GPUs + bandwidth +
     # container count. Captured per-tick so the drawer's Load / Swap
     # / Temperature / GPU chart cards survive a hub-side outage. Same
@@ -432,6 +405,10 @@ async def host_beszel_sampler_loop() -> None:
                     if not isinstance(stats, dict):
                         continue
                     lookup_hits += 1
+                    # The hub keeps answering with a dead machine's last
+                    # numbers; stored, they draw a flat line that looks alive.
+                    if stats.get("beszel_status") in ("down", "paused"):
+                        continue
                     row = _shape_row_for_db(hid, stats, now)
                     if row is not None:
                         rows.append(row)
@@ -499,9 +476,9 @@ def recent_samples(host_id: str, since_ts: int, limit: int = 500) -> list[dict]:
                 "swap_percent, swap_used, bandwidth, containers, "
                 "temperatures_json, gpus_json "
                 "FROM host_beszel_samples WHERE host_id=? AND ts >= ? "
-                "ORDER BY ts ASC LIMIT ?",
+                "ORDER BY ts DESC LIMIT ?",
                 (host_id, int(since_ts), int(limit)),
-            ).fetchall()
+            ).fetchall()[::-1]  # newest `limit`, oldest first
     except Exception as e:  # noqa: BLE001
         print(f"[host_beszel_sampler] recent_samples({host_id!r}) failed: {e}")
         return []
@@ -563,7 +540,7 @@ def history_series(host_id: str, hours: int) -> list[dict]:
     """
     hours = max(1, min(168, int(hours or 1)))
     since = int(time.time() - hours * 3600)
-    raw = recent_samples(host_id, since, limit=hours * 60)
+    raw = recent_samples(host_id, since, limit=hours * 130)
     gib = 1024 ** 3
     # Cores best-effort from host_snapshots — used to convert raw load
     # averages (0.18 / 1.21 / etc.) into the chart's percent-of-cores
@@ -575,7 +552,7 @@ def history_series(host_id: str, hours: int) -> list[dict]:
     try:
         from logic.gather import load_host_snapshots as _load_snaps
         _snaps = _load_snaps()
-        _snap = _snaps.get(host_id) or {}
+        _snap = (_snaps.get(host_id) or {}).get("data") or {}
         _c = _snap.get("host_cores") or _snap.get("cores")
         if _c:
             cores = max(1, int(_c))
@@ -584,12 +561,13 @@ def history_series(host_id: str, hours: int) -> list[dict]:
     series: list[dict] = []
     for r in raw:
         mem_total = r.get("mem_total") or 0
-        mem_used = r.get("mem_used") or 0
+        mem_used = r.get("mem_used")
         disk_total = r.get("disk_total") or 0
-        disk_used = r.get("disk_used") or 0
-        nr = r.get("net_rx_bps") or 0.0
-        ns = r.get("net_tx_bps") or 0.0
-        net = nr + ns
+        disk_used = r.get("disk_used")
+        # Not measured stays None: the chart leaves a gap instead of a dip to 0.
+        nr = r.get("net_rx_bps")
+        ns = r.get("net_tx_bps")
+        net = None if nr is None and ns is None else (nr or 0.0) + (ns or 0.0)
         # GPU per-tick aggregates. Mirrors logic/beszel.py:fetch_system_history.
         # `host_gpus` from the merged stats dict carries
         # `{name, power_watts, usage_percent, vram_used_bytes,
@@ -645,11 +623,11 @@ def history_series(host_id: str, hours: int) -> list[dict]:
         la15_raw = r.get("load_15m") or 0.0
         series.append({
             "t": r["ts"],
-            "cpu": r.get("cpu_percent") or 0.0,
-            "mp": (100.0 * mem_used / mem_total) if mem_total else 0.0,
-            "dp": (100.0 * disk_used / disk_total) if disk_total else 0.0,
-            "mu": (mem_used / gib) if mem_used else 0.0,
-            "du": (disk_used / gib) if disk_used else 0.0,
+            "cpu": r.get("cpu_percent"),
+            "mp": (100.0 * mem_used / mem_total) if mem_total and mem_used is not None else None,
+            "dp": (100.0 * disk_used / disk_total) if disk_total and disk_used is not None else None,
+            "mu": None if mem_used is None else mem_used / gib,
+            "du": None if disk_used is None else disk_used / gib,
             "b": r.get("bandwidth") or net,
             "nr": nr,
             "ns": ns,
@@ -767,5 +745,4 @@ def last_samples(host_id: str, limit: int = 5) -> list[dict]:
     # Reuse `recent_samples` with a wide ts window — same column set,
     # parses chart-extras JSON the same way, just sorted oldest-first.
     # Reverse on return for newest-first contract.
-    rows = recent_samples(host_id, since_ts=0, limit=int(limit))
-    return list(reversed(rows))
+    return recent_samples(host_id, since_ts=0, limit=int(limit))[::-1]

@@ -54,6 +54,7 @@ from typing import Any, Optional
 import httpx
 
 from logic.apps._common import (
+    AppClient, read_json,
     cache_key, fetch_gate, peek_cache, resolve_base_url, resolve_cache_ttl)
 from logic.coerce import as_dict, as_list, safe_int
 
@@ -232,8 +233,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, *,
     if not base:
         return {"ok": False, "detail": "no upstream URL configured", "status": 0}
     try:
-        async with httpx.AsyncClient(verify=False, timeout=12.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=12.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/")
             if not (200 <= r.status_code < 400):
                 return {"ok": False, "detail": f"HTTP {r.status_code}",
@@ -266,14 +267,15 @@ async def fetch_data(host_row: dict, chip: dict, *,
         return hit
     url = base + "/"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(url)
             if not (200 <= r.status_code < 400):
                 print(f"[flaresolverr] error: fetch host={host_id} url={url} returned "
                       f"HTTP {r.status_code} (check the chip URL points at the "
                       f"FlareSolverr API root, e.g. http://host:8191)")
                 raise RuntimeError(f"upstream returned HTTP {r.status_code} for {url}")
+            read_json(r)  # FlareSolverr's root is JSON; anything else is another app
             root = await _probe_root(cli, base)
             sessions = await _list_sessions(cli, base)
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
@@ -284,7 +286,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
     # Oldest still-open session's age (leaked / stale-session detection) — from
     # OmniGrid's own first-seen tracking (the API gives no session timestamps).
     # Best-effort; runs off the event loop so the DB touch can't stall the card.
-    oldest_age_s, oldest_id = await asyncio.to_thread(
+    # Not when the list couldn't be read: an empty one forgets every known age.
+    oldest_age_s, oldest_id = (0, "") if sessions is None else await asyncio.to_thread(
         _track_session_ages, str(host_id), int(service_idx), ids, int(now))
     out: dict = {
         "available": True,
@@ -292,6 +295,7 @@ async def fetch_data(host_row: dict, chip: dict, *,
         "version": root.get("version") or "",
         "user_agent": root.get("user_agent") or "",
         "sessions": len(ids),
+        "sessions_read": sessions is not None,
         "session_ids": ids,
         "oldest_session_age_s": oldest_age_s,
         "oldest_session_id": oldest_id,
@@ -383,7 +387,8 @@ async def _status_skill(host_row: dict, chip: dict, *,
     head = "🛡️ FlareSolverr is up and ready" if data.get("ready") else "🛡️ FlareSolverr is up"
     lines = [
         head + (f" — v{ver}" if ver else ""),
-        f"🧩 {sessions} active session(s)",
+        (f"🧩 {sessions} active session(s)" if data.get("sessions_read")
+         else "🧩 The session list couldn't be read"),
     ]
     oldest = safe_int(data.get("oldest_session_age_s"))
     if sessions and oldest > 0:
@@ -414,6 +419,9 @@ async def _sessions_skill(host_row: dict, chip: dict, *,
         return ferr
     assert data is not None
     ids = [str(s) for s in as_list(data.get("session_ids")) if s]
+    if not data.get("sessions_read"):
+        return {"ok": False, "status": 502,
+                "detail": "couldn't read the session list from FlareSolverr"}
     if not ids:
         return {"ok": True, "status": 200, "detail": "🧩 No active FlareSolverr sessions."}
     items: list = []
@@ -454,8 +462,8 @@ async def _destroy_session_skill(host_row: dict, chip: dict, *,
         return {"ok": False, "status": 0, "detail": "no upstream URL configured"}
     print(f"[flaresolverr] INFO flaresolverr_destroy_session host={host_id} session={sid!r}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             body = await _post_v1(cli, base, {"cmd": "sessions.destroy", "session": sid})
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0, "detail": f"destroy failed: {type(e).__name__}: {e}"}
@@ -483,8 +491,8 @@ async def _destroy_all_skill(host_row: dict, chip: dict, *,
         return {"ok": False, "status": 0, "detail": "no upstream URL configured"}
     print(f"[flaresolverr] INFO flaresolverr_destroy_all host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=30.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=30.0,
+                             follow_redirects=True) as cli:
             ids = await _list_sessions(cli, base)
             if ids is None:
                 return {"ok": False, "status": 502,

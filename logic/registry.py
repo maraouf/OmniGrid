@@ -1331,6 +1331,10 @@ def normalize_platform(os_name: str, arch: str, variant: str = "") -> str:
     return f"{o}/{a}/{v}" if v else f"{o}/{a}"
 
 
+class NoAnswer(Exception):
+    """The registry didn't answer, so nothing is known about this image yet."""
+
+
 async def _index_platform_map(client: "httpx.AsyncClient", reg: str, repo: str,
                               digest: str) -> Optional[dict[str, str]]:
     """``{platform: sub-manifest digest}`` for a multi-arch index, else None.
@@ -1360,6 +1364,8 @@ async def _index_platform_map(client: "httpx.AsyncClient", reg: str, repo: str,
                 return None
             h["Authorization"] = f"Bearer {tok}"
             r = await client.get(url, headers=h, follow_redirects=True)
+        if r.status_code == 429 or r.status_code >= 500:
+            raise NoAnswer(f"the registry answered HTTP {r.status_code}")
         return r.json() if r.status_code == 200 else None
 
     try:
@@ -1370,6 +1376,8 @@ async def _index_platform_map(client: "httpx.AsyncClient", reg: str, repo: str,
         raise
     except Exception as e:  # noqa: BLE001
         print(f"[digest] warning: index {repo}@{digest[:19]}: {_reason(e)}")
+        if isinstance(e, NoAnswer) or _no_answer(e):
+            raise NoAnswer(str(e) if isinstance(e, NoAnswer) else _reason(e)) from e
         return None
     entries = body.get("manifests")
     if not isinstance(entries, list) or not entries:
@@ -1418,6 +1426,7 @@ async def same_image_for_platforms(client: "httpx.AsyncClient", image: str,
     index, a platform missing from either map, no platforms known — returns
     False, leaving the plain digest comparison's "update" verdict standing. A
     false "up to date" hides a real update, which is the worse failure.
+    Raises :class:`NoAnswer` when the registry didn't answer.
     """
     if not (local_digest and remote_digest and platforms):
         return False

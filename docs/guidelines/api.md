@@ -1141,7 +1141,7 @@ per-medium routing matrix.
 
 | Method | Route | Purpose | | |
 | ------ | ----- | ------- | | |
-| `POST` | `/api/notify-test`   | Fire a fixed test payload through every enabled medium (app + apprise + telegram). | | |
+| `POST` | `/api/notify-test`   | Fire a fixed test payload through every enabled medium (app + apprise + telegram). Answers `{status: "sent" / "failed", ok, sent: [medium], detail}`; `ok` is false when any enabled medium refused it, and `detail` says why. | | |
 | `POST` | `/api/apprise/test`  | Fire ONLY through Apprise. | | |
 | `POST` | `/api/telegram/test` | Fire ONLY through Telegram. | | |
 | `POST` | `/api/notify/send`   | Send a user-typed notification through ONE chosen medium. Body: `{medium: "app"    | "apprise" | "telegram", title, body, severity?, target_kind?, target_id?}`. Routes through `logic.ops.notify` with the same template + per-event toggle pipeline as system-generated events. |
@@ -1395,7 +1395,7 @@ Routes that are **safe to script against long-term**:
   renaming a host, so that it keeps its secrets and apps. `GET` also returns
   `port_scan_failing`, the ids of the hosts whose last port scan failed; host rows carry
   `port_scan_off: true` when port scan is turned off for that host.
-- `/api/settings` — a non-admin gets no SNMP community, no provider or SSH login names and
+- `/api/settings` — a non-admin gets no SNMP community (only `snmp.default_community_is_public`), no provider or SSH login names and
   no registry usernames.
 - `/api/docker-nodes` (GET / POST), `/api/docker-nodes/test` (POST) — admin-only; manage / probe direct-Docker (Portainer-less, over-SSH) nodes. Full-replace JSON-array body `{docker_nodes: [...]}`; SSH passwords redacted to a `password_set` flag (keep-current-if-blank). See `docs/guidelines/docker_nodes.md`.
 - `/api/schedules*`, `/api/backups*`, `/api/notifications*` — additive.

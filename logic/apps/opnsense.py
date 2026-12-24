@@ -51,6 +51,7 @@ from typing import Any, Optional
 import httpx
 
 from logic.apps._common import (
+    AppClient, pick_named,
     cache_key, peek_cache, resolve_base_url, resolve_cache_ttl, resolve_userpass)
 from logic.coerce import as_dict, as_list, safe_float, safe_int
 
@@ -558,9 +559,9 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, *,
         return {"ok": False, "detail": "no upstream URL configured", "status": 0}
     url = base + "/api/core/firmware/status"
     try:
-        async with httpx.AsyncClient(verify=_verify(chip), timeout=15.0,
-                                     follow_redirects=True,
-                                     auth=httpx.BasicAuth(username, password)) as cli:
+        async with AppClient(verify=_verify(chip), timeout=15.0,
+                             follow_redirects=True,
+                             auth=httpx.BasicAuth(username, password)) as cli:
             r = await cli.get(url, headers={"Accept": "application/json"})
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "detail": f"{type(e).__name__}: {e}", "status": 0}
@@ -599,8 +600,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
     print(f"[opnsense] INFO fetch host={host_id} svc_idx={service_idx} base={base}")
     auth = httpx.BasicAuth(username, password)
     try:
-        async with httpx.AsyncClient(verify=_verify(chip), timeout=20.0,
-                                     follow_redirects=True, auth=auth) as cli:
+        async with AppClient(verify=_verify(chip), timeout=20.0,
+                             follow_redirects=True, auth=auth) as cli:
             # The load-bearing call (firmware status) doubles as the auth probe.
             fw = await cli.get(base + "/api/core/firmware/status",
                                headers={"Accept": "application/json"})
@@ -644,6 +645,9 @@ async def fetch_data(host_row: dict, chip: dict, *,
         print(f"[opnsense] error: fetch host={host_id} base={base} failed — "
               f"{type(e).__name__}: {e}")
         raise RuntimeError(f"upstream fetch failed: {type(e).__name__}: {e}")
+    if not fw_json and not any((res, stime, temp, gw, svc, traffic, activity)):
+        raise RuntimeError("the firewall answered, but nothing in it was OPNsense data; "
+                           "check the chip's address and the API key's privileges")
     version, update_available = _firmware_shape(fw_json)
     res_d = as_dict(res)
     mem = as_dict(res_d.get("memory"))
@@ -699,6 +703,7 @@ async def fetch_data(host_row: dict, chip: dict, *,
         "gateways_standby_online": gw_sb_online,
         "worst_gateway": worst_gw,
         "gateways": gw_list,
+        "gateways_read": gw is not None,
         "services_total": svc_total,
         "services_running": svc_running,
         "services": svc_list,
@@ -1171,6 +1176,8 @@ async def _gateways_skill(host_row: dict, chip: dict, *,
     except (ValueError, RuntimeError) as e:
         return {"ok": False, "detail": str(e), "status": 0}
     gws = as_list(data.get("gateways"))
+    if not gws and not data.get("gateways_read"):
+        return {"ok": False, "status": 502, "detail": "couldn't read the gateways from OPNsense"}
     if not gws:
         return {"ok": True, "status": 200, "detail": "No gateways configured on OPNsense."}
     lines = []
@@ -1215,7 +1222,10 @@ async def _services_skill(host_row: dict, chip: dict, *,
                   key=lambda _x: (not bool(as_dict(_x).get("running")),
                                   str(as_dict(_x).get("name") or "")))
     if not svcs:
-        return {"ok": True, "status": 200, "detail": "No services reported by OPNsense."}
+        # A firewall always runs some, so an empty list is one that wasn't readable.
+        hint = str(as_dict(data.get("_debug")).get("hint") or "").strip()
+        return {"ok": False, "status": 502,
+                "detail": f"couldn't read the service list from OPNsense. {hint}".strip()}
     lines = []
     items: list[dict] = []
     for s in svcs[:40]:
@@ -1317,26 +1327,23 @@ async def _restart_service_skill(host_row: dict, chip: dict, *,
     base = resolve_base_url(host_row, chip)
     if not (username and password and base):
         return {"ok": False, "status": 0, "detail": "OPNsense credentials / URL not set"}
-    nl = needle.lower()
     print(f"[opnsense] INFO opnsense_restart_service host={host_id} target={needle!r}")
     try:
-        async with httpx.AsyncClient(verify=_verify(chip), timeout=20.0,
-                                     follow_redirects=True,
-                                     auth=httpx.BasicAuth(username, password)) as cli:
-            svc = await _get_json(cli, base, "/api/core/service/search?current=1&rowCount=1000")
-            rows = as_list(as_dict(svc).get("rows"))
-            match = None
-            for s in rows:
-                if not isinstance(s, dict):
-                    continue
-                if (nl == str(s.get("name") or "").lower()
-                    or nl in str(s.get("description") or "").lower()
-                    or nl in str(s.get("name") or "").lower()):
-                    match = s
-                    break
+        async with AppClient(verify=_verify(chip), timeout=20.0,
+                             follow_redirects=True,
+                             auth=httpx.BasicAuth(username, password)) as cli:
+            tried: list = []
+            rows = as_list(as_dict(await _fetch_services(cli, base, tried)).get("rows"))
+            if not rows:
+                return {"ok": False, "status": 502,
+                        "detail": "couldn't read the service list from OPNsense. "
+                                  + _diagnose_endpoints(tried)}
+            match, no_match = pick_named(
+                rows, needle, what="OPNsense service",
+                names=lambda s: [s.get("description"), s.get("name")],
+                ids=lambda s: s.get("id"))
             if match is None:
-                return {"ok": False, "status": 404,
-                        "detail": f"no OPNsense service matched \"{needle}\""}
+                return no_match
             sid = str(match.get("id") or match.get("name") or "").strip()
             label = str(match.get("description") or match.get("name") or needle).strip()
             rr = await cli.post(base + f"/api/core/service/restart/{sid}",
@@ -1346,8 +1353,16 @@ async def _restart_service_skill(host_row: dict, chip: dict, *,
     if rr.status_code in (401, 403):
         return {"ok": False, "status": rr.status_code, "detail": "auth failed (check API key / secret)"}
     if rr.status_code in (200, 201, 202, 204):
-        if host_id is not None:
-            _data_cache.pop(cache_key(str(host_id), 0), None)
+        # A refused restart is also a 200; the body says {"result": "failed"}.
+        try:
+            outcome = str(as_dict(rr.json()).get("result") or "ok").strip().lower()
+        except (ValueError, TypeError):
+            outcome = "ok"
+        if outcome != "ok":
+            return {"ok": False, "status": 502,
+                    "detail": f"OPNsense didn't restart “{label}” (it answered “{outcome}”)"}
+        for key in [k for k in _data_cache if k.startswith(f"{host_id}:")]:
+            _data_cache.pop(key, None)
         return {"ok": True, "status": 200,
                 "detail": f"🔄 Restarted the “{label}” service on OPNsense."}
     return {"ok": False, "status": rr.status_code,

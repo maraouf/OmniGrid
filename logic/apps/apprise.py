@@ -50,6 +50,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from logic.apps._common import (
+    AppClient,
     cache_key, fetch_preamble, peek_cache, resolve_base_url, resolve_cache_ttl)
 from logic.coerce import as_list, safe_int
 
@@ -204,8 +205,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, *,
         return {"ok": False, "detail": "no upstream URL configured", "status": 0}
     url = base + "/json/urls/" + quote(key, safe="")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=10.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=10.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(url, params={"privacy": "1"},
                               headers={"Accept": "application/json"})
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
@@ -249,8 +250,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
     url = base.rstrip("/") + "/json/urls/" + quote(key, safe="")
     print(f"[apprise] INFO fetch host={host_id} svc_idx={service_idx} url={url}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(url, params={"privacy": "1"},
                               headers={"Accept": "application/json"})
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
@@ -516,8 +517,8 @@ async def _notify_skill(host_row: dict, chip: dict, *, body: str, tag: str,
     print(f"[apprise] INFO notify host={host_id} url={url} tag={tag or '(all)'} "
           f"type={ntype} len={len(body)}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             r = await cli.post(url, json=payload, headers={"Accept": "application/json"})
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0, "detail": f"send failed: {type(e).__name__}: {e}"}

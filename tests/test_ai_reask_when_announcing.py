@@ -26,7 +26,11 @@ import inspect
 import pathlib
 import re
 
+# `logic.ai` has to load first: it copies this module's names at its very end.
+from logic import ai
 from logic import ai_extras
+
+assert ai.dispatch_palette_tool is ai_extras.dispatch_palette_tool
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -125,7 +129,7 @@ def test_the_reask_is_visible_in_the_logs():
     """It spends a provider call; an operator reading Admin -> Logs should be
     able to see that it happened and why."""
     src = _route_src()
-    assert re.search(r'print\(\s*"\[ai\] palette: reply announced work', src), (
+    assert re.search(r'print\(\s*"\[ai\] palette: the reply stopped before its lookup results', src), (
         "the re-ask no longer logs, so the extra call is invisible")
 def test_a_polite_offer_to_act_next_is_not_an_announcement():
     r"""The false positive this nearly shipped with, found by running the

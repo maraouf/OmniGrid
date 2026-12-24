@@ -57,6 +57,7 @@ from typing import Any, Optional
 import httpx
 
 from logic.apps._common import (
+    AppClient, pick_named,
     cache_key, fetch_gate, fleet_blocker_action, fleet_blocker_status,
     fleet_disable_skills, fleet_fan_out, fleet_instances, fleet_run_skill,
     fleet_top, fmt_int_grouped, peek_cache, resolve_base_url, resolve_cache_ttl,
@@ -207,8 +208,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, *,
         # commonly 307/308-redirects /control/status (http->https, or a
         # trailing-slash / sub-path normalisation). Without following, the
         # redirect surfaced to the operator as a bare "HTTP 307".
-        async with httpx.AsyncClient(verify=False, timeout=10.0, follow_redirects=True,
-                                     auth=httpx.BasicAuth(username, password)) as cli:
+        async with AppClient(verify=False, timeout=10.0, follow_redirects=True,
+                             auth=httpx.BasicAuth(username, password)) as cli:
             r = await cli.get(url, headers={"Accept": "application/json"})
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         print(f"[adguard] warning: test-connection {url} failed — {type(e).__name__}: {e}")
@@ -391,7 +392,7 @@ async def fetch_data(host_row: dict, chip: dict, *,
 
     async def _get(path: str) -> Optional[dict]:
         try:
-            async with httpx.AsyncClient(verify=False, timeout=12.0, auth=auth, follow_redirects=True) as cli:
+            async with AppClient(verify=False, timeout=12.0, auth=auth, follow_redirects=True) as cli:
                 r = await cli.get(base + path, headers=headers)
         except (httpx.HTTPError, OSError) as exc:  # noqa: BLE001
             raise RuntimeError(f"{type(exc).__name__}: {exc}")
@@ -513,7 +514,7 @@ async def _set_protection(base: str, auth: httpx.BasicAuth, enabled: bool,
     if not enabled and duration_ms > 0:
         body["duration"] = int(duration_ms)
     try:
-        async with httpx.AsyncClient(verify=False, timeout=12.0, auth=auth, follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=12.0, auth=auth, follow_redirects=True) as cli:
             r = await cli.post(base + "/control/protection", json=body)
             if r.status_code in (404, 405):
                 # Older AdGuard — no /control/protection; dns_config has no
@@ -532,7 +533,7 @@ async def _set_protection(base: str, auth: httpx.BasicAuth, enabled: bool,
 async def _refresh_filters(base: str, auth: httpx.BasicAuth) -> None:
     """POST /control/filtering/refresh {whitelist:false}. Raises on failure."""
     try:
-        async with httpx.AsyncClient(verify=False, timeout=30.0, auth=auth, follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=30.0, auth=auth, follow_redirects=True) as cli:
             r = await cli.post(base + "/control/filtering/refresh",
                                json={"whitelist": False})
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
@@ -547,7 +548,7 @@ async def _refresh_filters(base: str, auth: httpx.BasicAuth) -> None:
 async def _flush_cache(base: str, auth: httpx.BasicAuth) -> None:
     """POST /control/cache/clear — purge the resolver cache. Raises on failure."""
     try:
-        async with httpx.AsyncClient(verify=False, timeout=12.0, auth=auth, follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=12.0, auth=auth, follow_redirects=True) as cli:
             r = await cli.post(base + "/control/cache/clear")
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         raise RuntimeError(f"{type(e).__name__}: {e}")
@@ -572,8 +573,8 @@ async def _set_user_rule(base: str, auth: httpx.BasicAuth, domain: str,
     one) is a no-op."""
     rule = _block_rule(domain)
     try:
-        async with httpx.AsyncClient(verify=False, timeout=12.0, auth=auth,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=12.0, auth=auth,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/control/filtering/status",
                               headers={"Accept": "application/json"})
             if r.status_code in (401, 403):
@@ -738,17 +739,15 @@ async def _skill_set_rule(domain: str, block: bool) -> dict:
 
 # noinspection DuplicatedCode
 async def _set_client_filtering(base: str, auth: "httpx.BasicAuth",
-                                needle: str, enabled: bool) -> bool:
+                                needle: str, enabled: bool) -> str:
     """Find the AdGuard client whose ``name`` or one of its ``ids`` (IP / MAC /
-    CIDR) matches ``needle`` (case-insensitive; exact-name preferred, then
-    substring, then id), then ``POST /control/clients/update`` with
-    ``filtering_enabled`` toggled. Returns ``True`` when a client matched + was
-    updated, ``False`` when no client matched on this host (a no-op — the caller
-    aggregates matches across the fleet). Raises ``RuntimeError`` on a transport
+    CIDR) is ``needle``, then ``POST /control/clients/update`` with
+    ``filtering_enabled`` toggled. Returns ``""`` when it was updated, else why no
+    client was picked on this host (see ``pick_named``; the caller aggregates
+    across the fleet). Raises ``RuntimeError`` on a transport
     / auth / HTTP error so the caller can surface it."""
-    nl = needle.strip().lower()
-    async with httpx.AsyncClient(verify=False, timeout=12.0, auth=auth,
-                                 follow_redirects=True) as cli:
+    async with AppClient(verify=False, timeout=12.0, auth=auth,
+                         follow_redirects=True) as cli:
         try:
             r = await cli.get(base + "/control/clients",
                               headers={"Accept": "application/json"})
@@ -763,21 +762,10 @@ async def _set_client_filtering(base: str, auth: "httpx.BasicAuth",
         except (ValueError, TypeError):
             raise RuntimeError("non-JSON from /control/clients")
         clients = body.get("clients") if isinstance(body, dict) else None
-        match = None
-        sub = None
-        for c in (clients if isinstance(clients, list) else []):
-            if not isinstance(c, dict):
-                continue
-            name = str(c.get("name") or "").strip().lower()
-            ids = [str(x).strip().lower() for x in (c.get("ids") or []) if x]
-            if nl and nl == name:
-                match = c
-                break
-            if nl and (nl in name or nl in ids) and sub is None:
-                sub = c
-        match = match or sub
+        match, no_match = pick_named(clients, needle, what="AdGuard client",
+                                     names=lambda c: c.get("name"), ids=lambda c: c.get("ids"))
         if match is None:
-            return False
+            return str((no_match or {}).get("detail") or "no such client")
         updated = dict(match)
         updated["filtering_enabled"] = bool(enabled)
         try:
@@ -790,7 +778,7 @@ async def _set_client_filtering(base: str, auth: "httpx.BasicAuth",
             raise RuntimeError(f"auth failed: HTTP {rr.status_code}")
         if rr.status_code not in (200, 204):
             raise RuntimeError(f"HTTP {rr.status_code}")
-        return True
+        return ""
 
 
 async def _skill_set_client(needle: str, block: bool) -> dict:
@@ -804,6 +792,7 @@ async def _skill_set_client(needle: str, block: bool) -> dict:
         return {"ok": False, "status": 0,
                 "detail": f"no client given (say e.g. \"{verb} the living-room TV\")"}
     matched = 0
+    no_match = ""
     fails: list = []
     for (hid, _sidx, hrow, chip) in _instances():
         username, password = resolve_userpass(chip)
@@ -812,8 +801,11 @@ async def _skill_set_client(needle: str, block: bool) -> dict:
             fails.append(f"{hid}: no creds / url")
             continue
         try:
-            if await _set_client_filtering(base, httpx.BasicAuth(username, password),
-                                           needle, enabled=block):
+            reason = await _set_client_filtering(base, httpx.BasicAuth(username, password),
+                                                 needle, enabled=block)
+            if reason:
+                no_match = reason
+            else:
                 matched += 1
         except RuntimeError as e:
             fails.append(f"{hid}: {e}")
@@ -821,7 +813,7 @@ async def _skill_set_client(needle: str, block: bool) -> dict:
           f"matched={matched} fails={len(fails)}")
     if matched == 0 and not fails:
         return {"ok": False, "status": 404,
-                "detail": f"no AdGuard client matched \"{needle}\" on any host"}
+                "detail": no_match or "no AdGuard instances configured"}
     if matched == 0:
         return {"ok": False, "status": 502,
                 "detail": "client update failed — " + "; ".join(str(f) for f in fails)}

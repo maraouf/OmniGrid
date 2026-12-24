@@ -41,6 +41,7 @@ Endpoints:
 # FastAPI's Depends() injection). Real bugs OUTSIDE these noise classes are
 # fixed inline.
 from main import *  # noqa: E402,F401,F403
+from logic.writes import in_turn  # noqa: E402
 # IDE contract: PyCharm/Pyright can't trace `from X import *`, so
 # every name resolved through the wildcard above would be flagged as
 # "Unresolved reference". The explicit imports below resolve at
@@ -179,7 +180,9 @@ def _hide_logins(out: dict) -> dict:
     each credential; only an administrator can edit them.
     """
     out["snmp"] = {**out["snmp"], "default_community": "", "v3_user": "",
-                   "default_community_set": bool(out["snmp"]["default_community"])}
+                   # Says whether the devices still use the factory password,
+                   # without giving the password away.
+                   "default_community_is_public": out["snmp"]["default_community"] == "public"}
     for block, field in (("beszel", "identity"), ("webmin", "user"), ("ssh", "user")):
         out[block] = {**out[block], field: ""}
     out["host_groups"] = [{**g, "ssh": {**g["ssh"], "user": ""}} for g in out["host_groups"]]
@@ -734,7 +737,8 @@ def _fmt_settings_change(key: str, old, new) -> str:
 
 
 @app.post("/api/settings")
-async def api_set_settings(
+@in_turn
+def api_set_settings(
     s: SettingsIn,
     request: Request,
     _admin: AdminUser,
@@ -764,7 +768,7 @@ async def api_set_settings(
     try:
         with defer_settings_version_bump():
             with batch_settings_writes():
-                result = await _api_set_settings_inner(s, request, _portainer)
+                result = _api_set_settings_inner(s, request, _portainer)
     except (sqlite3.Error, OSError) as e:
         print(f"[settings] error: save not stored: {type(e).__name__}: {e}")
         raise HTTPException(503, "Settings were not saved: the database is busy. Try again.") from e
@@ -882,7 +886,7 @@ def _clean_alias_dict(d, value_transform=None) -> dict:
 
 
 # noinspection DuplicatedCode
-async def _api_set_settings_inner(s: "SettingsIn", request: Request, _portainer) -> dict:
+def _api_set_settings_inner(s: "SettingsIn", request: Request, _portainer) -> dict:
     """Inner implementation of the settings PUT — validate + persist each field of the ``SettingsIn`` body."""
     # Late import — `_ai_supported_providers` lives in
     # `main_pkg.admin_stats_routes` which is loaded AFTER this module

@@ -191,7 +191,7 @@ export default {
   },
   async _populateAiHostChart(hostId) {
     const safeAttr = String(hostId).replace(/[^A-Za-z0-9_.-]/g, '_');
-    const shell = document.querySelector('[data-disk-host="' + safeAttr + '"]');
+    const shell = document.querySelector('[data-disk-host="' + safeAttr + '"]:not([data-turn-ts])');  // not the sidebar's chart
     if (!shell) {
       return;
     }
@@ -449,7 +449,7 @@ export default {
         actionIds = [String(j.action).trim()];
       }
       const actionDescs = actionIds
-        .map(id => this._actionDescriptorById(id))
+        .map(id => this._aiActionDescriptor(id, j.action_data))
         .filter(Boolean);
       const actionRanLine = actionDescs.length
         ? '<div class="ai-resp-action-ran">'
@@ -574,7 +574,14 @@ export default {
         void (async () => {
           for (const desc of actionDescs) {
             try {
-              await this._runCommandPaletteAction(desc, {actionHosts: _actionHosts});
+              // The names and data travel with it: without them "restart X"
+              // acted on whatever drawer was open.
+              await this._runCommandPaletteAction(desc, {
+                actionHosts: _actionHosts,
+                tag: (j.action_tag || '').toString(),
+                actionItem: (j.action_item || '').toString(),
+                data: (j.action_data && typeof j.action_data === 'object') ? j.action_data : null,
+              });
             } catch (e) {
               if (typeof this.showToast === 'function') {
                 this.showToast(this.t('toasts.failed_with_error',
@@ -609,6 +616,43 @@ export default {
   // `destructive: true` + `defer_confirm_to_run: true` upstream;
   // by the time the runner is called with skipConfirm=true the
   // operator has already approved.
+  // The item an assistant action names. A name that matches nothing, or more
+  // than one thing, is refused with the reason: falling back to the drawer that
+  // happens to be open acted on something the assistant never mentioned.
+  // Only an action with NO name uses the open drawer.
+  _aiFindItem(verb, rawName) {
+    const name = (rawName || '').toString().trim();
+    if (!name) {
+      return this.drawerItem || null;
+    }
+    const same = (v) => String(v || '').toLowerCase() === name.toLowerCase();
+    const items = (Array.isArray(this.items) ? this.items : []).filter(Boolean);
+    const byId = items.find(i => same(i.id) || same(i.raw_id));
+    if (byId) {
+      return byId;
+    }
+    const wantsService = verb === 'restart_service';
+    const wantsContainer = verb === 'restart_container' || verb === 'remove_container'
+      || verb === 'update_container';
+    const fits = (list) => {
+      const typed = list.filter(i => (wantsService ? i.type === 'service'
+        : (wantsContainer ? i.type !== 'service' : true)));
+      return typed.length ? typed : list;
+    };
+    let found = fits(items.filter(i => same(i.name)));
+    if (!found.length) {
+      found = fits(items.filter(i => same(i.stack)));
+    }
+    if (found.length === 1 || (found.length && verb === 'update_stack')) {
+      return found[0];
+    }
+    this.showToast(found.length
+      ? this.t('toasts_extra.ai_action_target_many', {
+        name, names: found.slice(0, 5).map(i => i.name).join(', '),
+      })
+      : this.t('toasts_extra.ai_action_target_unknown', {name}), 'error');
+    return null;
+  },
   // AI palette item-write dispatcher. Resolves the target item /
   // stack / host from `opts.actionItem` (the AI's `ACTION_ITEM:`
   // directive) with a fallback to the currently-open drawer; then
@@ -622,21 +666,9 @@ export default {
     const params = opts || {};
     const targetName = (params.actionItem || '').toString().trim();
     const skipConfirm = !!params.skipConfirm;
-    // Resolve target item — by name (case-insensitive match against
-    // raw_id / id / name / stack), else fall through to drawerItem.
-    let item = null;
-    const items = Array.isArray(this.items) ? this.items : [];
-    if (targetName) {
-      const needle = targetName.toLowerCase();
-      item = items.find(i => i && (
-        (i.name && i.name.toLowerCase() === needle) ||
-        (i.id && String(i.id).toLowerCase() === needle) ||
-        (i.raw_id && String(i.raw_id).toLowerCase() === needle) ||
-        (i.stack && i.stack.toLowerCase() === needle)
-      )) || null;
-    }
-    if (!item) {
-      item = this.drawerItem;
+    const item = this._aiFindItem(verb, targetName);
+    if (!item && targetName) {
+      return;
     }
     if (!item) {
       this.showToast(
@@ -699,6 +731,10 @@ export default {
         }
         await this.pruneNode(targetName, dispatchOpts);
       } else if (verb === 'hosts_bulk_pause' && typeof this.bulkPauseHosts === 'function') {
+        if (this.selectedHostCount() === 0) {
+          this.showToast(this.t('toasts_extra.ai_pause_needs_selection'), 'error');
+          return;
+        }
         await this.bulkPauseHosts(dispatchOpts);
       } else if (verb === 'hosts_bulk_resume' && typeof this.bulkResumeHosts === 'function') {
         // No selection means "every paused host" — the AI prompt only
@@ -717,7 +753,7 @@ export default {
     const data = (params.data && typeof params.data === 'object') ? params.data : {};
     // For update + delete: resolve id from data.id, else data.name
     // → look up against this.schedules. Empty data → toast.
-    const resolveId = () => {
+    const resolveId = async () => {
       if (data.id != null) {
         return Number(data.id);
       }
@@ -725,6 +761,8 @@ export default {
       if (!nm) {
         return null;
       }
+      // The list is only in memory once the Schedules tab has been opened.
+      await this.loadSchedules();
       const list = Array.isArray(this.schedules) ? this.schedules : [];
       const match = list.find(s => s && s.name === nm);
       return match ? Number(match.id) : null;
@@ -746,7 +784,7 @@ export default {
         }
         this.showToast(this.t('toasts_extra.schedule_created', {name: data.name}), 'success');
       } else if (op === 'update') {
-        const id = resolveId();
+        const id = await resolveId();
         if (id == null) {
           this.showToast(this.t('toasts_extra.schedule_no_target') || 'Couldn\'t resolve schedule by id or name.', 'error');
           return;
@@ -769,7 +807,7 @@ export default {
         }
         this.showToast(this.t('toasts_extra.schedule_updated', {name: data.name || ('id ' + id)}), 'success');
       } else if (op === 'delete') {
-        const id = resolveId();
+        const id = await resolveId();
         if (id == null) {
           this.showToast(this.t('toasts_extra.schedule_no_target') || 'Couldn\'t resolve schedule by id or name.', 'error');
           return;
@@ -908,20 +946,10 @@ export default {
   // operator-typed inline use the same backend code path).
   async _aiRetagDispatch(opts) {
     const params = opts || {};
-    // Resolve target item: explicit `item` param > AI's ACTION_ITEM
-    // (resolved against `this.items` by raw_id / id / case-insensitive
-    // name match) > open item drawer.
-    let item = params.item || null;
-    const tokenRaw = (params.actionItem || '').toString().trim();
-    if (!item && tokenRaw) {
-      const tok = tokenRaw.toLowerCase();
-      const items = Array.isArray(this.items) ? this.items : [];
-      item = items.find(i => i && (i.raw_id === tokenRaw || i.id === tokenRaw))
-        || items.find(i => i && (i.name || '').toLowerCase() === tok)
-        || null;
-    }
-    if (!item) {
-      item = this.drawerItem || null;
+    const named = (params.actionItem || '').toString().trim();
+    const item = params.item || this._aiFindItem('retag_image', named);
+    if (!item && named) {
+      return;
     }
     if (!item) {
       this.showToast(this.t('toasts.retag_no_target') || 'Open the item drawer first OR name the container/stack in your query.', 'warning');

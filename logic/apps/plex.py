@@ -57,8 +57,10 @@ from urllib.parse import urlencode, urlsplit
 
 import httpx
 from logic.external_urls import ExternalURL
+from logic.writes import run_write
 
 from logic.apps._common import (
+    AppClient, pick_named,
     cache_key, fetch_gate, image_redirect_allowed_for_hosts, peek_cache,
     resolve_base_url, resolve_cache_ttl, resolve_credential_target)
 from logic.coerce import as_dict, as_list, safe_int
@@ -210,9 +212,9 @@ async def start_auth() -> dict:
     client_id}`` — the SPA opens ``auth_url`` in a popup (the user signs in on
     plex.tv) and polls :func:`poll_auth` with ``pin_id`` + ``code`` until the
     token lands. ``{ok: False, detail}`` on any failure. Never raises."""
-    cid = _client_identifier()
+    cid = await run_write(_client_identifier)
     try:
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as cli:
+        async with AppClient(timeout=15.0, follow_redirects=True) as cli:
             r = await cli.post(_PLEX_TV + "/api/v2/pins",
                                headers=_plex_tv_headers(cid),
                                data={"strong": "true"})
@@ -252,9 +254,9 @@ async def poll_auth(pin_id: Any, code: str) -> dict:
     pid = safe_int(pin_id)
     if not pid:
         return {"ok": False, "detail": "missing pin id"}
-    cid = _client_identifier()
+    cid = await run_write(_client_identifier)
     try:
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as cli:
+        async with AppClient(timeout=15.0, follow_redirects=True) as cli:
             r = await cli.get(f"{_PLEX_TV}/api/v2/pins/{pid}",
                               headers=_plex_tv_headers(cid),
                               params={"code": (code or "").strip()})
@@ -406,8 +408,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, **_kw)
         return err
     url = base + "/library/sections"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=10.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=10.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(url, headers=_headers(token))
             ver = await _fetch_version(cli, base, token)
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
@@ -456,8 +458,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
         return hit
     sections_url = base + "/library/sections"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(sections_url, headers=_headers(token))
             if r.status_code != 200:
                 print(f"[plex] error: fetch host={host_id} url={r.request.url} "
@@ -835,8 +837,8 @@ async def _now_playing_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[plex] INFO plex_now_playing host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/status/sessions", headers=_headers(token))
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0, "detail": f"fetch failed: {type(e).__name__}: {e}"}
@@ -893,8 +895,8 @@ async def _recently_added_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[plex] INFO plex_recently_added host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/library/recentlyAdded", headers=_headers(token),
                               params={"X-Plex-Container-Start": "0",
                                       "X-Plex-Container-Size": "15"})
@@ -1003,8 +1005,8 @@ async def _search_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[plex] INFO plex_search host={host_id} term={term!r} (live search)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/hubs/search", headers=_headers(token),
                               params={"query": term, "limit": "10"})
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
@@ -1072,8 +1074,8 @@ async def _scan_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[plex] INFO plex_scan host={host_id} (refresh all sections)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             dirs, serr = await _fetch_sections(cli, base, token)
             if serr:
                 return serr
@@ -1107,29 +1109,20 @@ async def _scan_section_skill(host_row: dict, chip: dict, *,
     token, base, err = _resolve_skill_target(host_row, chip)
     if err:
         return err
-    nl = needle.lower()
     print(f"[plex] INFO plex_scan_section host={host_id} target={needle!r}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             dirs, serr = await _fetch_sections(cli, base, token)
             if serr:
                 return serr
-            target_key = ""
-            target_title = ""
-            for d in dirs[:_MAX_SECTIONS]:
-                if not isinstance(d, dict) or not d.get("key"):
-                    continue
-                title = str(d.get("title") or "").strip()
-                if nl in title.lower():
-                    target_key, target_title = str(d.get("key") or ""), title
-                    break
-            if not target_key:
-                names = ", ".join(str(d.get("title") or "").strip()
-                                  for d in dirs if isinstance(d, dict) and d.get("title"))
-                return {"ok": False, "status": 404,
-                        "detail": f"no Plex library matched \"{needle}\""
-                                  + (f" (have: {names})" if names else "")}
+            section, no_match = pick_named(
+                [d for d in dirs if isinstance(d, dict) and d.get("key")], needle,
+                what="Plex library", loose=True, names=lambda d: d.get("title"))
+            if section is None:
+                return no_match
+            target_key = str(section.get("key") or "")
+            target_title = str(section.get("title") or "").strip()
             rr = await cli.get(base + f"/library/sections/{target_key}/refresh",
                                headers=_headers(token))
             if rr.status_code not in (200, 201, 204):
@@ -1157,11 +1150,10 @@ async def _terminate_session_skill(host_row: dict, chip: dict, *,
     token, base, err = _resolve_skill_target(host_row, chip)
     if err:
         return err
-    nl = needle.lower()
     print(f"[plex] INFO plex_terminate_session host={host_id} target={needle!r}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             sr = await cli.get(base + "/status/sessions", headers=_headers(token))
             if sr.status_code in (401, 403):
                 return {"ok": False, "status": sr.status_code,
@@ -1173,23 +1165,14 @@ async def _terminate_session_skill(host_row: dict, chip: dict, *,
                 meta = as_list(_mc(sr.json()).get("Metadata"))
             except (ValueError, TypeError):
                 return {"ok": False, "status": 502, "detail": "non-JSON from upstream"}
-            target_id = ""
-            target_label = ""
-            for it in meta:
-                if not isinstance(it, dict):
-                    continue
-                sid = _session_id(it)
-                if sid and sid == needle:  # exact id — the per-row Stop button
-                    target_id, target_label = sid, _session_line(it)
-                    break
-                user = str(as_dict(it.get("User")).get("title") or "").lower()
-                gp = str(it.get("grandparentTitle") or "").lower()
-                title = str(it.get("title") or "").lower()
-                if not target_id and (nl in user or nl in title or nl in gp):
-                    target_id, target_label = sid, _session_line(it)
-            if not target_id:
-                return {"ok": False, "status": 404,
-                        "detail": f"no active Plex stream matched \"{needle}\""}
+            playing, no_match = pick_named(
+                [it for it in meta if isinstance(it, dict) and _session_id(it)], needle,
+                what="Plex stream", loose=True, ids=_session_id, label=_session_line,
+                names=lambda it: [as_dict(it.get("User")).get("title"), it.get("title"),
+                                  it.get("grandparentTitle")])
+            if playing is None:
+                return no_match
+            target_id, target_label = _session_id(playing), _session_line(playing)
             tr = await cli.get(base + "/status/sessions/terminate",
                                headers=_headers(token),
                                params={"sessionId": target_id,

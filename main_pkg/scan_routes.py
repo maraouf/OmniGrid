@@ -63,6 +63,7 @@ Endpoints:
 # FastAPI's Depends() injection). Real bugs OUTSIDE these noise classes are
 # fixed inline.
 from main import *  # noqa: E402,F401,F403
+from logic.writes import in_turn, run_write  # noqa: E402
 # IDE contract: PyCharm/Pyright can't trace `from X import *`, so
 # every name resolved through the wildcard above would be flagged as
 # "Unresolved reference". The explicit imports below resolve at
@@ -284,38 +285,67 @@ async def _run_port_scan_async(
                     f"reason={type(e).__name__}: {e} scan_id={scan_id}"
                 )
         try:
-            with db_conn() as c:
-                # Carry forward the PREVIOUS scan's open ports under
-                # the new scan_id BEFORE adding the recovered UDP
-                # findings. Pre-fix the chip strip read the latest
-                # scan_id and saw ONLY the recovered UDP rows — the
-                # earlier TCP discovery (22 / 80 / 443 / etc.) silently
-                # disappeared because the new scan replaced the old.
-                # Now the new scan_id inherits every row from the
-                # most-recent prior scan; the recovered UDP rows then
-                # extend / dedupe over that baseline so a sticky
-                # listener stays visible AND a freshly-found one
-                # surfaces. `(port, protocol)` tuple deduping prevents
-                # double-rows when the same UDP/161 was already in
-                # the previous scan.
-                prev_head = c.execute(
-                    "SELECT scan_id FROM host_port_scans "
-                    "WHERE host_id = ? AND scan_id != ? "
-                    "GROUP BY scan_id ORDER BY MAX(ts) DESC LIMIT 1",
-                    (hid, scan_id),
-                ).fetchone()
-                carried_keys: set[tuple[int, str]] = set()
-                if prev_head and prev_head["scan_id"]:
-                    prev_rows = c.execute(
-                        "SELECT port, service_hint, banner_excerpt, protocol "
-                        "FROM host_port_scans WHERE scan_id = ?",
-                        (prev_head["scan_id"],),
-                    ).fetchall()
-                    for r in prev_rows:
-                        proto = r["protocol"] or "tcp"
-                        port_n = int(r["port"])
-                        carried_keys.add((port_n, proto))
-                        c.execute(
+            def _store():
+                """Keep the result and its History entry."""
+                with db_conn() as _c:
+                    # Carry forward the PREVIOUS scan's open ports under
+                    # the new scan_id BEFORE adding the recovered UDP
+                    # findings. Pre-fix the chip strip read the latest
+                    # scan_id and saw ONLY the recovered UDP rows — the
+                    # earlier TCP discovery (22 / 80 / 443 / etc.) silently
+                    # disappeared because the new scan replaced the old.
+                    # Now the new scan_id inherits every row from the
+                    # most-recent prior scan; the recovered UDP rows then
+                    # extend / dedupe over that baseline so a sticky
+                    # listener stays visible AND a freshly-found one
+                    # surfaces. `(port, protocol)` tuple deduping prevents
+                    # double-rows when the same UDP/161 was already in
+                    # the previous scan.
+                    _prev_head = _c.execute(
+                        "SELECT scan_id FROM host_port_scans "
+                        "WHERE host_id = ? AND scan_id != ? "
+                        "GROUP BY scan_id ORDER BY MAX(ts) DESC LIMIT 1",
+                        (hid, scan_id),
+                    ).fetchone()
+                    carried_keys: set[tuple[int, str]] = set()
+                    if _prev_head and _prev_head["scan_id"]:
+                        _prev_rows = _c.execute(
+                            "SELECT port, service_hint, banner_excerpt, protocol "
+                            "FROM host_port_scans WHERE scan_id = ?",
+                            (_prev_head["scan_id"],),
+                        ).fetchall()
+                        for r in _prev_rows:
+                            _proto = r["protocol"] or "tcp"
+                            port_n = int(r["port"])
+                            carried_keys.add((port_n, _proto))
+                            _c.execute(
+                                "INSERT INTO host_port_scans "
+                                "(ts, host_id, scan_id, port, service_hint, "
+                                " banner_excerpt, protocol) "
+                                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                (
+                                    int(time.time()),
+                                    hid,
+                                    scan_id,
+                                    port_n,
+                                    r["service_hint"] or "",
+                                    r["banner_excerpt"] or "",
+                                    _proto,
+                                ),
+                            )
+                        print(
+                            f"[port_scan] timeout-salvage carried-forward "
+                            f"host_id={hid!r} from-scan={_prev_head['scan_id']!r} "
+                            f"rows={len(_prev_rows)}"
+                        )
+                    # Now add the recovered UDP findings, skipping ones
+                    # already present in the carried-forward set so the
+                    # row count stays clean.
+                    for _entry in partial_udp_open:
+                        port_n = int(_entry.get("port") or 0)
+                        if (port_n, "udp") in carried_keys:
+                            continue
+                        _c.execute(
                             "INSERT INTO host_port_scans "
                             "(ts, host_id, scan_id, port, service_hint, "
                             " banner_excerpt, protocol) "
@@ -325,63 +355,38 @@ async def _run_port_scan_async(
                                 hid,
                                 scan_id,
                                 port_n,
-                                r["service_hint"] or "",
-                                r["banner_excerpt"] or "",
-                                proto,
+                                _entry.get("service_hint") or "",
+                                _entry.get("banner_excerpt") or "",
+                                "udp",
                             ),
                         )
-                    print(
-                        f"[port_scan] timeout-salvage carried-forward "
-                        f"host_id={hid!r} from-scan={prev_head['scan_id']!r} "
-                        f"rows={len(prev_rows)}"
-                    )
-                # Now add the recovered UDP findings, skipping ones
-                # already present in the carried-forward set so the
-                # row count stays clean.
-                for entry in partial_udp_open:
-                    port_n = int(entry.get("port") or 0)
-                    if (port_n, "udp") in carried_keys:
-                        continue
-                    c.execute(
-                        "INSERT INTO host_port_scans "
-                        "(ts, host_id, scan_id, port, service_hint, "
-                        " banner_excerpt, protocol) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    _ops_mod.assert_op_type("port_scan")
+                    _c.execute(
+                        "INSERT INTO history "
+                        "(ts, op_type, target_kind, target_name, target_id, "
+                        " status, duration, events, error, actor) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?)",
                         (
-                            int(time.time()),
+                            float(time.time()),
+                            "port_scan",
+                            "host",
                             hid,
-                            scan_id,
-                            port_n,
-                            entry.get("service_hint") or "",
-                            entry.get("banner_excerpt") or "",
-                            "udp",
+                            hid,
+                            "error",
+                            float(max_seconds),
+                            json.dumps({
+                                "scan_id": scan_id,
+                                "target": target,
+                                "udp_open_partial": len(partial_udp_open),
+                                "tcp_timeout": True,
+                            }),
+                            f"timeout (>{max_seconds}s budget) — TCP scan exceeded budget; UDP partial results persisted ({len(partial_udp_open)} open)",
+                            actor,
                         ),
                     )
-                _ops_mod.assert_op_type("port_scan")
-                c.execute(
-                    "INSERT INTO history "
-                    "(ts, op_type, target_kind, target_name, target_id, "
-                    " status, duration, events, error, actor) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?)",
-                    (
-                        float(time.time()),
-                        "port_scan",
-                        "host",
-                        hid,
-                        hid,
-                        "error",
-                        float(max_seconds),
-                        json.dumps({
-                            "scan_id": scan_id,
-                            "target": target,
-                            "udp_open_partial": len(partial_udp_open),
-                            "tcp_timeout": True,
-                        }),
-                        f"timeout (>{max_seconds}s budget) — TCP scan exceeded budget; UDP partial results persisted ({len(partial_udp_open)} open)",
-                        actor,
-                    ),
-                )
-                c.commit()
+                    _c.commit()
+
+            await run_write(_store)
         except Exception as e:  # noqa: BLE001
             print(f"[port_scan] history-insert failed after timeout for {hid}: {e}")
         try:
@@ -473,74 +478,78 @@ async def _run_port_scan_async(
     curated_ports_set = {int(s.get("port") or 0)
                          for s in curated_services_for_diff if isinstance(s, dict)}
     try:
-        with db_conn() as c:
-            for entry in open_entries:
-                c.execute(
-                    "INSERT INTO host_port_scans "
-                    "(ts, host_id, scan_id, port, service_hint, "
-                    " banner_excerpt, protocol) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        def _store_2():
+            """Keep the result and its History entry."""
+            with db_conn() as _c:
+                for _entry in open_entries:
+                    _c.execute(
+                        "INSERT INTO host_port_scans "
+                        "(ts, host_id, scan_id, port, service_hint, "
+                        " banner_excerpt, protocol) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            int(scan.get("scanned_at") or time.time()),
+                            hid,
+                            scan_id,
+                            int(_entry.get("port") or 0),
+                            _entry.get("service_hint") or "",
+                            _entry.get("banner_excerpt") or "",
+                            "tcp",
+                        ),
+                    )
+                for _entry in udp_open_entries:
+                    _c.execute(
+                        "INSERT INTO host_port_scans "
+                        "(ts, host_id, scan_id, port, service_hint, "
+                        " banner_excerpt, protocol) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            int((udp_scan or {}).get("scanned_at") or time.time()),
+                            hid,
+                            scan_id,
+                            int(_entry.get("port") or 0),
+                            _entry.get("service_hint") or "",
+                            _entry.get("banner_excerpt") or "",
+                            "udp",
+                        ),
+                    )
+                events_payload = {
+                    "scan_id": scan_id,
+                    "ports_scanned": len(scan.get("ports") or []),
+                    "ports_open": len(open_entries),
+                    "scan_duration_ms": duration_ms,
+                    "target": target,
+                    "udp_enabled": bool(udp_enabled),
+                    "udp_ports_scanned": len((udp_scan or {}).get("ports") or []) if udp_enabled else 0,
+                    "udp_ports_open": len(udp_open_entries) if udp_enabled else 0,
+                    "udp_scan_duration_ms": int((udp_scan or {}).get("duration_ms") or 0) if udp_enabled else 0,
+                }
+                try:
+                    events_json = json.dumps(events_payload, ensure_ascii=False)
+                except (TypeError, ValueError):
+                    events_json = "{}"
+                _ops_mod.assert_op_type("port_scan")
+                _c.execute(
+                    "INSERT INTO history "
+                    "(ts, op_type, target_kind, target_name, target_id, "
+                    " status, duration, events, error, actor) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?)",
                     (
-                        int(scan.get("scanned_at") or time.time()),
+                        float(time.time()),
+                        "port_scan",
+                        "host",
                         hid,
-                        scan_id,
-                        int(entry.get("port") or 0),
-                        entry.get("service_hint") or "",
-                        entry.get("banner_excerpt") or "",
-                        "tcp",
+                        hid,
+                        "success" if not scan.get("error") else "error",
+                        float(duration_ms) / 1000.0,
+                        events_json,
+                        scan.get("error") or None,
+                        actor,
                     ),
                 )
-            for entry in udp_open_entries:
-                c.execute(
-                    "INSERT INTO host_port_scans "
-                    "(ts, host_id, scan_id, port, service_hint, "
-                    " banner_excerpt, protocol) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        int((udp_scan or {}).get("scanned_at") or time.time()),
-                        hid,
-                        scan_id,
-                        int(entry.get("port") or 0),
-                        entry.get("service_hint") or "",
-                        entry.get("banner_excerpt") or "",
-                        "udp",
-                    ),
-                )
-            events_payload = {
-                "scan_id": scan_id,
-                "ports_scanned": len(scan.get("ports") or []),
-                "ports_open": len(open_entries),
-                "scan_duration_ms": duration_ms,
-                "target": target,
-                "udp_enabled": bool(udp_enabled),
-                "udp_ports_scanned": len((udp_scan or {}).get("ports") or []) if udp_enabled else 0,
-                "udp_ports_open": len(udp_open_entries) if udp_enabled else 0,
-                "udp_scan_duration_ms": int((udp_scan or {}).get("duration_ms") or 0) if udp_enabled else 0,
-            }
-            try:
-                events_json = json.dumps(events_payload, ensure_ascii=False)
-            except (TypeError, ValueError):
-                events_json = "{}"
-            _ops_mod.assert_op_type("port_scan")
-            c.execute(
-                "INSERT INTO history "
-                "(ts, op_type, target_kind, target_name, target_id, "
-                " status, duration, events, error, actor) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (
-                    float(time.time()),
-                    "port_scan",
-                    "host",
-                    hid,
-                    hid,
-                    "success" if not scan.get("error") else "error",
-                    float(duration_ms) / 1000.0,
-                    events_json,
-                    scan.get("error") or None,
-                    actor,
-                ),
-            )
-            c.commit()
+                _c.commit()
+
+        await run_write(_store_2)
     except Exception as e:  # noqa: BLE001
         print(f"[port_scan] persist failed for {hid}: {e}")
 
@@ -1032,11 +1041,13 @@ async def api_ping_test(
     # resolved address per the canonical address-fallback chain).
     _ping_target = f"{target}:{int(port)}/{transport}"
     _log_provider_test_start("ping", target=_ping_target)
+    # Pressing Test asks for an answer now, not for the pause after the last failure.
+    _ping_mod.unreachable_cooldown.clear(target, int(port))
     result = await _ping_mod.probe_ping(
         target, port=int(port), transport=transport,
         timeout_seconds=timeout,
     )
-    return _stamp_test_success("ping", {
+    return await run_write(_stamp_test_success, "ping", {
         "ok": bool(result.get("alive")),
         "host": target,
         "port": int(port),
@@ -1079,7 +1090,7 @@ async def api_http_probe_test(
         accepted_status_codes=accepted,
         verify_tls=verify_tls,
     )
-    return _stamp_test_success("http_probe", {
+    return await run_write(_stamp_test_success, "http_probe", {
         "ok": bool(result.get("ok")),
         "url": url,
         **result,
@@ -1142,21 +1153,22 @@ async def api_notify_test(_admin: AdminUser):
     + telegram). Kept for back-compat with the legacy single-button UX;
     the Notifications admin tab now ALSO exposes per-channel Test
     buttons so operators can verify each channel independently."""
-    await notify("🔔 OmniGrid test", "Notifications are wired up correctly!", "success")
+    outcome = await notify("🔔 OmniGrid test", "Notifications are wired up correctly!", "success")
     # Audit row — test-fires of real notifications (Apprise / app medium)
     # are side-effects on subscribers; the audit trail surfaces who-fired-
     # when so a noise complaint can be triaged back to the source.
     try:
-        with db_conn() as c:
-            _ops_mod.write_admin_audit(
-                c, "notify_test",
-                target_kind="notify", target_name="test",
-                actor=_admin.username or schedules.UNKNOWN_ACTOR,
-                message=f"test notification fired by {_admin.username or 'operator'}",
-            )
+        await run_write(
+            _ops_mod.admin_audit, "notify_test",
+            target_kind="notify", target_name="test",
+            actor=_admin.username or schedules.UNKNOWN_ACTOR,
+            message=f"test notification fired by {_admin.username or 'operator'}",
+        )
     except Exception as e:  # noqa: BLE001
         print(f"[notify] notify_test audit-row write failed: {e}")
-    return {"status": "sent"}
+    ok = bool(outcome["sent"]) and not outcome["failed"]
+    return {"status": "sent" if ok else "failed", "ok": ok, "sent": outcome["sent"],
+            "detail": outcome["skipped"] or "; ".join(f"{m}: {why}" for m, why in outcome["failed"].items())}
 
 
 @app.post("/api/apprise/test")
@@ -1182,18 +1194,17 @@ async def api_apprise_test(_admin: AdminUser):
         metadata=None,
     )
     try:
-        with db_conn() as c:
-            _ops_mod.write_admin_audit(
-                c, "notify_test",
-                target_kind="notify", target_name="apprise_test",
-                actor=_admin.username or schedules.UNKNOWN_ACTOR,
-                message=f"apprise channel test fired by {_admin.username or 'operator'}",
-            )
+        await run_write(
+            _ops_mod.admin_audit, "notify_test",
+            target_kind="notify", target_name="apprise_test",
+            actor=_admin.username or schedules.UNKNOWN_ACTOR,
+            message=f"apprise channel test fired by {_admin.username or 'operator'}",
+        )
     except Exception as e:  # noqa: BLE001
         print(f"[notify] apprise_test audit-row write failed: {e}")
-    return _stamp_test_success("apprise", {
+    return await run_write(_stamp_test_success, "apprise", {
         "ok": bool(result.get("ok")),
-        "detail": result.get("error") or result.get("skipped") or ("sent" if result.get("ok") else "failed"),
+        "detail": result.get("detail") or result.get("error") or result.get("skipped") or ("sent" if result.get("ok") else "failed"),
         "status": int(result.get("status") or 0),
     }, target=_apprise_target)
 
@@ -1258,16 +1269,15 @@ async def api_notify_send(
     # is operator-typed rather than event-driven.
     try:
         _ops_mod.assert_op_type("notify_send")
-        with db_conn() as c:
-            _ops_mod.write_admin_audit(
-                c, "notify_send",
-                target_kind="notify", target_name=medium,
-                actor=actor,
-                message=(
-                    f"custom notification fired by {actor} via {medium}: "
-                    f"{msg[:140]}{'…' if len(msg) > 140 else ''}"
-                ),
-            )
+        await run_write(
+            _ops_mod.admin_audit, "notify_send",
+            target_kind="notify", target_name=medium,
+            actor=actor,
+            message=(
+                f"custom notification fired by {actor} via {medium}: "
+                f"{msg[:140]}{'…' if len(msg) > 140 else ''}"
+            ),
+        )
     except Exception as e:  # noqa: BLE001
         print(f"[notify] notify_send audit-row write failed: {e}")
     return {
@@ -1375,7 +1385,8 @@ def api_notifications_list(
 
 
 @app.post("/api/notifications/{nid}/read")
-async def api_notifications_mark_read(
+@in_turn
+def api_notifications_mark_read(
     nid: int,
     request: Request,
     _admin: AdminUser,
@@ -1417,7 +1428,8 @@ async def api_notifications_mark_read(
 
 
 @app.post("/api/notifications/read-all")
-async def api_notifications_mark_all_read(
+@in_turn
+def api_notifications_mark_all_read(
     request: Request,
     _admin: AdminUser,
     event: Optional[str] = None,
@@ -1449,7 +1461,8 @@ async def api_notifications_mark_all_read(
 
 
 @app.delete("/api/notifications/{nid}")
-async def api_notifications_delete(
+@in_turn
+def api_notifications_delete(
     nid: int,
     request: Request,
     admin: AdminUser,
@@ -1917,7 +1930,7 @@ async def api_public_ip(_admin: AdminUser, force: bool = False, test: bool = Fal
     # advances on a real test, not on every refresh. Stamp via
     # _stamp_test_success for its side-effect; the data return is unchanged.
     if test:
-        _stamp_test_success("public_ip",
+        await run_write(_stamp_test_success, "public_ip",
                             {"ok": True, "detail": "public IP lookup ok", "status": 200},
                             target="public_ip")
     return {"enabled": True, **data, "last_change": last_change}
@@ -2212,7 +2225,7 @@ async def api_weather_test(
         lat = float(_raw_lat) if _raw_lat not in (None, "") else None
         lon = float(_raw_lon) if _raw_lon not in (None, "") else None
     except (TypeError, ValueError):
-        return _stamp_test_success("weather", {
+        return await run_write(_stamp_test_success, "weather", {
             "ok": False, "detail": "lat/lon must be numbers",
         }, target=_wx_target)
     if lat is None or lon is None:
@@ -2226,7 +2239,7 @@ async def api_weather_test(
                 lat = legacy["lat"]
                 lon = legacy["lon"]
             else:
-                return _stamp_test_success("weather", {
+                return await run_write(_stamp_test_success, "weather", {
                     "ok": False,
                     "detail": "no user has configured a weather location yet — "
                               "set one in Settings → Profile → Weather, then "
@@ -2242,13 +2255,13 @@ async def api_weather_test(
         if not raw_key:
             raw_key = (get_setting(_S.WEATHER_API_KEY) or "").strip()
         if not raw_key:
-            return _stamp_test_success("weather", {
+            return await run_write(_stamp_test_success, "weather", {
                 "ok": False, "detail": "no API key configured or supplied",
             }, target=_wx_target)
         if not base:
             base = _weather_mod.base_url()
         if not base:
-            return _stamp_test_success("weather", {
+            return await run_write(_stamp_test_success, "weather", {
                 "ok": False,
                 "detail": "no WeatherAPI base URL configured — "
                           "paste one in Admin → Weather or set the "
@@ -2266,7 +2279,7 @@ async def api_weather_test(
             async with httpx.AsyncClient(timeout=timeout) as client:
                 r = await client.get(upstream, params=params)
                 if r.status_code == 401 or r.status_code == 403:
-                    return _stamp_test_success("weather", {
+                    return await run_write(_stamp_test_success, "weather", {
                         "ok": False,
                         "detail": f"HTTP {r.status_code} — API key rejected",
                         "status_code": r.status_code, "upstream": upstream,
@@ -2274,15 +2287,15 @@ async def api_weather_test(
                 r.raise_for_status()
                 j = r.json() or {}
         except httpx.HTTPStatusError as e:
-            return _stamp_test_success("weather", {
+            return await run_write(_stamp_test_success, "weather", {
                 "ok": False,
                 "detail": f"HTTP {e.response.status_code}",
                 "status_code": e.response.status_code,
                 "upstream": upstream,
             }, target=upstream)
         except Exception as e:  # noqa: BLE001
-            return _stamp_test_success("weather", {
-                "ok": False, "detail": str(e), "upstream": upstream,
+            return await run_write(_stamp_test_success, "weather", {
+                "ok": False, "detail": f"could not reach the service ({type(e).__name__})", "upstream": upstream,
             }, target=upstream)
         cur = j.get("current") or {}
         loc_obj = j.get("location") or {}
@@ -2306,7 +2319,7 @@ async def api_weather_test(
                                       "label": loc_obj.get("name") or ""})
         except Exception:  # noqa: BLE001 — sample-write failure must not break Test
             pass
-        return _stamp_test_success("weather", {
+        return await run_write(_stamp_test_success, "weather", {
             "ok": True,
             "detail": f"Live: {cur.get('temp_c')}°C at "
                       f"{loc_obj.get('name', '')}, {loc_obj.get('country', '')} "
@@ -2321,7 +2334,7 @@ async def api_weather_test(
     if not base:
         base = _weather_mod.base_url()
     if not base:
-        return _stamp_test_success("weather", {
+        return await run_write(_stamp_test_success, "weather", {
             "ok": False,
             "detail": "no Open-Meteo base URL configured — "
                       "paste one in Admin → Weather or set the "
@@ -2341,14 +2354,14 @@ async def api_weather_test(
             r.raise_for_status()
             j = r.json() or {}
     except httpx.HTTPStatusError as e:
-        return _stamp_test_success("weather", {
+        return await run_write(_stamp_test_success, "weather", {
             "ok": False,
             "detail": f"HTTP {e.response.status_code}",
             "status_code": e.response.status_code, "upstream": upstream,
         }, target=upstream)
     except Exception as e:  # noqa: BLE001
-        return _stamp_test_success("weather", {
-            "ok": False, "detail": str(e), "upstream": upstream,
+        return await run_write(_stamp_test_success, "weather", {
+            "ok": False, "detail": f"could not reach the service ({type(e).__name__})", "upstream": upstream,
         }, target=upstream)
     cur = j.get("current") or {}
     # Stamp a successful Open-Meteo test sample directly into
@@ -2364,7 +2377,7 @@ async def api_weather_test(
                              loc={"lat": lat, "lon": lon, "label": ""})
     except Exception:  # noqa: BLE001 — sample-write failure must not break Test
         pass
-    return _stamp_test_success("weather", {
+    return await run_write(_stamp_test_success, "weather", {
         "ok": True,
         "detail": f"Live: {cur.get('temperature_2m')}°C "
                   f"(Open-Meteo — no API key required, NO moon data, sample saved)",
@@ -2460,7 +2473,7 @@ async def api_prayer_times_test(
         lat = float(_raw_lat) if _raw_lat not in (None, "") else None
         lon = float(_raw_lon) if _raw_lon not in (None, "") else None
     except (TypeError, ValueError):
-        return _stamp_test_success("prayer_times", {
+        return await run_write(_stamp_test_success, "prayer_times", {
             "ok": False, "detail": "lat/lon must be numbers",
         }, target="api.aladhan.com")
     if lat is None or lon is None:
@@ -2469,7 +2482,7 @@ async def api_prayer_times_test(
             lat = loc["lat"]
             lon = loc["lon"]
         else:
-            return _stamp_test_success("prayer_times", {
+            return await run_write(_stamp_test_success, "prayer_times", {
                 "ok": False,
                 "detail": "no location to test — set your topbar Weather "
                           "widget location (Settings → Profile → Topbar "
@@ -2494,14 +2507,14 @@ async def api_prayer_times_test(
                            method=method_i, school=school_i, force=True,
                            bypass_gate=True)
     if not data:
-        return _stamp_test_success("prayer_times", {
+        return await run_write(_stamp_test_success, "prayer_times", {
             "ok": False,
             "detail": "no response from the prayer-times provider — check "
                       "the API base URL + your network",
         }, target="api.aladhan.com")
     err_detail = data.get("error")
     if err_detail:
-        return _stamp_test_success("prayer_times", {
+        return await run_write(_stamp_test_success, "prayer_times", {
             "ok": False,
             "detail": err_detail if isinstance(err_detail, str) else str(err_detail),
         }, target="api.aladhan.com")
@@ -2515,7 +2528,7 @@ async def api_prayer_times_test(
         f"Hijri {hijri.get('day') or '?'} {hijri.get('month_en') or ''} "
         f"{hijri.get('year') or ''} {hijri.get('designation') or ''}".strip()
     )
-    return _stamp_test_success("prayer_times", {
+    return await run_write(_stamp_test_success, "prayer_times", {
         "ok": True, "detail": detail,
         "method_name": data.get("method_name") or "",
     }, target="api.aladhan.com")
@@ -2583,7 +2596,7 @@ async def api_logs(
 
 
 @app.delete("/api/logs")
-async def api_logs_clear(_admin: AdminUser):
+def api_logs_clear(_admin: AdminUser):
     """Truncate the in-memory log buffer (audit row written first)."""
     # Audit row BEFORE the clear so the forensic anchor survives even
     # the very destruction it records. Same pattern as DELETE /api/history.

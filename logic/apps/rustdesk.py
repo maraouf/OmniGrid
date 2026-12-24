@@ -65,6 +65,7 @@ from typing import Any, Optional
 import httpx
 
 from logic.apps._common import (
+    AppClient,
     cache_key, fetch_gate, peek_cache, resolve_base_url, resolve_cache_ttl,
     resolve_userpass)
 from logic.coerce import as_dict, as_list, safe_int
@@ -386,8 +387,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, *,
     totp_secret = ((pay.get("totp_secret") or "").strip()
                    or str(chip.get("totp_secret") or ""))
     try:
-        async with httpx.AsyncClient(verify=verify, timeout=10.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=verify, timeout=10.0,
+                             follow_redirects=True) as cli:
             token, reason = await _login(cli, base, username, password, totp_secret, chip)
             if not token:
                 return {"ok": False, "status": 0,
@@ -419,8 +420,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
         return hit
     totp_secret = str(chip.get("totp_secret") or "")
     try:
-        async with httpx.AsyncClient(verify=_verify(chip), timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=_verify(chip), timeout=20.0,
+                             follow_redirects=True) as cli:
             token, reason = await _login(cli, base, username, password, totp_secret, chip)
             if not token:
                 raise RuntimeError(reason or (
@@ -611,8 +612,8 @@ async def _devices_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[rustdesk] INFO rustdesk_devices host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=_verify(chip), timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=_verify(chip), timeout=20.0,
+                             follow_redirects=True) as cli:
             token, reason = await _login(cli, base, username, password,
                                          str(chip.get("totp_secret") or ""), chip)
             if not token:
@@ -693,8 +694,8 @@ async def _stale_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[rustdesk] INFO rustdesk_stale host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=_verify(chip), timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=_verify(chip), timeout=20.0,
+                             follow_redirects=True) as cli:
             token, reason = await _login(cli, base, username, password,
                                          str(chip.get("totp_secret") or ""), chip)
             if not token:

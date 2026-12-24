@@ -47,6 +47,7 @@ from typing import Any, Optional
 import httpx
 
 from logic.apps._common import (
+    AppClient, pick_named,
     cache_key, fetch_gate, peek_cache, resolve_base_url, resolve_cache_ttl,
     resolve_credential_target)
 from logic.coerce import as_dict, as_list, safe_int
@@ -177,8 +178,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, **_kw)
         return err
     url = base + _API + "/metrics"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=10.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=10.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(url, headers=_headers(token))
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "detail": f"{type(e).__name__}: {e}", "status": 0}
@@ -337,8 +338,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
         return hit
     url = base + _API + "/metrics"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(url, headers=_headers(token))
             if r.status_code != 200:
                 print(f"[gitsync] error: fetch host={host_id} url={r.request.url} "
@@ -699,8 +700,8 @@ async def _sync_all_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[gitsync] INFO gitsync_sync_all host={host_id}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             pr = await cli.get(base + _API + "/pairs", headers=_headers(token))
             guard = _status_guard(pr)
             if guard:
@@ -709,6 +710,7 @@ async def _sync_all_skill(host_row: dict, chip: dict, *,
             if not pairs:
                 return {"ok": True, "status": 200, "detail": "🔗 No sync pairs configured."}
             triggered = 0
+            refused: list[str] = []
             names: list[str] = []
             for p in pairs:
                 if not isinstance(p, dict):
@@ -718,17 +720,21 @@ async def _sync_all_skill(host_row: dict, chip: dict, *,
                     continue
                 sr = await cli.post(base + _API + f"/pairs/{pid}/sync",
                                     headers=_headers(token), params={"kind": "all"})
+                nm = str(p.get("name") or "").strip()
                 if 200 <= sr.status_code < 300:
                     triggered += 1
-                    nm = str(p.get("name") or "").strip()
                     if nm:
                         names.append(nm)
+                else:
+                    refused.append(nm or f"#{pid}")
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0,
                 "detail": f"sync failed: {type(e).__name__}: {e}"}
     if not triggered:
         return {"ok": False, "status": 502, "detail": "no pairs accepted the sync trigger"}
     suffix = (" (" + ", ".join(names[:6]) + ")") if names else ""
+    if refused:
+        suffix += f"; {len(refused):,} refused it ({', '.join(refused[:6])})"
     return {"ok": True, "status": 200,
             "detail": f"🔁 Triggered a sync on {triggered} pair(s){suffix}. Syncs run "
                       f"asynchronously — check status again in a moment."}
@@ -761,13 +767,14 @@ async def _retry_failed_skill(host_row: dict, chip: dict, *,
     if not failing_names:
         return {"ok": True, "status": 200, "detail": "✅ No failing pairs to retry."}
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             pr = await cli.get(base + _API + "/pairs", headers=_headers(token))
             guard = _status_guard(pr)
             if guard:
                 return guard
             triggered = 0
+            refused: list[str] = []
             names: list[str] = []
             for p in as_list(as_dict(pr.json()).get("pairs")):
                 pd = as_dict(p)
@@ -781,6 +788,8 @@ async def _retry_failed_skill(host_row: dict, chip: dict, *,
                     triggered += 1
                     if nm:
                         names.append(nm)
+                else:
+                    refused.append(nm or f"#{pid}")
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0,
                 "detail": f"retry failed: {type(e).__name__}: {e}"}
@@ -788,6 +797,8 @@ async def _retry_failed_skill(host_row: dict, chip: dict, *,
         return {"ok": False, "status": 502,
                 "detail": f"none of the {len(failing_names):,} failing pair(s) accepted the sync trigger"}
     suffix = (" (" + ", ".join(names[:6]) + ")") if names else ""
+    if refused:
+        suffix += f"; {len(refused):,} refused it ({', '.join(refused[:6])})"
     return {"ok": True, "status": 200,
             "detail": f"🔁 Retried {triggered:,} failing pair(s){suffix}. Syncs run "
                       f"asynchronously — check status again in a moment."}
@@ -804,8 +815,8 @@ async def _pause_all_skill(host_row: dict, chip: dict, *, pause: bool,
     verb = "pause" if pause else "unpause"
     print(f"[gitsync] INFO gitsync_{verb}_all host={host_id}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             r = await cli.post(base + _API + path, headers=_headers(token))
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0,
@@ -828,29 +839,15 @@ async def _pause_all_skill(host_row: dict, chip: dict, *, pause: bool,
 async def _resolve_pair(cli: httpx.AsyncClient, base: str, token: str,
                         name: str) -> "tuple[Optional[dict], Optional[dict]]":
     """Resolve a pair NAME (or numeric id) to its ``pairs[]`` object via
-    ``GET /api/v1/pairs``. Matches exact name (case-insensitive), then numeric
-    id, then name substring. Returns ``(pair, None)`` or ``(None, error_dict)``
-    where the error lists the available pair names."""
+    ``GET /api/v1/pairs``. Returns ``(pair, None)`` or ``(None, error_dict)``;
+    see ``pick_named``."""
     pr = await cli.get(base + _API + "/pairs", headers=_headers(token))
     guard = _status_guard(pr)
     if guard:
         return None, guard
     pairs = as_list(as_dict(pr.json()).get("pairs"))
-    want = (name or "").strip().lower()
-    for p in pairs:
-        if isinstance(p, dict) and str(p.get("name") or "").strip().lower() == want:
-            return p, None
-    if want.isdigit():
-        for p in pairs:
-            if isinstance(p, dict) and safe_int(p.get("id")) == int(want):
-                return p, None
-    for p in pairs:
-        if isinstance(p, dict) and want and want in str(p.get("name") or "").strip().lower():
-            return p, None
-    avail = ", ".join(str(p.get("name") or "").strip()
-                      for p in pairs if isinstance(p, dict) and str(p.get("name") or "").strip())
-    return None, {"ok": False, "status": 404,
-                  "detail": f"no sync pair named “{name}” — available: {avail or '(none)'}"}
+    return pick_named(pairs, name, what="sync pair", names=lambda p: p.get("name"),
+                      ids=lambda p: p.get("id"), name_before_id=True)
 
 
 # noinspection DuplicatedCode
@@ -868,8 +865,8 @@ async def _pair_action_skill(host_row: dict, chip: dict, *, arg: Optional[str],
         return err
     print(f"[gitsync] INFO gitsync_{action} host={host_id} pair={name!r}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             pair, perr = await _resolve_pair(cli, base, token, name)
             if perr:
                 return perr

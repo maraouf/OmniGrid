@@ -40,6 +40,7 @@ Endpoints:
 # FastAPI's Depends() injection). Real bugs OUTSIDE these noise classes are
 # fixed inline.
 from main import *  # noqa: E402,F401,F403
+from logic.writes import in_turn, run_write  # noqa: E402
 # IDE contract: PyCharm/Pyright can't trace `from X import *`, so
 # every name resolved through the wildcard above would be flagged as
 # "Unresolved reference". The explicit imports below resolve at runtime
@@ -724,7 +725,7 @@ async def _do_cleanup_overlay_network(op, subnet: str, service_id: str) -> None:
         )
     finally:
         from logic.ops import persist_history
-        persist_history(op)
+        await run_write(persist_history, op)
         _gather_mod.invalidate_cache()
 
 
@@ -1212,7 +1213,8 @@ def api_history_csv_export(
 
 
 @app.delete("/api/history")
-async def api_history_clear(_admin: AdminUser):
+@in_turn
+def api_history_clear(_admin: AdminUser):
     """Truncate the history table (audit row written BEFORE the DELETE)."""
     with db_conn() as c:
         # Count first so the audit row can carry the size of the wipe.
@@ -1265,7 +1267,8 @@ async def api_ignores():
 
 
 @app.post("/api/ignores")
-async def api_add_ignore(
+@in_turn
+def api_add_ignore(
     ig: IgnoreIn,
     _admin: AdminUser,
 ):
@@ -1295,7 +1298,8 @@ async def api_add_ignore(
 # false positive. Bare `{pattern}` matches a single segment which is all
 # the ignore-pattern surface ever supplies.
 @app.delete("/api/ignores/{pattern}")
-async def api_del_ignore(
+@in_turn
+def api_del_ignore(
     pattern: str,
     _admin: AdminUser,
 ):

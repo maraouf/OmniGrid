@@ -54,7 +54,7 @@ export default {
     // memo keyed on points identity + key + cores (host-static, but
     // included for safety) + length (via _snmpMemo). See _snmpPathMemo.
     return this._snmpMemo(series, 'load|' + key + '|' + cores, () => {
-      const vals = series.map(p => Math.min(100, ((p[key] ?? 0) / cores) * 100));
+      const vals = series.map(p => (p[key] == null ? null : Math.min(100, (p[key] / cores) * 100)));
       const times = series.map(p => p.ts);
       return this._snmpPathGapped(vals, 100, {times});
     });
@@ -85,7 +85,7 @@ export default {
         return '';
       }
       const fieldKey = 'mem_' + key;
-      const vals = series.map(p => p[fieldKey] || 0);
+      const vals = series.map(p => p[fieldKey] ?? null);
       const times = series.map(p => p.ts);
       return this._snmpPathGapped(vals, maxTotal, {times});
     });
@@ -128,11 +128,11 @@ export default {
       // 10 GB allows only ~16 Mbit/s sustained; anything busier got
       // filtered as if it were a counter wrap, leaving the chart empty
       // on hosts whose gateway pushes >100 Mbit/s during peak hours.
-      // Cap is now `max(10 GB, dt × 125 MB/s)` — 125 MB/s = 1 Gbit/s
-      // headroom per second of bucket width. Counter wrap (negative
+      // It is a rate now, well above any link: at 1 Gbit/s, ports of 2.5
+      // Gbit/s and more lost their busiest moments. Counter wrap (negative
       // delta or 2^64-scale jumps) is still caught by `db < 0` and the
-      // generous-but-bounded ceiling.
-      const _BYTE_RATE_CEILING = 125 * 1024 * 1024;          // 125 MB/s = 1 Gbit/s
+      // ceiling.
+      const _BYTE_RATE_CEILING = 50 * 1024 * 1024 * 1024;    // as logic/counter_rate.py: above any real link
       const _STATIC_BYTE_FLOOR = 10 * 1024 * 1024 * 1024;    // 10 GB preserves prior behaviour for raw cadence
       // skip-don't-synthesize: out-of-bounds deltas (counter
       // wrap, reboot, gap, null) emit `null` so `_snmpPolyPoints`
@@ -1146,7 +1146,7 @@ export default {
       if (!result.isConfirmed) {
         return null;
       }
-      const pw = (result.value || '').trim();
+      const pw = result.value || '';  // as typed: a password may start or end with a space
       if (!pw) {
         return null;
       }
@@ -1816,13 +1816,19 @@ export default {
   // notes for it. Multi-service stacks return '' so the caller skips
   // the fetch — "what's new for stack X" with N images doesn't have
   // a single answer and the popup would mislead.
+  // Everything in a stack. A stack without a Portainer id (Docker Compose on a
+  // node OmniGrid reaches itself) is matched by name, as the server groups it;
+  // comparing two missing ids matched every item that has none.
+  _stackMembers(stack) {
+    return (this.items || []).filter(it => it && (stack.stack_id
+      ? it.stack_id === stack.stack_id
+      : !!it.stack && it.stack === stack.name));
+  },
   _stackSingleUpdateImage(stack) {
     if (!stack) {
       return '';
     }
-    const items = (this.items || []).filter(it =>
-      it && it.stack_id === stack.stack_id && it.status === 'update' && it.image
-    );
+    const items = this._stackMembers(stack).filter(it => it.status === 'update' && it.image);
     if (items.length !== 1) {
       return '';
     }

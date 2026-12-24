@@ -806,7 +806,7 @@ async def _snmp_walk(engine, auth, target, base_oid: str,
     out: dict[str, object] = {}
     walk_fn = bulkWalkCmd or bulkCmd
     # `lexicographicMode=True` lets pysnmp continue past sub-tree
-    # boundaries; we then filter by `oid_s.startswith(base_oid)` on
+    # boundaries; we then filter by the `base_oid.` prefix on
     # the way out. Operator-reported case: iDRAC9 returns Dell-RAC-MIB
     # table rows (cooling devices, temps, PSUs, etc.) correctly via
     # both GETBULK + GETNEXT from the CLI, but pysnmp's lex-mode-False
@@ -854,7 +854,7 @@ async def _snmp_walk(engine, auth, target, base_oid: str,
             crossed_boundary = False
             for oid, val in varBinds:
                 oid_s = str(oid)
-                if not oid_s.startswith(base_oid):
+                if not oid_s.startswith(base_oid + "."):
                     crossed_boundary = True
                     break
                 prn = val.prettyPrint() if hasattr(val, "prettyPrint") else str(val)
@@ -907,7 +907,7 @@ def _last_index(oid_full: str, base: str) -> str:
     """Strip ``base.`` prefix from a full OID and return the trailing
     index portion (one or more dotted segments). Empty when the
     relationship doesn't hold (defensive)."""
-    if not oid_full or not oid_full.startswith(base):
+    if not oid_full or not oid_full.startswith(base + "."):
         return ""
     suffix = oid_full[len(base):].lstrip(".")
     return suffix
@@ -1202,8 +1202,11 @@ def extract_vendor_info(walks: dict[str, Any], existing: Optional[dict[str, Any]
             out["host_mem_buffers"] = mem_buffer_kb * 1024
         if mem_cached_kb > 0:
             out["host_mem_cached"] = mem_cached_kb * 1024
-        if mem_free_kb > 0:
-            out["host_mem_free"] = mem_free_kb * 1024
+        # memTotalFree adds free SWAP to free memory, so a box with 2 GB of RAM
+        # and 1.4 GB in use showed 2 GB free. memAvailReal is the RAM figure.
+        free_ram_kb = mem_avail_kb if mem_avail_kb > 0 else mem_free_kb
+        if free_ram_kb > 0 and (mem_total_kb <= 0 or free_ram_kb <= mem_total_kb):
+            out["host_mem_free"] = free_ram_kb * 1024
         # CPU% via 100 - ssCpuIdle. ssCpuIdle is "% idle since last
         # poll", so the snmpd's accounting interval matters; net-snmp
         # uses 60s by default. Operators wanting tighter granularity

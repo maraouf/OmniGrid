@@ -78,7 +78,8 @@ import httpx
 from functools import partial as _partial
 
 from logic.apps import _servarr
-from logic.apps._common import cache_key, fetch_gate, peek_cache, resolve_cache_ttl
+from logic.apps._common import (
+    AppClient, cache_key, fetch_gate, peek_cache, read_json, resolve_cache_ttl)
 from logic.coerce import as_dict, as_list, safe_float, safe_int
 from logic.external_urls import ExternalURL
 
@@ -106,7 +107,7 @@ def _album_poster(alb: dict, art: dict) -> str:
 # Servarr-family shared helpers (logic/apps/_servarr.py) bound to Lidarr's
 # api version (v1) + brand, aliased to the historical underscore names so the
 # skill bodies' call sites stay unchanged. Lidarr matches a STRING
-# foreignArtistId + artistName, so it keeps its own _norm_name / _find_in_library.
+# foreignArtistId + artistName, so it keeps its own _find_in_library.
 _headers = _servarr.headers
 _version_from = _servarr.version_from
 _fmt_size_gib = _servarr.fmt_size_gib
@@ -343,8 +344,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
         return hit
     artist_url = base + "/api/v1/artist"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(artist_url, headers=_headers(api_key))
             missing = await _missing_album_count(cli, base, api_key)
             queue = 0
@@ -623,36 +624,11 @@ async def calendar_items(host_row: dict, chip: dict, *,
     return out
 
 
-def _norm_name(s: Any) -> str:
-    """Normalise an artist name / query for matching: lowercase, collapse
-    whitespace. (Artists have no year suffix, unlike movies / series.)"""
-    import re as _re
-    return _re.sub(r"\s+", " ", str(s or "").strip().lower()).strip()
-
-
 def _find_in_library(artists: Any, query: str) -> Optional[dict]:
-    """Find an artist in the library list by foreignArtistId (MusicBrainz MBID
-    exact), then normalised exact ``artistName``, then BIDIRECTIONAL substring.
-    Returns the artist dict or ``None``."""
-    if not isinstance(artists, list):
-        return None
-    raw = (query or "").strip()
-    q = _norm_name(raw)
-    if not q:
-        return None
-    for a in artists:
-        if isinstance(a, dict) and str(a.get("foreignArtistId") or "").strip().lower() == q:
-            return a
-    for a in artists:
-        if isinstance(a, dict) and _norm_name(a.get("artistName")) == q:
-            return a
-    for a in artists:
-        if not isinstance(a, dict):
-            continue
-        t = _norm_name(a.get("artistName"))
-        if t and (q in t or t in q):
-            return a
-    return None
+    """Look one artist up, for questions and searches. Never for removing one:
+    that takes the exact entry (``_servarr.pick_title``)."""
+    return _servarr.find_loosely(artists, query, id_field="foreignArtistId",
+                                 title_field="artistName")
 
 
 # noinspection DuplicatedCode
@@ -744,8 +720,8 @@ async def _upcoming_skill(host_row: dict, chip: dict, *,
     }
     print(f"[lidarr] INFO lidarr_upcoming host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/api/v1/calendar",
                               headers=_headers(api_key), params=params)
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
@@ -787,8 +763,8 @@ async def _queue_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[lidarr] INFO lidarr_queue host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/api/v1/queue", headers=_headers(api_key),
                               params={"pageSize": "20", "includeArtist": "true",
                                       "includeAlbum": "true"})
@@ -867,21 +843,8 @@ async def _lidarr_lookup(cli: httpx.AsyncClient, base: str, api_key: str,
     """Resolve an artist via Lidarr's MusicBrainz-backed lookup
     (``/api/v1/artist/lookup?term=<name>``). Returns the artist dict (which
     carries ``id > 0`` when already in the library) or ``None``."""
-    q = (query or "").strip()
-    try:
-        r = await cli.get(base + "/api/v1/artist/lookup",
-                          headers=_headers(api_key), params={"term": q})
-        if r.status_code != 200:
-            return None
-        arr = r.json()
-    except (httpx.HTTPError, OSError, ValueError, TypeError):
-        return None
-    if not isinstance(arr, list):
-        return None
-    for a in arr:
-        if isinstance(a, dict) and a.get("foreignArtistId"):
-            return a
-    return None
+    return await _servarr.lookup_first(cli, base + "/api/v1/artist/lookup", api_key,
+                                       (query or "").strip(), id_field="foreignArtistId")
 
 
 # noinspection DuplicatedCode
@@ -898,8 +861,8 @@ async def _artist_info_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[lidarr] INFO lidarr_artist_info host={host_id} query={query!r}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/api/v1/artist", headers=_headers(api_key))
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0, "detail": f"lookup failed: {type(e).__name__}: {e}"}
@@ -951,8 +914,8 @@ async def _add_artist_skill(host_row: dict, chip: dict, *,
         return err
     label = query
     try:
-        async with httpx.AsyncClient(verify=False, timeout=25.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=25.0,
+                             follow_redirects=True) as cli:
             artist = await _lidarr_lookup(cli, base, api_key, query)
             if not artist:
                 return {"ok": False, "status": 404,
@@ -962,20 +925,20 @@ async def _add_artist_skill(host_row: dict, chip: dict, *,
                 return {"ok": True, "status": 200,
                         "detail": f"🎵 {label} is already in your Lidarr library."}
             qp = await cli.get(base + "/api/v1/qualityprofile", headers=_headers(api_key))
-            profiles = qp.json() if qp.status_code == 200 else []
+            profiles = read_json(qp)
             if not isinstance(profiles, list) or not profiles:
                 return {"ok": False, "status": 0,
                         "detail": "no quality profile configured in Lidarr"}
             profile_id = safe_int((profiles[0] or {}).get("id"))
             # Lidarr REQUIRES a metadata profile on add (Radarr / Sonarr don't).
             mp = await cli.get(base + "/api/v1/metadataprofile", headers=_headers(api_key))
-            mprofiles = mp.json() if mp.status_code == 200 else []
+            mprofiles = read_json(mp)
             if not isinstance(mprofiles, list) or not mprofiles:
                 return {"ok": False, "status": 0,
                         "detail": "no metadata profile configured in Lidarr"}
             metadata_id = safe_int((mprofiles[0] or {}).get("id"))
             rf = await cli.get(base + "/api/v1/rootfolder", headers=_headers(api_key))
-            folders = rf.json() if rf.status_code == 200 else []
+            folders = read_json(rf)
             folders = [f for f in folders if isinstance(f, dict) and f.get("path")] \
                 if isinstance(folders, list) else []
             if not folders:
@@ -1028,8 +991,8 @@ async def _remove_artist_skill(host_row: dict, chip: dict, *,
     if err:
         return err
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/api/v1/artist", headers=_headers(api_key))
             if r.status_code in (401, 403):
                 return {"ok": False, "status": r.status_code, "detail": "auth failed (check api_key)"}
@@ -1039,10 +1002,10 @@ async def _remove_artist_skill(host_row: dict, chip: dict, *,
                 artists = r.json()
             except (ValueError, TypeError):
                 return {"ok": False, "status": 502, "detail": "non-JSON from upstream"}
-            a = _find_in_library(artists, query)
-            if not a:
-                return {"ok": False, "status": 404,
-                        "detail": f"no artist matching “{query}” in your Lidarr library"}
+            a, no_match = _servarr.pick_title(artists, query, what="artist in Lidarr",
+                                              id_field="foreignArtistId", title_field="artistName")
+            if a is None:
+                return no_match
             aid = safe_int(a.get("id"))
             label = str(a.get("artistName") or query)
             print(f"[lidarr] INFO lidarr_remove_artist host={host_id} id={aid} name={label!r}")
@@ -1077,8 +1040,8 @@ async def _search_artist_skill(host_row: dict, chip: dict, *,
     if err:
         return err
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/api/v1/artist", headers=_headers(api_key))
             if r.status_code in (401, 403):
                 return {"ok": False, "status": r.status_code, "detail": "auth failed (check api_key)"}

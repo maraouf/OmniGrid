@@ -140,6 +140,6 @@ def test_per_app_skill_destructive_is_resolved_here_too():
     lives on the skill. Without this the confirm gate disagrees with what the
     action does — on the tool-round path as much as the first-round one."""
     body = _second_round()
-    assert "_appSkillIsDestructive" in body, (
+    assert "_aiActionDescriptor(_actionId, j.action_data)" in body, (
         "a destructive per-app skill reached via a tool round would fire "
         "without a confirm")

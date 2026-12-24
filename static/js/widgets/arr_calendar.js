@@ -413,6 +413,9 @@ export const helpers = {
           return;
         }
         this._arrCalMonthCache[ym] = {ts: now, data: j};
+        if (this.arrCalViewMonth() !== ym) {
+          return;  // another month is on screen by now; this one is kept for later
+        }
         this.arrCalendar = j;
         this._arrCalFetchedAt = now;
         this._arrCalGridMemo = null;  // force a rebuild against fresh data

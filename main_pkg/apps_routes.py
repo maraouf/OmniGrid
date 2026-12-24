@@ -55,8 +55,11 @@ Endpoints:
 # including stdlib re-exports (asyncio, json, os, sqlite3, time, Any,
 # Iterable, Optional, ...) that main.py imports at its own top.
 from main import *  # noqa: E402,F401,F403
+from logic.writes import in_turn, run_write  # noqa: E402
 import httpx  # noqa: F401,F811  (used at runtime; star-import shadow flags as unresolved)
 from typing import Any, Optional
+
+from logic.apps._common import plain_detail
 # asyncio / json / os / time are stdlib modules main.py imports at its top, so
 # `from main import *` already provides them. They're pulled via the explicit
 # `from main import (...)` block below (NOT a direct `import asyncio`) so the IDE
@@ -228,7 +231,8 @@ def _sync_show_extras_across_app(hosts: list, source_chip: dict, value: Any) -> 
 
 
 @app.post("/api/services/discover/{host_id}/apply")
-async def api_services_discover_apply(host_id: str, payload: dict[str, Any], request: Request, _admin: AdminUser):
+@in_turn
+def api_services_discover_apply(host_id: str, payload: dict[str, Any], request: Request, _admin: AdminUser):
     """Admin-only: bulk-bind a set of catalog templates to a host.
 
     Body shape:
@@ -385,7 +389,8 @@ async def api_services_discover_apply(host_id: str, payload: dict[str, Any], req
 
 # noinspection DuplicatedCode
 @app.post("/api/services/catalog/{cid}/pin")
-async def api_services_catalog_pin(cid: int, payload: dict[str, Any], request: Request, _admin: AdminUser):
+@in_turn
+def api_services_catalog_pin(cid: int, payload: dict[str, Any], request: Request, _admin: AdminUser):
     """Admin-only: pin a catalog template to a host.
 
     Creates a new chip in the target host's ``services[]`` array
@@ -530,7 +535,8 @@ def _refuse_moved_chip(chip: Any, request: Request) -> None:
 
 # noinspection DuplicatedCode
 @app.patch("/api/services/{host_id}/{service_idx}")
-async def api_service_edit(host_id: str, service_idx: int, payload: dict[str, Any],
+@in_turn
+def api_service_edit(host_id: str, service_idx: int, payload: dict[str, Any],
                            request: Request, _admin: AdminUser):
     """Admin-only: edit one pinned chip's operator-facing fields.
 
@@ -880,14 +886,13 @@ async def api_service_test_credential(host_id: str, service_idx: int,
         result = await mod.test_credential(host_row, chip, candidate_key, payload=payload)
     except (RuntimeError, ValueError) as e:  # noqa: BLE001
         result = {"ok": False, "detail": str(e), "status": 0}
-    with db_conn() as _c:
-        _ops_mod.write_admin_audit(
-            _c, "services_test",
-            target_kind="host", target_name=host_id, target_id=host_id,
-            actor=_actor_from(request),
-            message=(f"Tested credentials for service_idx={service_idx} on {host_id} "
-                     f"(ok={result.get('ok')})"),
-        )
+    await run_write(
+        _ops_mod.admin_audit, "services_test",
+        target_kind="host", target_name=host_id, target_id=host_id,
+        actor=_actor_from(request),
+        message=(f"Tested credentials for service_idx={service_idx} on {host_id} "
+                 f"(ok={result.get('ok')})"),
+    )
     # On a PASSING test, stamp the chip's last-successful-test timestamp so the
     # editor's "✓ Last tested Xm ago" chip survives a reload (surfaced via
     # iter_instances). Best-effort: a persist failure must never break the test
@@ -896,17 +901,22 @@ async def api_service_test_credential(host_id: str, service_idx: int,
         # noinspection PyBroadException
         try:
             import time as _time
-            hosts = _load_hosts_config()
-            tidx = _find_host_idx(hosts, host_id)
-            if tidx >= 0:
-                svcs = hosts[tidx].get("services") or []
-                if (isinstance(svcs, list) and 0 <= service_idx < len(svcs)
-                    and isinstance(svcs[service_idx], dict)
-                    # The probe was awaited; an app removed meanwhile
-                    # shifts the list under this position.
-                    and chip_ref(svcs[service_idx]) == tested_ref):
-                    svcs[service_idx]["last_test_ok_ts"] = int(_time.time())
-                    _persist_host_services(hosts, tidx, svcs)
+
+            def _stamp() -> None:
+                """Note the passing test on the stored chip."""
+                hosts = _load_hosts_config()
+                tidx = _find_host_idx(hosts, host_id)
+                if tidx >= 0:
+                    svcs = hosts[tidx].get("services") or []
+                    if (isinstance(svcs, list) and 0 <= service_idx < len(svcs)
+                        and isinstance(svcs[service_idx], dict)
+                        # The probe was awaited; an app removed meanwhile
+                        # shifts the list under this position.
+                        and chip_ref(svcs[service_idx]) == tested_ref):
+                        svcs[service_idx]["last_test_ok_ts"] = int(_time.time())
+                        _persist_host_services(hosts, tidx, svcs)
+
+            await run_write(_stamp)
         except Exception:  # noqa: BLE001
             pass
     return result
@@ -986,7 +996,13 @@ async def api_service_app_data(host_id: str, service_idx: int,
         # `error:` marker routes it to the ERROR bucket).
         print(f"[apps] error: app-data fetch failed host={host_id} "
               f"svc_idx={service_idx} app={slug}: {e}")
-        raise HTTPException(502, str(e))
+        raise HTTPException(502, plain_detail(str(e)))
+    except (AttributeError, TypeError, KeyError, IndexError) as e:
+        # The app answered with JSON of an unexpected shape (an error object
+        # where a list belongs). Not OmniGrid's own failure, so not a 500.
+        print(f"[apps] error: app-data unreadable host={host_id} "
+              f"svc_idx={service_idx} app={slug}: {type(e).__name__}: {e}")
+        raise HTTPException(502, f"{slug} answered with data OmniGrid can't read")
 
 
 # TMDB/CDN poster hosts the SPA loads DIRECT (no api_key needed); everything
@@ -1177,6 +1193,7 @@ async def api_service_run_skill(host_id: str, service_idx: int, skill_id: str,
     # "the skill didn't run" report is never silent in stdout / Admin → Logs.
     print(f"[app_skill] INFO web skill request host={host_id} svc_idx={service_idx} "
           f"skill={skill_id} actor={_actor_from(request)}")
+    from logic.apps import registry as apps_registry
     host_row, chip, mod = _resolve_chip_app_module(host_id, service_idx)
     _refuse_moved_chip(chip, request)
     if mod is None or not hasattr(mod, "run_skill"):
@@ -1242,27 +1259,23 @@ async def api_service_run_skill(host_id: str, service_idx: int, skill_id: str,
     _budget = float(tuning.tuning_int(Tunable.APPS_ROUTE_BUDGET_SECONDS))
     try:
         result = await asyncio.wait_for(
-            mod.run_skill(skill_id, host_row, chip,
-                          host_id=host_id, service_idx=service_idx,
-                          arg=skill_arg,
-                          actor_username=_actor_from(request)),
+            apps_registry.run_app_skill(mod.SLUGS[0], skill_id, host_row, chip,
+                                        host_id=host_id, service_idx=service_idx,
+                                        arg=skill_arg,
+                                        actor_username=_actor_from(request)),
             timeout=_budget)
     except asyncio.TimeoutError:
         print(f"[app_skill] error: web skill {skill_id!r} TIMED OUT at "
               f"host={host_id} svc_idx={service_idx} budget={_budget:.0f}s "
               f"(upstream too slow — raised our own 504 before the reverse "
               f"proxy could emit an unlogged gateway timeout)")
-        _audit_skill(f"timed out after {_budget:.0f}s, it may still have run")
+        await run_write(_audit_skill, f"timed out after {_budget:.0f}s, it may still have run")
         raise HTTPException(
             504, f"skill '{skill_id}' exceeded {_budget:.0f}s budget")
-    except ValueError as e:  # unknown skill id reaching the module
-        print(f"[app_skill] warning: web skill {skill_id!r} rejected by module at "
+    except ValueError as e:  # the registry doesn't know this skill
+        print(f"[app_skill] warning: web skill {skill_id!r} rejected at "
               f"host={host_id} svc_idx={service_idx} — {e}")
         raise HTTPException(404, str(e))
-    except RuntimeError as e:  # upstream / dispatch failure
-        print(f"[app_skill] error: web skill {skill_id!r} dispatch failed at "
-              f"host={host_id} svc_idx={service_idx} — {e}")
-        result = {"ok": False, "detail": str(e)}
     if not isinstance(result, dict):
         result = {"ok": True}
     print(f"[app_skill] INFO web skill {skill_id!r} host={host_id} svc_idx={service_idx} "
@@ -1270,7 +1283,7 @@ async def api_service_run_skill(host_id: str, service_idx: int, skill_id: str,
     # The page re-checks a long run every few seconds; "still going" is not a
     # new action. The first run and the final answer are both recorded.
     if not (skill_poll and result.get("pending")):
-        _audit_skill(f"ok={result.get('ok')}")
+        await run_write(_audit_skill, f"ok={result.get('ok')}")
     return result
 
 
@@ -1287,17 +1300,23 @@ async def api_service_unpin(host_id: str, service_idx: int, request: Request, _a
     Note this re-indexes the host's remaining chips (service_idx is a
     positional index), so the SPA must re-fetch the instance list after
     a delete. Persists through the shared validated choke point."""
-    hosts = _load_hosts_config()
-    target_idx = _find_host_idx(hosts, host_id)
-    if target_idx < 0:
-        raise HTTPException(404, f"host not found: {host_id}")
-    chips = hosts[target_idx].get("services") or []
-    if not isinstance(chips, list) or service_idx < 0 or service_idx >= len(chips):
-        raise HTTPException(404, f"service_idx {service_idx} out of range for host {host_id}")
-    _refuse_moved_chip(chips[service_idx], request)
-    removed = chips.pop(service_idx)
-    removed_name = (removed.get("name") if isinstance(removed, dict) else None) or f"service_idx={service_idx}"
-    _persist_host_services(hosts, target_idx, chips)
+
+    def _remove() -> str:
+        """Take the chip out of the stored list; returns its name."""
+        hosts = _load_hosts_config()
+        target_idx = _find_host_idx(hosts, host_id)
+        if target_idx < 0:
+            raise HTTPException(404, f"host not found: {host_id}")
+        chips = hosts[target_idx].get("services") or []
+        if not isinstance(chips, list) or service_idx < 0 or service_idx >= len(chips):
+            raise HTTPException(404, f"service_idx {service_idx} out of range for host {host_id}")
+        _refuse_moved_chip(chips[service_idx], request)
+        removed = chips.pop(service_idx)
+        _removed_name = (removed.get("name") if isinstance(removed, dict) else None) or f"service_idx={service_idx}"
+        _persist_host_services(hosts, target_idx, chips)
+        return _removed_name
+
+    removed_name = await run_write(_remove)
     # Stored probe history is keyed by chip POSITION, so the chips after the
     # removed one must take their rows with them — see logic/service_reindex.py.
     # Off the event loop: the sample tables are large and this rewrites them.
@@ -1311,13 +1330,12 @@ async def api_service_unpin(host_id: str, service_idx: int, request: Request, _a
               f"history failed (later chips show stale results until re-probed): {e}")
     from logic import service_catalog as _sc
     _sc.invalidate_list_apps_cache()
-    with db_conn() as _c:
-        _ops_mod.write_admin_audit(
-            _c, "services_unpin",
-            target_kind="host", target_name=host_id, target_id=host_id,
-            actor=_actor_from(request),
-            message=f"Unpinned app chip '{removed_name}' from {host_id}",
-        )
+    await run_write(
+        _ops_mod.admin_audit, "services_unpin",
+        target_kind="host", target_name=host_id, target_id=host_id,
+        actor=_actor_from(request),
+        message=f"Unpinned app chip '{removed_name}' from {host_id}",
+    )
     return {"ok": True, "host_id": host_id, "service_idx": service_idx}
 
 
@@ -1721,19 +1739,18 @@ async def api_service_probe_now(host_id: str, service_idx: int, request: Request
     # audit-trail rule each operator-initiated write needs a history
     # entry; the lifespan sampler's higher-volume background probes
     # remain intentionally unaudited.
-    with db_conn() as _c:
-        _ops_mod.write_admin_audit(
-            _c, "services_probe_now",
-            target_kind="host",
-            target_name=host_id,
-            target_id=host_id,
-            actor=_actor_from(request),
-            status="success" if result.get("alive") else "error",
-            message=(f"Manual probe service_idx={service_idx} on {host_id}: "
-                     + ("alive" if result.get("alive") else "down")
-                     + (f" ({result_rtt}ms)" if result_rtt is not None else "")),
-            error=result_error,
-        )
+    await run_write(
+        _ops_mod.admin_audit, "services_probe_now",
+        target_kind="host",
+        target_name=host_id,
+        target_id=host_id,
+        actor=_actor_from(request),
+        status="success" if result.get("alive") else "error",
+        message=(f"Manual probe service_idx={service_idx} on {host_id}: "
+                 + ("alive" if result.get("alive") else "down")
+                 + (f" ({result_rtt}ms)" if result_rtt is not None else "")),
+        error=result_error,
+    )
     return {
         "ok": True,
         "host_id": host_id,
@@ -2296,7 +2313,8 @@ async def api_app_views_list(_user: CurrentUser):
 
 
 @app.post("/api/apps/views")
-async def api_app_views_create(payload: dict[str, Any], _user: CurrentUser):
+@in_turn
+def api_app_views_create(payload: dict[str, Any], _user: CurrentUser):
     """Create a view owned by the caller. Also the path the SPA uses to
     migrate a user's pre-existing local (ui_prefs) views into owned-private
     rows on first load — idempotent on a same-owner re-POST of the same id."""
@@ -2340,7 +2358,8 @@ async def api_app_views_create(payload: dict[str, Any], _user: CurrentUser):
 
 
 @app.put("/api/apps/views/{view_id}")
-async def api_app_views_update(view_id: str, payload: dict[str, Any], _user: CurrentUser):
+@in_turn
+def api_app_views_update(view_id: str, payload: dict[str, Any], _user: CurrentUser):
     """Update a view. ``name`` / ``layout`` require edit rights (owner, or a
     public 'all'-editable view for non-readonly users); ``visibility`` /
     ``edit_permission`` require ownership."""
@@ -2396,7 +2415,8 @@ async def api_app_views_update(view_id: str, payload: dict[str, Any], _user: Cur
 
 # noinspection DuplicatedCode
 @app.delete("/api/apps/views/{view_id}")
-async def api_app_views_delete(view_id: str, _user: CurrentUser):
+@in_turn
+def api_app_views_delete(view_id: str, _user: CurrentUser):
     """Delete a view. Owner only."""
     with db_conn() as c:
         row = c.execute(

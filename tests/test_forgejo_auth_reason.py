@@ -63,8 +63,8 @@ def test_the_connection_test_reports_why_without_the_token(monkeypatch):
             return httpx.Response(200, json={"version": "11.0"})
         return httpx.Response(401, json=_UNKNOWN_TOKEN)
 
-    real = httpx.AsyncClient
-    monkeypatch.setattr(forgejo.httpx, "AsyncClient",
+    real = forgejo.AppClient
+    monkeypatch.setattr(forgejo, "AppClient",
                         lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
     monkeypatch.setattr(forgejo, "resolve_credential_target",
                         lambda host_row, chip, key: (TOKEN, "http://git.example:3000", None))

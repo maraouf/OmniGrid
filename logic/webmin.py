@@ -84,6 +84,7 @@ except ImportError:
 # Config takes effect on the next probe without a restart.
 from logic.cooldown import Cooldown as _Cooldown
 from logic.merge import (
+    dedupe_shared_pool_totals,
     lookup_host_tolerant as _lookup_host_tolerant,
     normalize_arch as _normalize_arch,
     parse_load_triple as _parse_load_triple,
@@ -133,12 +134,18 @@ def _arm_cooldown(base_url: str, user: str) -> None:
     _auth_cooldown_timer.arm(base_url.rstrip("/"), user or "")
 
 
+def _is_login_page(body: str) -> bool:
+    """True for Miniserv's own login form (served with HTTP 200 / 401)."""
+    return ("session_login.cgi" in (body or "").lower()
+            and re.search(r"type\s*=\s*[\"']?password", body, re.IGNORECASE) is not None)
+
+
 async def _session_login(
     client: httpx.AsyncClient,
     base_url: str,
     user: str,
     password: str,
-) -> bool:
+) -> str:
     """Establish a Miniserv session via ``/session_login.cgi``.
 
     Miniserv's cookie-based auth requires a two-step round-trip:
@@ -152,8 +159,10 @@ async def _session_login(
          cookie on success (or leaves a ``sid=x`` placeholder on
          failure).
 
-    Returns True when a real, non-placeholder session cookie is
-    present after step 2. Verbose ``[webmin] session_login`` logs on
+    Returns ``"ok"`` when a real, non-placeholder session cookie is
+    present after step 2, ``"refused"`` when the server answered with its
+    login form again (wrong user name or password), and ``"none"`` when it
+    gave no session for any other reason (it may use Basic auth). Verbose ``[webmin] session_login`` logs on
     every outcome so operators can diagnose via Admin → Logs when
     Basic-auth fallback doesn't rescue the probe either.
     """
@@ -171,13 +180,15 @@ async def _session_login(
             login_url,
             headers={"Referer": base_url.rstrip("/") + "/"},
         )
+        # Cookie NAMES only: a value here is a live login to the machine, and
+        # this line goes to the persistent log.
         print(f"[webmin] session_login GET {login_url} -> {r1.status_code}, "
-              f"cookies after GET: {dict(client.cookies)}")
+              f"cookies after GET: {sorted(client.cookies.keys())}")
     except (asyncio.CancelledError, KeyboardInterrupt):
         raise
     except Exception as e: # noqa: BLE001
         print(f"[webmin] session_login GET {login_url} failed: {e}")
-        return False
+        return "none"
 
     # Step 2 — POST credentials. Include ``page=/`` so Miniserv knows
     # where to redirect on success; without it some versions return a
@@ -193,24 +204,24 @@ async def _session_login(
             },
         )
         print(f"[webmin] session_login POST {login_url} -> {r2.status_code}, "
-              f"cookies after POST: {dict(client.cookies)}")
+              f"cookies after POST: {sorted(client.cookies.keys())}")
     except (asyncio.CancelledError, KeyboardInterrupt):
         raise
     except Exception as e: # noqa: BLE001
         print(f"[webmin] session_login POST {login_url} failed: {e}")
-        return False
+        return "none"
 
     # Miniserv sets various cookie names across versions — ``sid`` is
     # canonical, ``sessid`` / ``webmin`` appear on older builds and
     # some reverse-proxied setups (NPM strips some headers). Accept
     # any of them unless they hold the ``x`` logout placeholder.
-    for name, value in (client.cookies or {}).items():
-        lname = (name or "").lower()
-        if lname in ("sid", "sessid", "webmin"):
-            if value and value.lower() not in ("", "x"):
-                print(f"[webmin] session_login SUCCESS — cookie {name}={value[:8]}…")
-                return True
-            print(f"[webmin] session_login received placeholder cookie {name}={value!r}")
+    for cookie in client.cookies.jar:
+        name, value = cookie.name, cookie.value
+        if (name or "").lower() in ("sid", "sessid", "webmin"):
+            if value and value.lower() != "x":
+                print(f"[webmin] session_login SUCCESS — cookie {name}")
+                return "ok"
+            print(f"[webmin] session_login received placeholder cookie {name}")
 
     # Diagnostic: if the response body looks like a login form again,
     # the credentials were likely rejected. Log the page title so the
@@ -219,9 +230,13 @@ async def _session_login(
     if body.lower().startswith(("<!doctype", "<html")):
         hint = _strip_html(body)
         print(f"[webmin] session_login REJECTED — body looks like HTML: {hint!r}")
+        # The login form again, password box and all, is Miniserv's "no". Any
+        # other page may just be a server that doesn't use session logins.
+        if _is_login_page(body):
+            return "refused"
     else:
         print(f"[webmin] session_login returned non-HTML body ({len(body)} bytes) but no session cookie")
-    return False
+    return "none"
 
 
 def _num(v) -> float:
@@ -467,6 +482,9 @@ def _scrape_package_updates(soup) -> Optional[ET.Element]:
     root = ET.Element("root")
     pending = 0
     security = 0
+    # Whether the page said anything about updates at all. Without it, a page
+    # that couldn't be read came back as "0 updates".
+    recognised = False
     text = soup.get_text(" ", strip=True)
     for pat in (
             r"(?P<n>\d+)\s+packages?\s+(?:need|require|can be|to be)\s+updat",
@@ -477,9 +495,13 @@ def _scrape_package_updates(soup) -> Optional[ET.Element]:
         if m:
             try:
                 pending = int(m.group("n"))
+                recognised = True
                 break
             except ValueError:
                 pass
+    if re.search(r"\bno\s+(?:packages?|updates?)\b[^.]{0,60}\b(?:updat|available|need)|up[\s-]to[\s-]date",
+                 text, re.IGNORECASE):
+        recognised = True
     m = re.search(r"(?P<n>\d+)\s+(?:are\s+)?security\s+update", text, re.IGNORECASE)
     if m:
         try:
@@ -508,9 +530,12 @@ def _scrape_package_updates(soup) -> Optional[ET.Element]:
                 best_count = count
                 best_security = sec
         if best_count > 0:
+            recognised = True
             pending = best_count
             if security == 0:
                 security = best_security
+    if not recognised:
+        return None
     root.set("total", str(pending))
     root.set("security", str(security))
     return root
@@ -707,12 +732,13 @@ async def _fetch_html_scrape(
     if fn is None:
         return None, f"{path}: no scraper for module {module!r}"
     el = fn(soup)
-    if el is None or len(list(el.iter())) <= 1:
-        # Only the root element means the scraper didn't match anything
-        # on the page. Treat as a miss so the error surfaces.
+    if el is None or (len(list(el.iter())) <= 1 and not el.attrib):
+        # Neither a child nor an attribute (two scrapers answer with
+        # attributes on the root) means nothing on the page matched.
+        # Treat as a miss so the error surfaces.
         return None, f"{path}: HTML scrape produced no data (patterns didn't match)"
     print(f"[webmin] HTML-scraped {module!r} at {url} — "
-          f"{len(list(el.iter())) - 1} element(s) extracted")
+          f"{len(list(el.iter())) - 1 + len(el.attrib)} value(s) extracted")
     return el, None
 
 
@@ -909,8 +935,8 @@ def extract_system_status(root: ET.Element) -> dict:
                     return v, name
         return "", ""
 
-    def _bytes_or_kib(value: float, key: str) -> int:
-        """Return memory total in BYTES.
+    def _mem_scale(value: float, key: str) -> int:
+        """Return the multiplier that turns this memory TOTAL into bytes.
 
         ``real_mem`` is reliably KiB across every Webmin version we've
         seen — multiply by 1024. The alternate keys ``mem_total`` /
@@ -923,19 +949,15 @@ def extract_system_status(root: ET.Element) -> dict:
         exceeds 2^31, treat it as bytes; otherwise apply the KiB
         scaling.
         """
-        if value <= 0:
-            return 0
         if key == "real_mem":
-            return int(value * 1024)
+            return 1024
         # Heuristic: 2^31 (≈ 2.15 GiB) catches every realistic byte
         # report ≥ 2 GiB while staying far above any plausible KiB
         # report (a 2 TiB host's KiB count is ≈ 2 * 2^30 ≈ 2.15e9 —
         # right at the threshold, but real 2 TiB hosts running
         # Webmin are vanishingly rare; the trade-off favours
         # correctness on the common case).
-        if value > (1 << 31):
-            return int(value)
-        return int(value * 1024)
+        return 1 if value > (1 << 31) else 1024
 
     hostname = pick("hostname", "host", "name")
     kernel = pick("kernel", "kernel_release", "release", "os_version")
@@ -946,7 +968,8 @@ def extract_system_status(root: ET.Element) -> dict:
     cores = int(_num(cpus_raw)) if cpus_raw else 0
     real_mem_raw, real_mem_key = pick_with_key("real_mem", "mem_total", "memory_total")
     real_mem = _num(real_mem_raw)
-    free_mem = _num(pick("free_mem", "mem_free", "memory_free"))
+    free_raw = pick("free_mem", "mem_free", "memory_free")
+    free_mem = _num(free_raw)
     uptime_raw = (
         pick("uptime_seconds", "seconds")
         or pick("uptime")
@@ -956,18 +979,15 @@ def extract_system_status(root: ET.Element) -> dict:
     load_parts = [p for p in re.split(r"[\s,]+", load_raw) if p]
     load_1m, load_5m, load_15 = _parse_load_triple(load_parts, _num)
 
-    mem_total_bytes = _bytes_or_kib(real_mem, real_mem_key)
+    # The unit is decided once, from the total, and used for both numbers:
+    # judged on its own, a free figure below 2 GiB in bytes read as KiB.
+    mem_scale = _mem_scale(real_mem, real_mem_key)
+    mem_total_bytes = int(max(0.0, real_mem) * mem_scale)
     mem_used_bytes = 0
-    if real_mem > 0 and free_mem >= 0:
-        # Free / used must apply the SAME scaling as total. Use the
-        # total's resolved unit by passing its matched key — when the
-        # operator's Webmin emits both as bytes, we read both as
-        # bytes; when both as KiB, we scale both. Webmin guarantees
-        # the two values use the same unit (they come from the same
-        # module on the same call).
-        free_total_bytes = _bytes_or_kib(free_mem, real_mem_key)
-        if free_total_bytes <= mem_total_bytes:
-            mem_used_bytes = mem_total_bytes - free_total_bytes
+    # Used is only known when free was reported; without it the machine
+    # would show as 100 % full.
+    if mem_total_bytes > 0 and free_raw and 0 <= free_mem <= real_mem:
+        mem_used_bytes = mem_total_bytes - int(free_mem * mem_scale)
 
     host_boot_ts = (time.time() - uptime_s) if uptime_s > 0 else None
     return {
@@ -980,7 +1000,7 @@ def extract_system_status(root: ET.Element) -> dict:
         "host_cores": cores,
         "host_mem_total": mem_total_bytes,
         "host_mem_used": mem_used_bytes,
-        "host_mem_avail": max(0, mem_total_bytes - mem_used_bytes),
+        "host_mem_avail": max(0, mem_total_bytes - mem_used_bytes) if mem_used_bytes else 0,
         "host_uptime_s": uptime_s,
         "host_boot_ts": host_boot_ts,
         "host_load_1m": load_1m,
@@ -989,23 +1009,34 @@ def extract_system_status(root: ET.Element) -> dict:
     }
 
 
+def update_count(stats: dict) -> str:
+    """``19 updates (12 sec)``, or that the machine didn't say."""
+    pending = stats.get("host_updates_pending")
+    if pending is None:
+        return "updates not reported"
+    return f"{pending} updates ({stats.get('host_updates_security') or 0} sec)"
+
+
 def extract_package_updates(root: ET.Element) -> dict:
     """Shape the ``package-updates`` response into update counters.
 
     Accepts both ``mode=count`` (returns just numbers) and the default
     listing (full ``<updates>`` array). Security count defaults to 0 if
-    Webmin's schema doesn't flag severity on this distro.
+    Webmin's schema doesn't flag severity on this distro. A reply that
+    mentions no updates in any known form gives nothing at all, not zero.
     """
     if root is None:
         return {}
     pending = 0
     security = 0
+    answered = root.tag.lower() in ("updates", "packages", "pkglist")
     # Attribute-style: <updates total="19" security="12" />
     for name in ("updates", "update_count", "total", "pending"):
         v = root.get(name)
         if v not in (None, ""):
             try:
                 pending = int(float(v))
+                answered = True
                 break
             except ValueError:
                 continue
@@ -1055,6 +1086,7 @@ def extract_package_updates(root: ET.Element) -> dict:
             count_from_list, security_from_list, saw_list = _tally(scoped_parent)
         else:
             count_from_list, security_from_list, saw_list = _tally(root.iter())
+        answered = answered or saw_list or scoped_parent is not None
         if saw_list:
             pending = count_from_list
             if security == 0:
@@ -1066,6 +1098,7 @@ def extract_package_updates(root: ET.Element) -> dict:
             if tag in ("count", "update_count", "total") and child.text:
                 try:
                     pending = int(float(child.text.strip()))
+                    answered = True
                 except ValueError:
                     pass
             if tag in ("security", "security_count") and child.text:
@@ -1073,6 +1106,8 @@ def extract_package_updates(root: ET.Element) -> dict:
                     security = int(float(child.text.strip()))
                 except ValueError:
                     pass
+    if not answered:
+        return {}
     return {
         "host_updates_pending": max(0, pending),
         "host_updates_security": max(0, security),
@@ -1125,7 +1160,8 @@ def extract_mounts(root: ET.Element) -> list[dict]:
             continue
         if fstype and fstype.lower() in _EXCLUDED_FSTYPES:
             continue
-        if any(mount.startswith(p) for p in _EXCLUDED_MOUNT_PREFIXES):
+        if any(mount == p.rstrip("/") or mount.startswith(p.rstrip("/") + "/")
+               for p in _EXCLUDED_MOUNT_PREFIXES):
             continue
         size = _num(
             node.get("size_bytes")
@@ -1231,17 +1267,14 @@ def extract_stats(
         stats.update(package_updates)
     if mounts is not None:
         stats["mounts"] = mounts
-        total = 0.0
-        used = 0.0
-        for m in mounts:
-            total += _num(m.get("d"))
-            used += _num(m.get("du"))
+        gib = 1024 ** 3
+        total, used = dedupe_shared_pool_totals(
+            (round(_num(m.get("d")) * gib), round(_num(m.get("du")) * gib)) for m in mounts)
         if total > 0:
-            gib = 1024 ** 3
-            stats["host_disk_total"] = int(total * gib)
-            stats["host_disk_used"] = int(used * gib)
-            stats["host_disk_free"] = max(0, int((total - used) * gib))
-            stats["host_disk_percent"] = (used / total * 100) if total > 0 else 0.0
+            stats["host_disk_total"] = total
+            stats["host_disk_used"] = used
+            stats["host_disk_free"] = max(0, total - used)
+            stats["host_disk_percent"] = used / total * 100
     if net_ifaces is not None:
         stats["network_ifaces"] = net_ifaces
     others = (active_sources or set()) - {"webmin"}
@@ -1354,8 +1387,8 @@ async def probe_webmin(
             timeout=timeout,
             follow_redirects=True,
         ) as client:
-            logged_in = await _session_login(client, base, user, password)
-            if not logged_in:
+            login = await _session_login(client, base, user, password)
+            if login != "ok":
                 # Fallback — operators with no_session=1 have functional
                 # Basic auth. Attach and proceed; _fetch_xml still
                 # reports the "got HTML" signal cleanly if that fails too.
@@ -1381,20 +1414,25 @@ async def probe_webmin(
     # If EVERY module failed, surface the aggregate — helpful when the
     # operator mistyped the URL or Basic isn't whitelisted.
     if all(r is None for r in roots.values()):
+        if login == "refused":
+            # A wrong password is answered with the login page, not a 401, so
+            # nothing else notices it; retrying every tick locks the account.
+            _arm_cooldown(base, user)
+            return {
+                "hosts": {},
+                "error": "webmin: the login was refused — check the user name "
+                         "and password",
+            }
         return {"hosts": {}, "error": "; ".join(errors) or "webmin: all modules failed"}
 
-    # Fall back to an empty root when a module's probe failed — every
-    # extractor's signature wants a real ``Element``, and the empty
-    # element naturally extracts to empty / zero shape so the merged
-    # ``stats`` dict carries no fake values from the failed modules.
-    def _r(name: str) -> ET.Element:
-        node = roots.get(name)
-        return node if node is not None else ET.Element("root")
-
-    system_status = extract_system_status(_r("system_status"))
-    package_updates = extract_package_updates(_r("package_updates"))
-    mounts = extract_mounts(_r("mount"))
-    net_ifaces = extract_net_ifaces(_r("net"))
+    # A module that didn't answer contributes nothing: an empty result would
+    # say "0 updates" and "no disks", which is an answer it never gave.
+    status_root, updates_root = roots["system_status"], roots["package_updates"]
+    mount_root, net_root = roots["mount"], roots["net"]
+    system_status = extract_system_status(status_root) if status_root is not None else {}
+    package_updates = extract_package_updates(updates_root) if updates_root is not None else {}
+    mounts = extract_mounts(mount_root) if mount_root is not None else None
+    net_ifaces = extract_net_ifaces(net_root) if net_root is not None else None
     stats = extract_stats(
         system_status, package_updates, mounts, net_ifaces,
         active_sources=active_sources,
@@ -1406,7 +1444,7 @@ async def probe_webmin(
     print(f"[webmin] probe: url={base_url!r} user={user!r} "
           f"host_key={host_key!r} updates={stats.get('host_updates_pending')} "
           f"security={stats.get('host_updates_security')} "
-          f"mounts={len(mounts)} nics={len(net_ifaces)} "
+          f"mounts={len(mounts or [])} nics={len(net_ifaces or [])} "
           f"errors={len(errors)}")
     if errors:
         print(f"[webmin] probe: partial errors: {errors}")

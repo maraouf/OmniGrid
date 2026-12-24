@@ -60,6 +60,7 @@ import httpx
 
 from logic import gather, image_pull, portainer
 from logic.tuning import tuning_int as _tuning_int, Tunable as _Tunable
+from logic.writes import run_write
 
 # Cyclic-import note: `logic.ops` loads this module from its tail via
 # `from logic.ops_extras import *`. By that point `logic.ops`'s body
@@ -857,7 +858,7 @@ async def do_update_stack(
                      event="stack_update_failure", actor_username=op.actor,
                      target_kind="stack", target_id=str(op.target_id))
     finally:
-        persist_history(op)
+        await run_write(persist_history, op)
         gather.invalidate_cache()
 
 
@@ -926,7 +927,7 @@ async def do_host_update(
             target_kind="host", target_id=str(host_id),
         )
     finally:
-        persist_history(op)
+        await run_write(persist_history, op)
 
 
 # noinspection DuplicatedCode
@@ -1054,7 +1055,7 @@ async def do_interface_bounce(
             target_kind="host", target_id=str(host_id),
         )
     finally:
-        persist_history(op)
+        await run_write(persist_history, op)
 
 
 async def do_update_stack_direct(op: Operation, node_id: str, project: str) -> None:
@@ -1116,7 +1117,7 @@ async def do_update_stack_direct(op: Operation, node_id: str, project: str) -> N
                      event="stack_update_failure", actor_username=op.actor,
                      target_kind="stack", target_id=str(op.target_id))
     finally:
-        persist_history(op)
+        await run_write(persist_history, op)
         gather.invalidate_cache()
 
 
@@ -1447,7 +1448,7 @@ async def do_update_container(op: Operation, container_id: str) -> None:
     except Exception as e:  # noqa: BLE001
         await _notify_container_op_failure(op, e, kind_label="update")
     finally:
-        persist_history(op)
+        await run_write(persist_history, op)
         gather.invalidate_cache()
 
 
@@ -2082,7 +2083,7 @@ async def do_retag_container_to_latest(
     except Exception as e:  # noqa: BLE001
         await _notify_container_op_failure(op, e, kind_label="retag")
     finally:
-        persist_history(op)
+        await run_write(persist_history, op)
         gather.invalidate_cache()
 
 
@@ -2123,7 +2124,7 @@ async def do_restart_container(op: Operation, container_id: str) -> None:
                      event="container_restart_failure", actor_username=op.actor,
                      target_kind="container", target_id=str(op.target_id))
     finally:
-        persist_history(op)
+        await run_write(persist_history, op)
         gather.invalidate_cache()
 
 
@@ -2185,7 +2186,7 @@ async def do_remove_container(op: Operation, container_id: str) -> None:
                      event="container_remove_failure", actor_username=op.actor,
                      target_kind="container", target_id=str(op.target_id))
     finally:
-        persist_history(op)
+        await run_write(persist_history, op)
         gather.invalidate_cache()
 
 
@@ -2230,7 +2231,7 @@ async def do_restart_service(op: Operation, service_id: str) -> None:
                      event="service_restart_failure", actor_username=op.actor,
                      target_kind="service", target_id=str(op.target_id))
     finally:
-        persist_history(op)
+        await run_write(persist_history, op)
         gather.invalidate_cache()
 
 
@@ -2294,7 +2295,7 @@ async def do_rollback_service(op: Operation, service_id: str) -> None:
     except Exception as e:  # noqa: BLE001
         await _rollback_failed(op, e)
     finally:
-        persist_history(op)
+        await run_write(persist_history, op)
         gather.invalidate_cache()
 
 
@@ -2474,7 +2475,7 @@ async def do_rollback_to_image(op: Operation, service_id: str, digest: str, *,
     except Exception as e:  # noqa: BLE001
         await _rollback_failed(op, e)
     finally:
-        persist_history(op)
+        await run_write(persist_history, op)
         gather.invalidate_cache()
 
 
@@ -2529,7 +2530,7 @@ async def do_prefetch_image(op: Operation, service_id: str, image_ref: str,
                      event="image_prefetch_failure", actor_username=op.actor,
                      target_kind="service", target_id=str(op.target_id))
     finally:
-        persist_history(op)
+        await run_write(persist_history, op)
 
 
 async def discover_swarm_agent_service(client: httpx.AsyncClient) -> tuple[Optional[str], Optional[str], list[dict]]:
@@ -2646,7 +2647,7 @@ async def do_restart_swarm_agent(op: Operation) -> None:
             target_kind="service", target_id=str(op.target_id or ""),
         )
     finally:
-        persist_history(op)
+        await run_write(persist_history, op)
         gather.invalidate_cache()
 
 
@@ -2775,5 +2776,5 @@ async def do_prune_node(op: Operation, hostname: str) -> dict:
                      target_kind="host", target_id=hostname)
         return totals
     finally:
-        persist_history(op)
+        await run_write(persist_history, op)
         gather.invalidate_cache()

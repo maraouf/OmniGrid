@@ -45,6 +45,7 @@ Endpoints:
 # main.py imports at its own top, so this file doesn't need duplicate
 # imports for those names.
 from main import *  # noqa: E402,F401,F403
+from logic.writes import in_turn, run_write  # noqa: E402
 
 # IDE contract: PyCharm/Pyright can't statically trace `from X import *`
 # so without this block every name resolved through the wildcard would
@@ -302,7 +303,7 @@ class _SamplesPruneIn(BaseModel):
 
 # noinspection DuplicatedCode
 @app.delete("/api/admin/stats/samples/by-host")
-async def api_admin_stats_samples_prune_orphan(
+def api_admin_stats_samples_prune_orphan(
     body: _SamplesPruneIn,
     admin: AdminUser,
 ):
@@ -684,7 +685,7 @@ async def api_admin_ai_test(
     # "Last tested" label persists cross-reload (surfaced via /api/me's
     # client_config.last_test_success). Key matches the SPA's
     # tcSuccessKey 'ai_' + name.
-    return _stamp_test_success("ai_" + p, result, target=p)
+    return await run_write(_stamp_test_success, "ai_" + p, result, target=p)
 
 
 class AiPaletteIn(BaseModel):
@@ -800,14 +801,23 @@ def _resolve_action_host_ids(tokens: list[str],
     return resolved
 
 
-def _resolve_hosts_from_query(query: str, idmap: dict[str, str]) -> list[str]:
+def _directive(parse, reply: str, shown: str) -> tuple:
+    """One trailer of a model's reply: ``(its value, the shown text without it)``.
+
+    The value is read from the WHOLE reply. The text still on show was cut at the
+    first ``ACTION:`` line, and the host, tag or item an action is aimed at is
+    written after that line."""
+    return parse(reply)[0], parse(shown)[1]
+
+
+def _resolve_hosts_from_query(query: str, idmap: dict[str, str], exact: bool = False) -> list[str]:
     """Recover host target(s) from the operator's raw query when the model
     emitted a host-targeting ACTION but no usable ACTION_HOSTS line (Gemini
     routinely narrates the host — "reboot adguard1" — without emitting the
     machine directive). Tokenises the query and matches each token against the
     curated id-map, so "reboot dns01" resolves to ``adguard1``. Only exact
     token matches count, so ordinary words ("reboot", "the", "box") can't
-    accidentally target a host."""
+    accidentally target a host. ``exact`` turns off the part-of-a-name match."""
     if not query or not idmap:
         return []
     import re  # noqa: PLC0415
@@ -819,7 +829,7 @@ def _resolve_hosts_from_query(query: str, idmap: dict[str, str]) -> list[str]:
         if cid and cid not in seen:
             seen.add(cid)
             resolved.append(cid)
-    if resolved:
+    if resolved or exact:
         return resolved
     # Unambiguous substring fallback — a query token (>= 4 chars) that is a
     # substring of exactly ONE curated host's tokens (e.g. "dns01" inside the
@@ -903,7 +913,10 @@ async def api_ai_palette(
         # shadow it for no functional benefit.
         _log_hours = tuning.tuning_int(Tunable.AI_LOG_CONTEXT_HOURS)
         _log_limit = tuning.tuning_int(Tunable.AI_LOG_CONTEXT_LINES)
-        _raw_logs = _logs.recent_lines_window(
+        # In a thread: a week of log files takes seconds to read, and nothing
+        # else is answered while the event loop does it.
+        _raw_logs = await asyncio.to_thread(
+            _logs.recent_lines_window,
             hours=_log_hours,
             levels=["error", "warn"],
             limit=_log_limit,
@@ -993,6 +1006,46 @@ async def api_ai_palette(
             + "\n"
         )
         sys_prompt += memo_block
+    asked: list = []  # every answer behind this reply; a lookup takes two or three
+
+    def _record_reply(answer: str, action: str = "", shown_hosts: Optional[list] = None) -> None:
+        """Log and store this question under the provider that answered it."""
+        ok_flag = bool(out.get("ok"))
+        response_ms = sum(int(a.get("response_time_ms") or 0) for a in asked)
+        err_detail = None if ok_flag else (out.get("detail") or "")
+        spent = _ai.spent_tokens(asked)
+        by = out.get("provider") or active
+        by_model = ((provider_creds.get(by) or {}).get("model") if by != active else model) or out.get("model") or ""
+        _ai.log_ai_outcome(
+            kind="palette", provider=by, model=by_model,
+            ok=ok_flag, status=out.get("status") or None, detail=err_detail,
+            response_time_ms=response_ms,
+            prompt_tokens=spent["prompt"], completion_tokens=spent["completion"],
+            actor=(getattr(_admin, "username", None) or "ui"),
+            prompt_excerpt=query, action_id=action or None,
+            fallback_from=out.get("fallback_from"),
+            hosts_count=(len(shown_hosts) if shown_hosts else None),
+        )
+        job_id = _ai.record_ai_call(
+            db_conn_factory=db_conn,
+            provider=by, model=by_model, kind="palette", ok=ok_flag,
+            response_time_ms=response_ms, tokens=spent, error_detail=err_detail,
+            history_actor=getattr(_admin, "username", "ui") or "ui",
+            history_events={
+                "prompt": query,
+                "answer": answer,
+                "action_id": action,
+                "hosts": shown_hosts or [],
+                "context": {
+                    "view": ctx.get("view"),
+                    "hosts_count": len(ctx.get("hosts") or []),
+                    "items_count": len(ctx.get("items") or []),
+                },
+            },
+        )
+        if job_id is not None:
+            out["job_id"] = job_id
+
     out = await _ai.ask_provider_with_fallback(
         active,
         fallback_chain=fb_chain,
@@ -1008,6 +1061,7 @@ async def api_ai_palette(
         # it tools again would only invite a call nothing would dispatch.
         native_tools=True,
     )
+    asked.append(out)
 
     # Multi-round tool dispatch — when the AI's first-round reply
     # carries `TOOL: <name>` directives (diagnostic READS from the
@@ -1076,6 +1130,7 @@ async def api_ai_palette(
         if pending_tool_confirms and isinstance(out, dict):
             out["pending_tool_confirms"] = pending_tool_confirms
             out["text"] = first_cleaned or first_text
+            await run_write(_record_reply, out["text"])
             return out
         # Pass the cleaned first-round prose into the conversation so
         # the AI's second-round reply has the same context the
@@ -1094,6 +1149,8 @@ async def api_ai_palette(
             fallback_enabled=fb_enabled,
             max_depth=fb_max_depth,
         )
+        asked.append(out)
+        looked_again = False  # the reply asked for one more lookup, now done
         # Surface the tool-results in the response so the SPA can
         # render a small "diagnostic data fetched" affordance below
         # the reply (operator can click to inspect the raw query
@@ -1137,14 +1194,17 @@ async def api_ai_palette(
                         })
                     else:
                         # Read-only tool — fire inline and merge result.
-                        try:
-                            result_inline = await _ai.dispatch_palette_tool(call, ctx)
-                            tool_results[name2] = result_inline
-                        except (RuntimeError, ValueError, TypeError, KeyError, httpx.HTTPError):
-                            pass
-                out["text"] = second_cleaned or second_text
+                        result_inline = await _ai.dispatch_palette_tool(call, ctx)
+                        earlier = tool_results.get(name2)
+                        tool_results[name2] = (
+                            result_inline if earlier is None
+                            else [*(earlier if isinstance(earlier, list) else [earlier]), result_inline])
+                        looked_again = True
+                out["text"] = second_cleaned
                 if new_pending:
                     out["pending_tool_confirms"] = new_pending
+                    out["text"] = second_cleaned or second_text
+                    looked_again = False  # the next round has the results
 
         # --- One corrective re-ask when the model narrates instead of acting.
         # Observed repeatedly against a real switch: the operator asks to find
@@ -1163,17 +1223,19 @@ async def api_ai_palette(
         #
         # Strictly bounded: fires only when tool results EXIST (so there is an
         # answer to act on), the reply emitted NO action and NO further tool,
-        # and the text reads as an announcement of work not done. One extra
-        # call, never a loop — the re-ask's own reply is final whatever it says.
+        # and the text reads as an announcement of work not done, or was written
+        # before its second lookup ran. One extra call, never a loop — the
+        # re-ask's own reply is final whatever it says.
         if isinstance(out, dict) and tool_results:
             _t2 = (out.get("text") or "")
             _acts, _ = _ai.parse_palette_actions(_t2)
             _more, _ = _ai.parse_palette_tool_calls(_t2)
-            if (not _acts) and (not _more) and _ai.reply_announces_without_acting(_t2):
-                print("[ai] palette: reply announced work with tool results in "
-                      "hand but emitted no directive — re-asking once")
+            if out.get("ok") and (not _acts) and (not _more) and not out.get("pending_tool_confirms") \
+                and (looked_again or _ai.reply_announces_without_acting(_t2)):
+                print("[ai] palette: the reply stopped before its lookup results "
+                      "were used — re-asking once")
                 _fix = (
-                    build_palette_user_prompt(query, ctx, conversation=conversation)
+                    _ai.build_palette_user_prompt(query, ctx, conversation=conversation)
                     + "\n\nYOUR PREVIOUS REPLY WAS:\n"
                     + _t2.strip()[:1500]
                     + "\n\nThat reply describes work instead of doing it. The tool "
@@ -1195,6 +1257,7 @@ async def api_ai_palette(
                     fallback_enabled=fb_enabled,
                     max_depth=fb_max_depth,
                 )
+                asked.append(_retry)
                 # Only take the retry when it actually improved on the reply it
                 # replaced. A second announcement is not progress, and keeping
                 # the first at least leaves the chat consistent with the chip
@@ -1203,7 +1266,7 @@ async def api_ai_palette(
                     _rt = (_retry.get("text") or "")
                     _racts, _ = _ai.parse_palette_actions(_rt)
                     if _rt.strip() and (_racts or not _ai.reply_announces_without_acting(_rt)):
-                        out["text"] = _rt
+                        out["text"] = _ai.parse_palette_tool_calls(_rt)[1] or _rt
                         out["reasked"] = True
                         # The retry response is a fresh envelope, so carry the
                         # results forward: the chat renders the resolved value
@@ -1223,9 +1286,9 @@ async def api_ai_palette(
     # iterate `actions` (list).
     text = (out.get("text") or "") if isinstance(out, dict) else ""
     # Preserve the ORIGINAL full reply: parse_palette_actions below cuts the
-    # text from the first `ACTION:` line to end-of-text, which also removes the
-    # `ACTION_DATA:` line the AI emits on the NEXT line — so `ACTION_DATA` must
-    # be parsed from this original, not the progressively-cleaned `text`.
+    # text from the first `ACTION:` line to end-of-text, and every other trailer
+    # (ACTION_HOSTS / ACTION_DATA / ACTION_TAG / MEMORY …) follows that line. Read
+    # them all from this original — see `_directive`.
     orig_reply_text = text
     action_ids, cleaned_text = _ai.parse_palette_actions(text)
     if action_ids:
@@ -1236,20 +1299,14 @@ async def api_ai_palette(
     action_id = action_ids[0] if action_ids else ""
 
     # Split the optional `HOSTS: <id1>, <id2>, ...` trailer off too.
-    # Validate against the curated host id set so the model can't
-    # plant chart requests for hosts the SPA doesn't have a row for.
-    known_host_ids: set[str] = set()
-    if isinstance(ctx, dict):
-        for h in (ctx.get("hosts") or []):
-            if isinstance(h, dict):
-                hid = (h.get("id") or "").strip()
-                if hid:
-                    known_host_ids.add(hid)
-    host_ids, cleaned_text = _ai.parse_palette_hosts(text, known_host_ids or None)
+    # Resolved against the whole curated list, so the model can't plant a
+    # chart for a host that doesn't exist and can ask for one that wasn't
+    # among the few sent along with the question.
+    _host_idmap = _build_host_idmap()
+    raw_hosts, text = _directive(_ai.parse_palette_hosts, orig_reply_text, text)
+    host_ids = _resolve_action_host_ids(raw_hosts, _host_idmap)
     if host_ids:
-        out["text"] = cleaned_text
         out["hosts"] = host_ids
-    text = cleaned_text
 
     # Optional `CHART: <kind>` trailer pairs with HOSTS:. When omitted
     # OR unrecognised, the SPA defaults to `disk_projection` for back-
@@ -1257,11 +1314,9 @@ async def api_ai_palette(
     # `disk_projection` / `memory_history` / `cpu_history`. Strips the
     # CHART: line from `text` whether or not we keep the kind so it
     # never leaks into the visible prose.
-    chart_kind, cleaned_text = _ai.parse_palette_chart_kind(text)
+    chart_kind, text = _directive(_ai.parse_palette_chart_kind, orig_reply_text, text)
     if chart_kind:
-        out["text"] = cleaned_text
         out["chart_kind"] = chart_kind
-    text = cleaned_text
 
     # Split the optional `ACTION_HOSTS: <id1>, <id2>, ...` trailer
     # off too. Distinct from HOSTS: above — ACTION_HOSTS targets
@@ -1275,13 +1330,7 @@ async def api_ai_palette(
     # then aborted "No host selected" while Telegram (no filter, full-config
     # match) worked. Parse the raw tokens, then resolve them to curated ids
     # against the FULL curated config (ids + aliases + labels) via the helper.
-    raw_action_hosts, cleaned_text = _ai.parse_palette_action_hosts(text)
-    if cleaned_text != text:
-        # The ACTION_HOSTS line was present — strip it from the visible prose
-        # regardless of whether every token resolved.
-        out["text"] = cleaned_text
-        text = cleaned_text
-    _host_idmap = _build_host_idmap()
+    raw_action_hosts, text = _directive(_ai.parse_palette_action_hosts, orig_reply_text, text)
     resolved_action_hosts = _resolve_action_host_ids(raw_action_hosts, _host_idmap)
     # Gemini frequently emits `ACTION: reboot_host` but OMITS the paired
     # `ACTION_HOSTS: <id>` line — it names the host only in prose ("rebooting
@@ -1309,8 +1358,10 @@ async def api_ai_palette(
     # the reboot_host action so the reboot flow runs regardless of the model's
     # directive discipline. Safe: the SPA still gates it behind the destructive
     # inline-confirm, and the reboot endpoint still enforces SSH-enabled — this
-    # only ensures the confirm appears; it can never silently reboot.
-    if "reboot_host" not in action_ids:
+    # only ensures the confirm appears; it can never silently reboot. Only when
+    # the reply has NO action: "update all stacks" and "resume blocking" are
+    # other actions, and the model that emitted one knew what was asked.
+    if not action_ids:
         import re as _re_rb  # noqa: PLC0415
         if _re_rb.match(r"^\s*(?:reboot|reload|power[\s_-]*cycle)\b", query, _re_rb.IGNORECASE):
             rb_syn = (_resolve_hosts_from_query(query, _host_idmap)
@@ -1324,15 +1375,15 @@ async def api_ai_palette(
     # query "update <host>" / "osupdate <host>" / "patch <host>" / "upgrade
     # <host>" where <host> resolves to a curated HOST (a Docker "update all
     # containers" resolves NO host, so it's never hijacked → the Docker path is
-    # untouched). Parses the reboot / firmware flags out of the query into
-    # ACTION_DATA. Skipped when the model already emitted osupdate_host (its own
-    # ACTION_DATA is then honoured by the parse below).
-    if "osupdate_host" not in action_ids:
+    # untouched). The host has to be NAMED, in full, in the question: "update
+    # plex" is not an OS update of a machine called plexserver, and a machine the
+    # reply happens to mention was not asked about. Parses the reboot / firmware
+    # flags out of the query into ACTION_DATA.
+    if not action_ids:
         import re as _re_up  # noqa: PLC0415
         if _re_up.match(r"^\s*(?:osupdate|os-update|patch|upgrade|update)\b",
                         query, _re_up.IGNORECASE):
-            up_syn = (_resolve_hosts_from_query(query, _host_idmap)
-                      or _resolve_hosts_from_query(text, _host_idmap))
+            up_syn = _resolve_hosts_from_query(query, _host_idmap, exact=True)
             if up_syn:
                 _ql = query.lower()
                 action_ids = ["osupdate_host",
@@ -1356,7 +1407,7 @@ async def api_ai_palette(
     # both the host and the provider) and the provider is pulled out too.
     # Non-destructive, so synthesising it can't cause anything worse than a
     # probe being re-enabled.
-    if "resume_host_sampling" not in action_ids and "hosts_bulk_resume" not in action_ids:
+    if not action_ids:
         import re as _re_rs  # noqa: PLC0415
         if _re_rs.search(r"\b(?:resume|unpause|un-pause)\b", query, _re_rs.IGNORECASE):
             rs_syn = (_resolve_hosts_from_query(query, _host_idmap)
@@ -1370,7 +1421,8 @@ async def api_ai_palette(
                 # Provider is optional — omitting it clears the whole-host
                 # pause, which cascades to every paused provider anyway.
                 _hay = f"{query}\n{text}".lower()
-                _prov = next((p for p in _RESUMABLE_PROVIDERS if p in _hay), "")
+                _prov = next((p for p in _RESUMABLE_PROVIDERS
+                              if _re_rs.search(rf"\b{p}\b", _hay)), "")
                 if _prov:
                     out["action_data"] = {"provider": _prov}
     if resolved_action_hosts:
@@ -1382,11 +1434,9 @@ async def api_ai_palette(
     # charset by `parse_palette_action_tag`; invalid → empty string
     # so the SPA falls back to its own default. The directive line
     # is stripped from the rendered text either way.
-    action_tag, cleaned_text = _ai.parse_palette_action_tag(text)
+    action_tag, text = _directive(_ai.parse_palette_action_tag, orig_reply_text, text)
     if action_tag:
-        out["text"] = cleaned_text
         out["action_tag"] = action_tag
-    text = cleaned_text
 
     # Parse the optional `ACTION_ITEM: <name-or-id>` trailer — used by
     # `ACTION: retag_image` (and any future per-item action) to name
@@ -1394,11 +1444,9 @@ async def api_ai_palette(
     # token by exact-match against item ids first, then by case-
     # insensitive name match; falls through to the open item drawer
     # when the token doesn't resolve.
-    action_item, cleaned_text = _ai.parse_palette_action_item(text)
+    action_item, text = _directive(_ai.parse_palette_action_item, orig_reply_text, text)
     if action_item:
-        out["text"] = cleaned_text
         out["action_item"] = action_item
-    text = cleaned_text
 
     # Parse the optional `ACTION_DATA: {<json>}` trailer — used by
     # parameterised actions whose payload is a structured dict
@@ -1407,20 +1455,9 @@ async def api_ai_palette(
     # `ACTION_TAG` / `ACTION_HOSTS` / `ACTION_ITEM` channels.
     # Validated as JSON object server-side; invalid → None so the
     # SPA falls back gracefully.
-    # Parse ACTION_DATA from the ORIGINAL full reply — when an `ACTION:`
-    # trailer is present, `parse_palette_actions` already cut the following
-    # `ACTION_DATA:` line out of `text`, so parsing the cleaned text always
-    # missed it (run_app_skill / schedule_* arrived with action_data=null and
-    # failed client-side before any backend log fired).
-    action_data, _ = _ai.parse_palette_action_data(orig_reply_text)
+    action_data, text = _directive(_ai.parse_palette_action_data, orig_reply_text, text)
     if action_data is not None:
         out["action_data"] = action_data
-    # Visible-text hygiene: strip a stray ACTION_DATA line still present in the
-    # cleaned text (the no-`ACTION:` case, where nothing removed it above).
-    _vis_data, cleaned_text = _ai.parse_palette_action_data(text)
-    if _vis_data is not None:
-        out["text"] = cleaned_text
-    text = cleaned_text
 
     # Synthesise `action_data` for `send_notification` when the AI
     # emitted `ACTION: send_notification` but skipped the structured
@@ -1483,84 +1520,41 @@ async def api_ai_palette(
     # line gets persisted into ai_memory immediately (the SPA toasts
     # the operator afterward); each MEMORY-FORGET: line is returned
     # unprocessed so the SPA can show a confirm dialog before deleting.
-    memo_saves, memo_forgets, cleaned_text = _ai.parse_palette_memories(text)
+    memo_saves, memo_forgets, _ = _ai.parse_palette_memories(orig_reply_text)
+    text = _ai.parse_palette_memories(text)[2]
+    if orig_reply_text:
+        out["text"] = text
     if memo_saves or memo_forgets:
-        out["text"] = cleaned_text
         out["memories_saved"] = []
         out["memories_to_forget"] = memo_forgets
         if memo_saves:
             try:
-                with db_conn() as c:
-                    for m in memo_saves:
-                        c.execute(
-                            "INSERT INTO ai_memory (ts, text, source, actor) "
-                            "VALUES (?, ?, ?, ?)",
-                            (int(time.time()), m, "ai",
-                             getattr(_admin, "username", None) or "ui"),
-                        )
-                    c.commit()
+                def _store():
+                    """The database part, run in a worker thread."""
+                    with db_conn() as _c:
+                        for m in memo_saves:
+                            _c.execute(
+                                "INSERT INTO ai_memory (ts, text, source, actor) "
+                                "VALUES (?, ?, ?, ?)",
+                                (int(time.time()), m, "ai",
+                                 getattr(_admin, "username", None) or "ui"),
+                            )
+                        _c.commit()
+
+                await run_write(_store)
                 out["memories_saved"] = list(memo_saves)
             except Exception as e:  # noqa: BLE001
                 print(f"[ai] memory persist failed: {e}")
-    text = cleaned_text
 
     # Best-effort recorder writes ai_jobs + history so the Admin → AI
     # Usage Dashboard tiles + the History tab pick up every call.
-    ok_flag = bool(isinstance(out, dict) and out.get("ok"))
-    response_ms = int((out.get("response_time_ms") or 0) if isinstance(out, dict) else 0)
-    err_detail = (out.get("detail") or "") if (isinstance(out, dict) and not ok_flag) else None
-    # Persistent-log triage line — every call lands in Admin → Logs
-    # with provider / model / timing / tokens / action / fallback
-    # context. Successful calls log as SUCCESS; transient overloads
-    # as WARN; auth / model-not-found / etc. as ERROR. Full upstream
-    # message stays in ai_jobs.error + history for failed calls.
-    _toks = (out.get("tokens") if isinstance(out, dict) else None) or {}
-    _fb_from = (out.get("fallback_from") if isinstance(out, dict) else None)
-    _resolved_model = (out.get("model") if isinstance(out, dict) else None) or model
-    _resolved_provider = (out.get("provider") if isinstance(out, dict) else None) or active
-    _ai.log_ai_outcome(
-        kind="palette", provider=_resolved_provider, model=_resolved_model,
-        ok=ok_flag,
-        status=(isinstance(out, dict) and out.get("status")) or None,
-        detail=err_detail,
-        response_time_ms=response_ms,
-        prompt_tokens=int(_toks.get("prompt") or 0),
-        completion_tokens=int(_toks.get("completion") or 0),
-        actor=(getattr(_admin, "username", None) or "ui"),
-        prompt_excerpt=query,
-        action_id=action_id or None,
-        fallback_from=_fb_from,
-        hosts_count=(len(host_ids) if host_ids else None),
-    )
-    job_id = _ai.record_ai_call(
-        db_conn_factory=db_conn,
-        provider=active,
-        model=model,
-        kind="palette",
-        ok=ok_flag,
-        response_time_ms=response_ms,
-        tokens=(out.get("tokens") if isinstance(out, dict) else None),
-        error_detail=err_detail,
-        history_actor=getattr(_admin, "username", "ui") or "ui",
-        history_events={
-            "prompt": query,
-            "answer": text,
-            "action_id": action_id or "",
-            "hosts": host_ids,
-            "context": {
-                "view": ctx.get("view") if isinstance(ctx, dict) else "",
-                "hosts_count": (len(ctx.get("hosts") or []) if isinstance(ctx, dict) else 0),
-                "items_count": (len(ctx.get("items") or []) if isinstance(ctx, dict) else 0),
-            },
-        },
-    )
-    if isinstance(out, dict) and job_id is not None:
-        out["job_id"] = job_id
+    await run_write(_record_reply, text, action_id, host_ids)
     return out
 
 
 @app.post("/api/ai/feedback")
-async def api_ai_feedback(
+@in_turn
+def api_ai_feedback(
     body: AiFeedbackIn,
     _admin: AdminUser,
 ):
@@ -1631,7 +1625,8 @@ class AiMemoryIn(BaseModel):
 
 
 @app.post("/api/ai/memory")
-async def api_ai_memory_add(
+@in_turn
+def api_ai_memory_add(
     body: AiMemoryIn,
     _request: Request,
     _admin: AdminUser,
@@ -1673,7 +1668,8 @@ async def api_ai_memory_add(
 
 
 @app.delete("/api/ai/memory/{mem_id}")
-async def api_ai_memory_delete(
+@in_turn
+def api_ai_memory_delete(
     mem_id: int,
     _request: Request,
     _admin: AdminUser,
@@ -1708,7 +1704,8 @@ async def api_ai_memory_delete(
 
 
 @app.post("/api/ai/memory/forget")
-async def api_ai_memory_forget(
+@in_turn
+def api_ai_memory_forget(
     body: AiMemoryIn,
     _request: Request,
     _admin: AdminUser,
@@ -1824,8 +1821,9 @@ async def api_ai_host_filter(
     # is misbehaving on the prompt).
     _toks_hf = (out.get("tokens") if isinstance(out, dict) else None) or {}
     _fb_from_hf = (out.get("fallback_from") if isinstance(out, dict) else None)
-    _resolved_model_hf = (out.get("model") if isinstance(out, dict) else None) or model
     _resolved_provider_hf = (out.get("provider") if isinstance(out, dict) else None) or active
+    _resolved_model_hf = ((provider_creds.get(_resolved_provider_hf) or {}).get("model")
+                          if _resolved_provider_hf != active else model) or out.get("model") or ""
     _ai.log_ai_outcome(
         kind="host_filter", provider=_resolved_provider_hf, model=_resolved_model_hf,
         ok=bool(dsl),
@@ -1839,10 +1837,10 @@ async def api_ai_host_filter(
         dsl=dsl or None,
         fallback_from=_fb_from_hf,
     )
-    _ai.record_ai_call(
+    await run_write(_ai.record_ai_call,
         db_conn_factory=db_conn,
-        provider=active,
-        model=model,
+        provider=_resolved_provider_hf,
+        model=_resolved_model_hf,
         kind="host_filter",
         ok=bool(dsl),
         response_time_ms=response_ms,
@@ -1999,7 +1997,8 @@ async def api_admin_notify_templates(_admin: AdminUser):
 
 
 @app.post("/api/admin/notify-templates/{event}")
-async def api_admin_notify_templates_set(
+@in_turn
+def api_admin_notify_templates_set(
     event: str,
     body: NotifyTemplateIn,
     _admin: AdminUser,
@@ -2157,11 +2156,16 @@ async def api_admin_notify_templates_test(
     # leaving the previously-saved value (or default) in play.
     title_key, body_key = _ops_mod.template_setting_keys(event)
     from logic.db import defer_settings_version_bump
-    with defer_settings_version_bump():
-        if body.title is not None:
-            set_setting(title_key, body.title or "")
-        if body.body is not None:
-            set_setting(body_key, body.body or "")
+
+    def _store() -> None:
+        """Keep what the admin typed, run in a worker thread."""
+        with defer_settings_version_bump():
+            if body.title is not None:
+                set_setting(title_key, body.title or "")
+            if body.body is not None:
+                set_setting(body_key, body.body or "")
+
+    await run_write(_store)
     # Build sample-flavoured kwargs so the dispatcher's placeholder
     # resolver lands on the sample values (per-event overrides applied so
     # e.g. a prayer_reminder test reads as real prayer text). The SPA's
@@ -2176,7 +2180,7 @@ async def api_admin_notify_templates_test(
     legacy_body = samples.get("error", "") if event.endswith("_failure") else ""
     severity = "error" if event.endswith("_failure") else "success"
     try:
-        await notify(
+        outcome = await notify(
             legacy_title,
             legacy_body,
             severity,
@@ -2195,6 +2199,12 @@ async def api_admin_notify_templates_test(
         return {
             "ok": False,
             "error": f"{type(e).__name__}: {e}",
+        }
+    if outcome["failed"] or not outcome["sent"]:
+        return {
+            "ok": False,
+            "error": outcome["skipped"] or "; ".join(
+                f"{medium}: {why}" for medium, why in outcome["failed"].items()),
         }
     return {
         "ok": True,
@@ -2323,7 +2333,7 @@ async def _do_oidc_test(request: Request, label: str):
     if verify_tls is not None:
         verify_tls = bool(verify_tls)
     _log_provider_test_start(label, target=issuer or "(unset)")
-    return _stamp_test_success(
+    return await run_write(_stamp_test_success,
         "oidc", await oidc.test_discovery(issuer, verify_tls=verify_tls),
         target=issuer,
     )
@@ -2377,22 +2387,27 @@ async def api_oidc_register_provider(
     # Persist the issued credentials into the provider's settings block,
     # plus the RFC 7592 management token + URI so OmniGrid can update its own
     # registration later (Update registration) without a new client.
-    with db_conn() as c:
-        _auth.set_auth_setting(c, sk(p, "client_id"), result["client_id"])
-        if result.get("client_secret"):
-            _auth.set_auth_setting(c, sk(p, "client_secret"), result["client_secret"])
-        _auth.set_auth_setting(c, sk(p, "registration_access_token"),
-                               result.get("registration_access_token") or "")
-        _auth.set_auth_setting(c, sk(p, "registration_client_uri"),
-                               result.get("registration_client_uri") or "")
-        _auth.set_auth_setting(c, sk(p, "app_url"), app_url)
-        _auth.set_auth_setting(c, sk(p, "app_url_lan"), app_url_lan)
-        _ops_mod.write_admin_audit(
-            c, "oidc_client_register",
-            target_kind="settings", target_name=p.label, target_id=p.id,
-            actor=_admin.username,
-            message=f"Registered OmniGrid as a {p.label} client (client_id {result['client_id']})",
-        )
+
+    def _store():
+        """The database part, run in a worker thread."""
+        with db_conn() as c:
+            _auth.set_auth_setting(c, sk(p, "client_id"), result["client_id"])
+            if result.get("client_secret"):
+                _auth.set_auth_setting(c, sk(p, "client_secret"), result["client_secret"])
+            _auth.set_auth_setting(c, sk(p, "registration_access_token"),
+                                   result.get("registration_access_token") or "")
+            _auth.set_auth_setting(c, sk(p, "registration_client_uri"),
+                                   result.get("registration_client_uri") or "")
+            _auth.set_auth_setting(c, sk(p, "app_url"), app_url)
+            _auth.set_auth_setting(c, sk(p, "app_url_lan"), app_url_lan)
+            _ops_mod.write_admin_audit(
+                c, "oidc_client_register",
+                target_kind="settings", target_name=p.label, target_id=p.id,
+                actor=_admin.username,
+                message=f"Registered OmniGrid as a {p.label} client (client_id {result['client_id']})",
+            )
+
+    await run_write(_store)
     _auth.invalidate_auth_settings_cache()
     oidc.invalidate_cache()
     print(f"[oidc] {p.id} dynamic client registration succeeded — client_id stored")
@@ -2418,13 +2433,12 @@ async def api_oidc_update_registration(
     if p is None:
         raise HTTPException(status_code=404, detail=f"Unknown OIDC provider {provider!r}")
     await oidc.update_registration(provider, request)
-    with db_conn() as c:
-        _ops_mod.write_admin_audit(
-            c, "oidc_client_register",
-            target_kind="settings", target_name=p.label, target_id=p.id,
-            actor=_admin.username,
-            message=f"Updated OmniGrid's {p.label} client registration",
-        )
+    await run_write(
+        _ops_mod.admin_audit, "oidc_client_register",
+        target_kind="settings", target_name=p.label, target_id=p.id,
+        actor=_admin.username,
+        message=f"Updated OmniGrid's {p.label} client registration",
+    )
     return {"ok": True}
 
 
@@ -2450,7 +2464,7 @@ async def api_portainer_test(
     if not api_key:
         api_key = str(_portainer.get_portainer_settings().get("portainer_api_key") or "")
     if not url or not api_key:
-        return _stamp_test_success("portainer", {
+        return await run_write(_stamp_test_success, "portainer", {
             "ok": False, "status": 0,
             "detail": "URL and API key are both required",
         }, target=url or "(unset)")
@@ -2465,7 +2479,7 @@ async def api_portainer_test(
     try:
         endpoint_id = int(raw_eid)
     except (TypeError, ValueError):
-        return _stamp_test_success("portainer", {
+        return await run_write(_stamp_test_success, "portainer", {
             "ok": False, "status": 0,
             "detail": f"endpoint_id must be an integer, got {raw_eid!r}",
         }, target=url)
@@ -2480,7 +2494,7 @@ async def api_portainer_test(
                 # "Portainer rejected the credentials (HTTP 401 — ...)"
                 # instead of a bare body dump.
                 raw = f"HTTP {r.status_code}: {r.text[:200]}"
-                return _stamp_test_success("portainer", {
+                return await run_write(_stamp_test_success, "portainer", {
                     "ok": False, "status": r.status_code,
                     "detail": _humanise_probe_error(raw, "Portainer"),
                 }, target=url)
@@ -2502,7 +2516,7 @@ async def api_portainer_test(
                 name = ep.json().get("Name") or f"#{endpoint_id}"
             except (ValueError, KeyError, AttributeError):
                 name = f"#{endpoint_id}"
-            return _stamp_test_success("portainer", {
+            return await run_write(_stamp_test_success, "portainer", {
                 "ok": True, "status": 200,
                 "detail": f"{prefix}, endpoint {name} reachable",
                 "endpoint_id": endpoint_id,
@@ -2511,13 +2525,13 @@ async def api_portainer_test(
             # Specific Portainer-shaped message — keep the bespoke copy
             # rather than humanising. Operators recognise this exact
             # phrasing from the related fix.
-            return _stamp_test_success("portainer", {
+            return await run_write(_stamp_test_success, "portainer", {
                 "ok": False, "status": 404,
                 "detail": f"endpoint {endpoint_id} not found on this Portainer",
                 "endpoint_id": endpoint_id,
             }, target=url)
         raw = f"endpoint probe HTTP {ep.status_code}: {ep.text[:200]}"
-        return _stamp_test_success("portainer", {
+        return await run_write(_stamp_test_success, "portainer", {
             "ok": False, "status": ep.status_code,
             "detail": _humanise_probe_error(raw, "Portainer"),
             "endpoint_id": endpoint_id,
@@ -2529,7 +2543,7 @@ async def api_portainer_test(
         # the cases the humaniser was designed for — let them flow
         # through it instead of surfacing the raw exception repr.
         raw = f"{type(e).__name__}: {e}"
-        return _stamp_test_success("portainer", {
+        return await run_write(_stamp_test_success, "portainer", {
             "ok": False, "status": 0,
             "detail": _humanise_probe_error(raw, "Portainer"),
         }, target=url)
@@ -2569,7 +2583,7 @@ async def api_registry_test(
         verify_tls = _registry.verify_tls_for(host)
     _log_provider_test_start("registry", target=host or "(unset)")
     if not host:
-        return _stamp_test_success("registry", {
+        return await run_write(_stamp_test_success, "registry", {
             "ok": False, "status": 0, "detail": "Registry host is required",
         }, target="(unset)")
     if not password:
@@ -2577,7 +2591,7 @@ async def api_registry_test(
         if stored and (not username or stored[0] == username):
             username, password = stored
     if not username or not password:
-        return _stamp_test_success("registry", {
+        return await run_write(_stamp_test_success, "registry", {
             "ok": False, "status": 0,
             "detail": "Username and password are both required "
                       "(no saved credential for this host yet)",
@@ -2587,7 +2601,7 @@ async def api_registry_test(
     if not result.get("ok"):
         result = {**result, "detail": _humanise_probe_error(
             str(result.get("detail") or ""), "Registry")}
-    return _stamp_test_success("registry", result, target=host)
+    return await run_write(_stamp_test_success, "registry", result, target=host)
 
 
 @app.post("/api/pulse/test")
@@ -2606,14 +2620,14 @@ async def api_pulse_test(
     verify_tls = bool(body.get("verify_tls", True))
     _log_provider_test_start("pulse", target=url or "(unset)")
     if not url or not token:
-        return _stamp_test_success("pulse", {
+        return await run_write(_stamp_test_success, "pulse", {
             "ok": False,
             "detail": "URL and API token are both required",
         }, target=url or "(unset)")
     result = await _pulse.probe_pulse(
         url, token, verify_tls=verify_tls, timeout=10.0,
     )
-    return _stamp_test_success("pulse", _format_provider_test_summary(
+    return await run_write(_stamp_test_success, "pulse", _format_provider_test_summary(
         result,
         target_label="Pulse",
         item_singular="node",
@@ -2642,7 +2656,7 @@ async def api_webmin_test(
     verify_tls = bool(body.get("verify_tls", False))
     _log_provider_test_start("webmin", target=url or "(unset)")
     if not url or not user or not password:
-        return _stamp_test_success("webmin", {
+        return await run_write(_stamp_test_success, "webmin", {
             "ok": False,
             "detail": "URL, user and password are all required",
         }, target=url or "(unset)")
@@ -2653,32 +2667,30 @@ async def api_webmin_test(
         # follow-up: route Webmin's verbatim probe error
         # through the humaniser too. Common Webmin failure modes (auth
         # cool-down / module timeout / TLS handshake) all map cleanly.
-        return _stamp_test_success("webmin", {
+        return await run_write(_stamp_test_success, "webmin", {
             "ok": False,
             "detail": _humanise_probe_error(result["error"], "Webmin"),
         }, target=url)
     hosts = result.get("hosts") or {}
     if not hosts:
-        return _stamp_test_success("webmin", {
+        return await run_write(_stamp_test_success, "webmin", {
             "ok": False,
             "detail": "No host_key resolved — Webmin responded "
                       "but couldn't extract a hostname",
         }, target=url)
     host_key = next(iter(hosts))
     stats = hosts[host_key]
-    pending = stats.get("host_updates_pending") or 0
-    security = stats.get("host_updates_security") or 0
     mem = stats.get("host_mem_total") or 0
     mounts = len(stats.get("mounts") or [])
     nics = len(stats.get("network_ifaces") or [])
     detail = (f"OK — {host_key} · "
-              f"{pending} updates ({security} sec) · "
+              f"{_webmin.update_count(stats)} · "
               f"mem={mem // (1024 ** 3) if mem else '?'} GB · "
               f"mounts={mounts} · nics={nics}")
     partial = result.get("partial_errors") or []
     if partial:
         detail += f" · partial: {len(partial)} module(s) failed"
-    return _stamp_test_success("webmin", {
+    return await run_write(_stamp_test_success, "webmin", {
         "ok": True, "detail": detail, "host_key": host_key,
         "partial_errors": partial,
     }, target=url)
@@ -2703,7 +2715,7 @@ async def api_beszel_test(
     verify_tls = bool(body.get("verify_tls", True))
     _log_provider_test_start("beszel", target=hub_url or "(unset)")
     if not hub_url or not identity or not password:
-        return _stamp_test_success("beszel", {
+        return await run_write(_stamp_test_success, "beszel", {
             "ok": False,
             "detail": "Hub URL, identity and password are all required",
         }, target=hub_url or "(unset)")
@@ -2714,7 +2726,7 @@ async def api_beszel_test(
     # ``hosts`` shape so the helper can produce the standard summary.
     adapted = {"hosts": result.get("systems") or {},
                "error": result.get("error")}
-    return _stamp_test_success("beszel", _format_provider_test_summary(
+    return await run_write(_stamp_test_success, "beszel", _format_provider_test_summary(
         adapted,
         target_label="hub",
         item_singular="system",
@@ -2760,7 +2772,8 @@ async def api_telegram_links_list(
 
 
 @app.delete("/api/telegram/links/{telegram_user_id}")
-async def api_telegram_links_unlink(
+@in_turn
+def api_telegram_links_unlink(
     telegram_user_id: int,
     _admin: AdminUser,
 ):
@@ -2829,11 +2842,11 @@ async def api_telegram_test(
         _tg_target += f"/thread={thread_id}"
     _log_provider_test_start("telegram", target=_tg_target)
     if not bot_token:
-        return _stamp_test_success("telegram", {
+        return await run_write(_stamp_test_success, "telegram", {
             "ok": False, "detail": "Bot token is required", "status": 0,
         }, target=_tg_target)
     if not primary_chat:
-        return _stamp_test_success("telegram", {
+        return await run_write(_stamp_test_success, "telegram", {
             "ok": False, "detail": "Chat ID is required", "status": 0,
         }, target=_tg_target)
     result = await _tg.probe(
@@ -2849,7 +2862,7 @@ async def api_telegram_test(
             f"{_base} (primary chat only; {_skipped} other configured "
             f"chat(s) not pinged — real notifications still reach all)"
         ).strip()
-    return _stamp_test_success("telegram", result, target=_tg_target)
+    return await run_write(_stamp_test_success, "telegram", result, target=_tg_target)
 
 
 # noinspection PyTypeChecker,PyUnresolvedReferences
@@ -2881,11 +2894,11 @@ async def api_snmp_test(
     host = (body.get("host") or "").strip()
     _log_provider_test_start("snmp", target=host or "(unset)")
     if not host:
-        return _stamp_test_success("snmp", {
+        return await run_write(_stamp_test_success, "snmp", {
             "ok": False, "detail": "host is required",
         }, target="(unset)")
     if not _snmp.has_snmp_support():
-        return _stamp_test_success("snmp", {
+        return await run_write(_stamp_test_success, "snmp", {
             "ok": False,
             "detail": "pysnmp not installed (pip install pysnmp)",
         }, target=host)
@@ -2893,7 +2906,7 @@ async def api_snmp_test(
     version = (_resolve_field(body, "version", "snmp_default_version", "v2c")
                .strip().lower() or "v2c")
     if version not in ("v2c", "v3"):
-        return _stamp_test_success("snmp", {
+        return await run_write(_stamp_test_success, "snmp", {
             "ok": False,
             "detail": f"unsupported version {version!r} — use v2c or v3",
         }, target=host)
@@ -2984,14 +2997,14 @@ async def api_snmp_test(
     )
     diag = {k: result[k] for k in diag_keys if k in result}
     if result.get("error") and not result.get("hosts"):
-        return _stamp_test_success("snmp", {
+        return await run_write(_stamp_test_success, "snmp", {
             "ok": False,
             "detail": _humanise_probe_error(result["error"], "SNMP"),
             **diag,
         }, target=host)
     hosts = result.get("hosts") or {}
     if not hosts:
-        return _stamp_test_success("snmp", {
+        return await run_write(_stamp_test_success, "snmp", {
             "ok": False,
             "detail": "no parseable response — check community / version / port",
             **diag,
@@ -3014,7 +3027,7 @@ async def api_snmp_test(
         detail_bits.append(f"disk={disk // (1024 ** 3)} GB")
     if nics:
         detail_bits.append(f"nics={nics}")
-    return _stamp_test_success("snmp", {
+    return await run_write(_stamp_test_success, "snmp", {
         "ok": True, "detail": " · ".join(detail_bits),
         "host_key": host_key, **diag,
     }, target=host)
@@ -3129,7 +3142,7 @@ async def api_asset_inventory_test(
         max_value = _bound(body.get("max_value"), "asset_inventory_max_value")
 
         if not base_url or not lifetime_token:
-            return _stamp_test_success("asset_inventory", {
+            return await run_write(_stamp_test_success, "asset_inventory", {
                 "ok": False,
                 "detail": "base_url and lifetime_token are both required",
             }, target=base_url or "(unset)")
@@ -3142,7 +3155,7 @@ async def api_asset_inventory_test(
         )
         if result.get("ok"):
             count = len(result.get("assets") or [])
-            return _stamp_test_success("asset_inventory", {
+            return await run_write(_stamp_test_success, "asset_inventory", {
                 "ok": True,
                 "detail": f"OK — fetched {count} asset(s) from {endpoint}",
             }, target=endpoint)
@@ -3150,7 +3163,7 @@ async def api_asset_inventory_test(
         if "error_code" in result:
             out["error_code"] = result["error_code"]
             out["error_params"] = result.get("error_params", {})
-        return _stamp_test_success("asset_inventory", out, target=endpoint)
+        return await run_write(_stamp_test_success, "asset_inventory", out, target=endpoint)
     # Default: OAuth2 client_credentials.
     token_url = (
         (body.get("token_url") or "").strip()
@@ -3166,7 +3179,7 @@ async def api_asset_inventory_test(
     if not client_secret:
         client_secret = get_setting(Settings.ASSET_INVENTORY_CLIENT_SECRET) or ""
     if not token_url or not client_id or not client_secret:
-        return _stamp_test_success("asset_inventory", {
+        return await run_write(_stamp_test_success, "asset_inventory", {
             "ok": False,
             "detail": "token_url, client_id and client_secret are all required",
         }, target=token_url or "(unset)")
@@ -3175,12 +3188,12 @@ async def api_asset_inventory_test(
     )
     if result.get("ok"):
         expires_in = result.get("expires_in") or 0
-        return _stamp_test_success("asset_inventory", {
+        return await run_write(_stamp_test_success, "asset_inventory", {
             "ok": True,
             "detail": (f"OK — got {result.get('token_type') or 'Bearer'} token"
                        + (f", expires in {expires_in}s" if expires_in else "")),
         }, target=token_url)
-    return _stamp_test_success("asset_inventory", {
+    return await run_write(_stamp_test_success, "asset_inventory", {
         "ok": False, "detail": result.get("error") or "auth failed",
     }, target=token_url)
 
@@ -3232,7 +3245,7 @@ async def api_asset_inventory_refresh(
             min_value=min_value,
             max_value=max_value,
         )
-        _audit_asset_refresh(_admin, result, "lifetime_token")
+        await run_write(_audit_asset_refresh, _admin, result, "lifetime_token")
         return result
     token_url = (get_setting(Settings.ASSET_INVENTORY_TOKEN_URL) or "").strip()
     client_id = (get_setting(Settings.ASSET_INVENTORY_CLIENT_ID) or "").strip()
@@ -3250,7 +3263,7 @@ async def api_asset_inventory_refresh(
         scope=scope,
         verify_tls=_asset_inventory_verify_tls(),
     )
-    _audit_asset_refresh(_admin, result, "oauth2")
+    await run_write(_audit_asset_refresh, _admin, result, "oauth2")
     return result
 
 
@@ -3340,15 +3353,19 @@ def _humanise_probe_error(raw: str, target_label: str) -> str:
         low = first.lower()
 
     # HTTP-status patterns.
-    if "401" in low or "unauthorized" in low or "unauthorised" in low:
+    def said(code: str) -> bool:
+        """The status itself, not part of a port or an address such as :5000."""
+        return re.search(rf"(?<![\d.:]){code}(?![\d.])", low) is not None
+
+    if said("401") or "unauthorized" in low or "unauthorised" in low:
         return f"{target_label} rejected the credentials (HTTP 401 — token / password expired or missing required scope)"
-    if "403" in low or "forbidden" in low:
+    if said("403") or "forbidden" in low:
         return f"{target_label} returned HTTP 403 — credentials lack the required scope or the user is disabled"
-    if "404" in low or "not found" in low:
+    if said("404") or "not found" in low:
         return f"{target_label} returned HTTP 404 — URL path / endpoint id may be wrong"
-    if "500" in low or "internal server error" in low:
+    if said("500") or "internal server error" in low:
         return f"{target_label} returned HTTP 500 — upstream is broken; check the {target_label} logs ({text})"
-    if "503" in low or "unavailable" in low:
+    if said("503") or "unavailable" in low:
         return f"{target_label} returned HTTP 503 — upstream is starting / overloaded; retry shortly"
     # Network-level failures (httpx wraps these in ConnectError / ReadTimeout).
     if "name or service not known" in low or "nodename nor servname" in low or "getaddrinfo" in low:
@@ -3446,7 +3463,8 @@ async def api_services_catalog_list(_admin: AdminUser):
 
 
 @app.post("/api/services/catalog")
-async def api_services_catalog_create(payload: dict[str, Any], request: Request, _admin: AdminUser):
+@in_turn
+def api_services_catalog_create(payload: dict[str, Any], request: Request, _admin: AdminUser):
     """Admin-only: create a new operator-authored catalog template.
 
     Body shape:
@@ -3496,7 +3514,8 @@ async def api_services_catalog_create(payload: dict[str, Any], request: Request,
 
 
 @app.patch("/api/services/catalog/{cid}")
-async def api_services_catalog_update(cid: int, payload: dict[str, Any], request: Request, _admin: AdminUser):
+@in_turn
+def api_services_catalog_update(cid: int, payload: dict[str, Any], request: Request, _admin: AdminUser):
     """Admin-only: update a catalog template. Partial — only non-None
     fields are written."""
     from logic import service_catalog as _sc
@@ -3528,7 +3547,8 @@ async def api_services_catalog_update(cid: int, payload: dict[str, Any], request
 
 
 @app.delete("/api/services/catalog/{cid}")
-async def api_services_catalog_delete(cid: int, request: Request, _admin: AdminUser):
+@in_turn
+def api_services_catalog_delete(cid: int, request: Request, _admin: AdminUser):
     """Admin-only: delete a catalog template (builtin or operator-authored).
 
     Per-host chips linked via `catalog_id` are NOT cascade-removed — they
@@ -3557,7 +3577,8 @@ async def api_services_catalog_delete(cid: int, request: Request, _admin: AdminU
 
 
 @app.post("/api/services/catalog/seed")
-async def api_services_catalog_seed(request: Request, _admin: AdminUser):
+@in_turn
+def api_services_catalog_seed(request: Request, _admin: AdminUser):
     """Admin-only: re-seed missing built-in templates (operator deleted
     one and wants it back). Builtin slugs already present in the DB are
     NOT touched — operator edits survive."""
@@ -3586,7 +3607,8 @@ async def api_services_catalog_export(_admin: AdminUser):
 
 
 @app.post("/api/services/catalog/import")
-async def api_services_catalog_import(payload: dict[str, Any], request: Request, _admin: AdminUser):
+@in_turn
+def api_services_catalog_import(payload: dict[str, Any], request: Request, _admin: AdminUser):
     """Admin-only: import a catalog pack. Accepts either a full export
     pack ({"entries": [...]}) or a bare list under ``entries``. Upserts
     by slug (existing slug updated, new slug created as an operator

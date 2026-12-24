@@ -98,6 +98,7 @@ for n in ("one", "two"):
 def test_rechecking_a_running_skill_is_not_a_new_history_row(tmp_path):
     run_isolated(tmp_path, r'''
 from types import SimpleNamespace
+from logic.apps import registry
 from main_pkg import apps_routes as ar
 answers = []
 async def run_skill(*_a, **_k):
@@ -105,7 +106,8 @@ async def run_skill(*_a, **_k):
     if got == "slow":
         raise asyncio.TimeoutError
     return got
-mod = SimpleNamespace(SKILLS=({"id": "go"},), run_skill=run_skill)
+mod = SimpleNamespace(SKILLS=({"id": "go"},), SLUGS=("demo",), run_skill=run_skill)
+registry.run_app_skill = run_skill
 ar._resolve_chip_app_module = lambda *_a: ({}, {}, mod)
 rows = lambda: sql("SELECT COUNT(*) FROM history WHERE op_type='services_skill'")[0][0]
 def go(answer, code=200, **body):

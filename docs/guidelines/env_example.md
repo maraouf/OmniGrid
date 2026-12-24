@@ -1102,7 +1102,7 @@ PING_PACKET_INTERVAL_MS = 200
 SESSION_SECRET =
 
 # How often (seconds) to persist a session's `last_seen_at` (the Admin →
-# Sessions "last seen" column). The auth middleware touches this on every
+# Sessions "last seen" column) and per-API-token `last_used_at` write. The auth middleware touches this on every
 # authenticated request; throttling it to ~once/minute/session removes a
 # per-request DB write that otherwise serializes the SPA's polls + per-host
 # fan-out against the samplers. 0 = write on every request (legacy). Unset

@@ -49,7 +49,7 @@ def locked():
     yield
 from logic import db
 c.get("/api/settings")
-async def inner(s, request, p):
+def inner(s, request, p):
     ldb.set_setting("webmin_user", "x")
     ldb.db_conn = locked
     return {"status": "ok"}

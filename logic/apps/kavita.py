@@ -64,6 +64,7 @@ from typing import Any, Optional
 import httpx
 
 from logic.apps._common import (
+    AppClient, pick_named, read_json,
     cache_key, peek_cache, resolve_base_url, resolve_cache_ttl, resolve_credential_target)
 from logic.coerce import as_dict, as_list, safe_int
 
@@ -334,8 +335,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, **_kw)
     if err:
         return err
     try:
-        async with httpx.AsyncClient(verify=False, timeout=10.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=10.0,
+                             follow_redirects=True) as cli:
             token, version = await _authenticate(cli, base, key)
             if not version:
                 version = await _fetch_version(cli, base, token)
@@ -411,8 +412,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
         return cached[1]
     lib_url = base + "/api/Library"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             token, version = await _authenticate(cli, base, api_key)
             r = await cli.get(lib_url, headers=_bearer(token))
             # Admin-only server stats — best-effort (0 fields for a non-admin key).
@@ -678,8 +679,8 @@ async def _libraries_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[kavita] INFO kavita_libraries host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             token, _ = await _authenticate(cli, base, api_key)
             r = await cli.get(base + "/api/Library", headers=_bearer(token))
     except RuntimeError as e:
@@ -739,8 +740,8 @@ async def _recently_added_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[kavita] INFO kavita_recently_added host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             token, _ = await _authenticate(cli, base, api_key)
             r = await cli.post(base + "/api/Series/recently-updated-series",
                                headers=_bearer(token))
@@ -790,8 +791,8 @@ async def _on_deck_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[kavita] INFO kavita_on_deck host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             token, _ = await _authenticate(cli, base, api_key)
             r = await cli.post(base + "/api/Series/on-deck", headers=_bearer(token),
                                params={"pageNumber": 1, "pageSize": 20}, json={})
@@ -851,8 +852,8 @@ async def _most_read_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[kavita] INFO kavita_most_read host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             token, _ = await _authenticate(cli, base, api_key)
             r = await cli.get(base + "/api/Stats/server/stats", headers=_bearer(token))
     except RuntimeError as e:
@@ -905,8 +906,8 @@ async def _search_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[kavita] INFO kavita_search host={host_id} term={term!r} (live search)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             token, _ = await _authenticate(cli, base, api_key)
             r = await cli.get(base + "/api/Search/search", headers=_bearer(token),
                               params={"queryString": term})
@@ -947,8 +948,8 @@ async def _scan_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[kavita] INFO kavita_scan host={host_id} (scan all libraries)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             token, _ = await _authenticate(cli, base, api_key)
             lr = await cli.get(base + "/api/Library", headers=_bearer(token))
             # 204 No Content = no libraries configured — nothing to scan.
@@ -1004,8 +1005,8 @@ async def _refresh_metadata_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[kavita] INFO kavita_refresh_metadata host={host_id} (refresh all libraries)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             token, _ = await _authenticate(cli, base, api_key)
             lr = await cli.get(base + "/api/Library", headers=_bearer(token))
             if lr.status_code == 204:
@@ -1055,27 +1056,19 @@ async def _resolve_library(cli: httpx.AsyncClient, base: str, token: str,
     Telegram path) matched against the configured library list. Returns the tuple,
     or a ready ``{ok, status, detail}`` error dict for the caller to return."""
     n = needle.strip()
-    libs: list = []
-    try:
-        lr = await cli.get(base + "/api/Library", headers=_bearer(token))
-        if lr.status_code == 200:
-            _body = lr.json()
-            libs = _body if isinstance(_body, list) else []
-    except (httpx.HTTPError, OSError, ValueError, TypeError):
-        libs = []
+    libs = read_json(await cli.get(base + "/api/Library", headers=_bearer(token)))
     if n.lower().startswith("lib:"):
         wanted = safe_int(n.split(":", 1)[1])
-        for lib in libs:
+        for lib in as_list(libs):
             if isinstance(lib, dict) and safe_int(lib.get("id")) == wanted:
                 return wanted, str(lib.get("name") or f"library #{wanted}").strip()
         return {"ok": False, "status": 404,
                 "detail": "that library isn't configured on Kavita anymore"}
-    nl = n.lower()
-    for lib in libs:
-        if isinstance(lib, dict) and nl in str(lib.get("name") or "").strip().lower():
-            return safe_int(lib.get("id")), str(lib.get("name") or "").strip()
-    return {"ok": False, "status": 404,
-            "detail": f"no Kavita library matched “{n}”"}
+    library, no_match = pick_named(libs, n, what="Kavita library", loose=True,
+                                   names=lambda row: row.get("name"))
+    if library is None:
+        return no_match or {}
+    return safe_int(library.get("id")), str(library.get("name") or "").strip()
 
 
 async def _scan_library_skill(host_row: dict, chip: dict, *,
@@ -1093,8 +1086,8 @@ async def _scan_library_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[kavita] INFO kavita_scan_library host={host_id} target={needle!r}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             token, _ = await _authenticate(cli, base, api_key)
             target = await _resolve_library(cli, base, token, needle)
             if isinstance(target, dict):  # not-found error dict

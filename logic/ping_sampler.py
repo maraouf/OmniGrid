@@ -367,9 +367,9 @@ def recent_samples(host_id: str, since_ts: int, limit: int = 1000) -> list[dict]
                 "SELECT ts, alive, rtt_ms, rtt_min_ms, rtt_max_ms, loss_pct "
                 "FROM ping_samples "
                 "WHERE host_id=? AND ts >= ? "
-                "ORDER BY ts ASC LIMIT ?",
+                "ORDER BY ts DESC LIMIT ?",
                 (host_id, int(since_ts), int(limit)),
-            ).fetchall()
+            ).fetchall()[::-1]  # newest `limit`, oldest first
     except Exception as e: # noqa: BLE001
         print(f"[ping_sampler] recent_samples({host_id!r}) failed: {e}")
         return []

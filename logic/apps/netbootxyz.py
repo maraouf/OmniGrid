@@ -41,6 +41,7 @@ from typing import Any, Optional
 import httpx
 
 from logic.apps._common import (
+    AppClient,
     cache_key, fetch_gate, peek_cache, resolve_base_url, resolve_cache_ttl)
 from logic.coerce import as_dict, safe_float, safe_int
 
@@ -432,8 +433,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, *,
     if not base:
         return {"ok": False, "detail": "no upstream URL configured", "status": 0}
     try:
-        async with httpx.AsyncClient(verify=False, timeout=12.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=12.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/")
             if not (200 <= r.status_code < 400):
                 return {"ok": False, "detail": f"HTTP {r.status_code}",
@@ -467,8 +468,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
         return hit
     url = base + "/"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(url)
             if not (200 <= r.status_code < 400):
                 print(f"[netbootxyz] error: fetch host={host_id} url={url} returned "
@@ -476,6 +477,9 @@ async def fetch_data(host_row: dict, chip: dict, *,
                       f"netboot.xyz webapp root, e.g. http://host:3000)")
                 raise RuntimeError(f"upstream returned HTTP {r.status_code} for {url}")
             dash = await _probe_dash(cli, base)
+            if dash is None and "netboot" not in (r.text or "").lower():
+                raise RuntimeError("this address answered, but not with the netboot.xyz page; "
+                                   "check that the chip points at its web app")
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         print(f"[netbootxyz] error: fetch host={host_id} url={url} "
               f"failed — {type(e).__name__}: {e}")
@@ -622,8 +626,8 @@ async def _assets_skill(host_row: dict, chip: dict, *,
         # The dashboard probe may not have returned the local list (socket.io
         # timing / older webapp) — say so rather than imply nothing's downloaded.
         if not data.get("has_local"):
-            return {"ok": True, "status": 200,
-                    "detail": "🥾 Couldn't read the local boot-asset list from "
+            return {"ok": False, "status": 502,
+                    "detail": "Couldn't read the local boot-asset list from "
                               "netboot.xyz (the dashboard probe didn't return it — "
                               "try again in a moment)."}
         return {"ok": True, "status": 200,
@@ -671,8 +675,8 @@ async def _update_menu_skill(host_row: dict, chip: dict, *,
     packet = f'42["update",{json.dumps(latest)}]' if latest else '42["update"]'
     print(f"[netbootxyz] INFO netbootxyz_update_menu host={host_id} target={latest or '(latest)'}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             accepted, ack = await _emit_action(cli, base, packet, _UPDATE_ACK_EVENTS)
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0,
@@ -716,8 +720,8 @@ async def _clear_untracked_skill(host_row: dict, chip: dict, *,
     except (ValueError, RuntimeError) as e:
         return {"ok": False, "status": 0, "detail": str(e)}
     if not data.get("has_local"):
-        return {"ok": True, "status": 200,
-                "detail": "🥾 Couldn't read the local boot-asset list (the "
+        return {"ok": False, "status": 502,
+                "detail": "Couldn't read the local boot-asset list (the "
                           "dashboard probe didn't return it — try again in a "
                           "moment)."}
     untracked = [str(u.get("name") or "").strip()
@@ -729,8 +733,8 @@ async def _clear_untracked_skill(host_row: dict, chip: dict, *,
     before = len(untracked)
     packet = '42["deletelocal",' + json.dumps(untracked) + ']'
     try:
-        async with httpx.AsyncClient(verify=False, timeout=30.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=30.0,
+                             follow_redirects=True) as cli:
             await _emit_action(cli, base, packet, _DELETE_ACK_EVENTS)
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0,
@@ -738,15 +742,20 @@ async def _clear_untracked_skill(host_row: dict, chip: dict, *,
     # Honest confirmation — re-probe and count how many targeted files are gone
     # (the deletelocal handler unlinks asynchronously; _emit_action already gave
     # the server a poll window).
-    removed = before
+    removed: Optional[int] = None
     try:
         after = await fetch_data(host_row, chip, host_id=str(host_id or ""),
                                  service_idx=int(service_idx or 0), force=True)
-        still = {str(u.get("name") or "").strip()
-                 for u in (after.get("untracked") or []) if isinstance(u, dict)}
-        removed = sum(1 for u in untracked if u not in still)
-    except (ValueError, RuntimeError):
-        pass  # keep the optimistic 'before' count when the re-probe fails
+        if after.get("has_local"):
+            still = {str(u.get("name") or "").strip()
+                     for u in (after.get("untracked") or []) if isinstance(u, dict)}
+            removed = sum(1 for u in untracked if u not in still)
+    except (ValueError, RuntimeError) as e:
+        print(f"[netbootxyz] warning: re-read after clearing failed host={host_id} - {e}")
+    if removed is None:
+        return {"ok": False, "status": 502,
+                "detail": f"Asked netboot.xyz to delete {before} untracked boot asset(s), but "
+                          "the list couldn't be read again to check. Look at it in a moment."}
     if removed > 0:
         return {"ok": True, "status": 200, "removed": removed,
                 "detail": f"🧹 Cleared {removed} untracked boot asset(s) from "

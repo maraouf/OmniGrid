@@ -68,7 +68,7 @@ from typing import Any, Optional
 import httpx
 
 from logic.apps import _servarr
-from logic.apps._common import cache_key, fetch_gate, peek_cache, resolve_cache_ttl
+from logic.apps._common import AppClient, cache_key, fetch_gate, peek_cache, resolve_cache_ttl
 from logic.coerce import as_list, safe_int
 
 # Servarr-family shared helpers (logic/apps/_servarr.py) bound to Prowlarr's
@@ -389,8 +389,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
         return hit
     indexer_url = base + "/api/v1/indexer"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(indexer_url, headers=_headers(api_key))
             apps_synced = 0
             apps_names: list[str] = []
@@ -461,6 +461,7 @@ async def fetch_data(host_row: dict, chip: dict, *,
         "indexers_enabled": enabled,
         "apps_synced": safe_int(apps_synced),
         "apps_names": apps_names,
+        "stats_read": bool(stats),
         "queries": safe_int(queries),
         "grabs": safe_int(grabs),
         "failed_queries": safe_int(stats.get("failed")),
@@ -664,8 +665,8 @@ async def _indexers_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[prowlarr] INFO prowlarr_indexers host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/api/v1/indexer", headers=_headers(api_key))
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0, "detail": f"indexer fetch failed: {type(e).__name__}: {e}"}
@@ -807,8 +808,8 @@ async def _toggle_indexer_skill(host_row: dict, chip: dict, *,
     if err:
         return err
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             idx, ierr = await _resolve_configured_indexer(cli, base, api_key, name)
             if ierr is not None:
                 return ierr
@@ -850,8 +851,8 @@ async def _test_indexer_skill(host_row: dict, chip: dict, *,
     if err:
         return err
     try:
-        async with httpx.AsyncClient(verify=False, timeout=30.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=30.0,
+                             follow_redirects=True) as cli:
             idx, ierr = await _resolve_configured_indexer(cli, base, api_key, name)
             if ierr is not None:
                 return ierr
@@ -936,8 +937,8 @@ async def _test_all_indexers_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[prowlarr] INFO prowlarr_test_all_indexers host={host_id} (per-indexer sweep)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             items, gerr = await _get_configured_indexers(cli, base, api_key)
             if gerr is not None:
                 return gerr
@@ -1032,8 +1033,8 @@ async def _search_skill(host_row: dict, chip: dict, *,
     print(f"[prowlarr] INFO prowlarr_search host={host_id} term={term!r} (live search)")
     try:
         # Manual searches fan out to every indexer, so allow a generous budget.
-        async with httpx.AsyncClient(verify=False, timeout=30.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=30.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/api/v1/search", headers=_headers(api_key),
                               params={"query": term, "type": "search"})
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
@@ -1225,8 +1226,8 @@ async def _available_indexers_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[prowlarr] INFO prowlarr_available_indexers host={host_id} term={term!r} (schema fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/api/v1/indexer/schema", headers=_headers(api_key))
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0, "detail": f"schema fetch failed: {type(e).__name__}: {e}"}
@@ -1338,8 +1339,8 @@ async def _add_indexer_skill(host_row: dict, chip: dict, *,
     print(f"[prowlarr] INFO prowlarr_add_indexer host={host_id} name={name!r} "
           f"flaresolverr={want_flare} (live write)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=30.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=30.0,
+                             follow_redirects=True) as cli:
             # 1) Resolve the indexer definition (the schema) by name.
             defs, schema_err = await _fetch_indexer_schema(cli, base, api_key)
             if schema_err is not None:
@@ -1716,8 +1717,8 @@ async def _bulk_add_indexers_skill(host_row: dict, chip: dict, *,
     print(f"[prowlarr] INFO prowlarr_add_indexers_bulk host={host_id} term={term!r} "
           f"privacy={privacy!r} lang={want_lang!r} all={all_mode} (live BULK write)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             defs, schema_err = await _fetch_indexer_schema(cli, base, api_key)
             if schema_err is not None:
                 return schema_err
@@ -1791,8 +1792,8 @@ async def _bulk_add_indexers_skill(host_row: dict, chip: dict, *,
     added_ids = {safe_int(r.get("id")) for r in added if safe_int(r.get("id"))}
     if flare_tag_ids and added_ids:
         try:
-            async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                         follow_redirects=True) as fcli:
+            async with AppClient(verify=False, timeout=20.0,
+                                 follow_redirects=True) as fcli:
                 fix = await _apply_flaresolverr_tags(fcli, base, api_key,
                                                      flare_tag_ids, only_ids=added_ids)
             flare_tagged = fix.get("tagged") or []
@@ -1862,8 +1863,8 @@ async def _fix_flaresolverr_skill(host_row: dict, chip: dict, *,
     try:
         # client timeout > the in-loop budget so the budget (not the socket) is
         # what bounds us; both are well under the reverse-proxy read window.
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             flare_tag_ids, flare_note = await _flaresolverr_tag_ids(cli, base, api_key)
             if not flare_tag_ids:
                 return {"ok": False, "status": 0,

@@ -47,6 +47,7 @@ from logic.settings_keys import (
     ai_provider_base_url_key,
     ai_provider_model_key,
 )
+from logic.writes import run_write
 
 
 # Listener helpers are accessed via lazy attribute lookup so this
@@ -94,6 +95,21 @@ def _busy_note(op_type: str, host_id: str) -> str:
     return f"\n\n⏳ {_listener()._escape(str(OpConflict(running)))}" if running else ""
 
 
+def _may_destroy(msg: dict) -> bool:
+    """May this message set off something destructive without a typed confirm?"""
+    tl = _listener()
+    return tl._allow_destructive() and not tl._sent_long_ago(msg)
+
+
+def _one_host_note(hosts: list) -> str:
+    """Say which of the hosts the assistant named were left alone: a destructive
+    action takes one host per message."""
+    if len(hosts) < 2:
+        return ""
+    left = ", ".join(f"<code>{_listener()._escape(h)}</code>" for h in hosts[1:])
+    return f"\n<i>One host per message: nothing was done to {left}.</i>"
+
+
 def _strip_ai_directives(text: str) -> str:
     """Remove every AI-palette directive line from `text` and collapse
     excess whitespace. Returns the conversational body only."""
@@ -116,6 +132,7 @@ def _strip_ai_directives(text: str) -> str:
 # Named capture groups (operator lint preference — no anonymous
 # `(...)` groups) + drop the redundant `\*` escape inside the
 # `[*-]` character class (literal `*` doesn't need escaping there).
+_BR_TAG = _re.compile(r"<br\s*/?>", _re.IGNORECASE)
 _MD_FENCE = _re.compile(r"```(?:[a-zA-Z0-9_-]*)?\s*\n?(?P<inner>.*?)```", flags=_re.DOTALL)
 _MD_INLINE_CODE = _re.compile(r"(?<!`)`(?P<inner>[^`\n]+?)`(?!`)")
 _MD_BOLD_STAR = _re.compile(r"\*\*(?P<inner>[^\s*][^*\n]*?[^\s*]|\S)\*\*")
@@ -159,7 +176,7 @@ _MD_LIST_BULLET = _re.compile(r"^(?P<indent>\s*)[*-]\s+", flags=_re.MULTILINE)
 # `<a href="..." target="_blank" onclick="...">` reduces to a
 # Telegram-acceptable shape.
 _TELEGRAM_OK_TAG = _re.compile(
-    r"</?(?:b|strong|i|em|u|ins|s|strike|del|code|pre|tg-spoiler|br|a)\b[^>]*>",
+    r"</?(?:b|strong|i|em|u|ins|s|strike|del|code|pre|tg-spoiler|a)\b[^>]*>",
     flags=_re.IGNORECASE,
 )
 
@@ -371,6 +388,8 @@ def _markdown_to_telegram_html(text: str) -> str:
     """
     if not text:
         return text
+    # Telegram has no line-break tag and refuses a message that carries one.
+    text = _BR_TAG.sub("\n", text)
     # Fences first so the inline-code pass doesn't double-process.
     text = _MD_FENCE.sub(lambda m: f"<code>{m.group('inner').strip()}</code>", text)
     text = _MD_INLINE_CODE.sub(r"<code>\g<inner></code>", text)
@@ -613,7 +632,7 @@ async def _build_telegram_ai_context(username: Optional[str] = None) -> dict:
         from logic.schedules import scheduler_tz_state
         tz_state = scheduler_tz_state() or {}
         resolved_tz_name = tz_state.get("resolved") or "UTC"
-        now_utc = datetime.now(timezone.utc)
+        now_utc = now_local = datetime.now(timezone.utc)
         try:
             from zoneinfo import ZoneInfo
             now_local = now_utc.astimezone(ZoneInfo(resolved_tz_name))
@@ -632,7 +651,7 @@ async def _build_telegram_ai_context(username: Optional[str] = None) -> dict:
             "local_iso": local_iso,
             "timezone": resolved_tz_name,
             "utc_offset": offset_str,
-            "weekday": now_utc.strftime("%A"),
+            "weekday": now_local.strftime("%A"),
         }
     # noinspection PyBroadException
     except Exception as e: # noqa: BLE001
@@ -788,7 +807,7 @@ async def _build_telegram_ai_context(username: Optional[str] = None) -> dict:
         ctx["items_summary"] = {
             "total": len(items),
             "updatable_total": len(updatable),
-            "running_total": sum(1 for i in items if i.get("status") == "running"),
+            "running_total": sum(1 for i in items if i.get("state") == "running"),
             "removable_total": len(removables),
         }
     # noinspection PyBroadException
@@ -1532,6 +1551,8 @@ async def _ai_reply(
     # noinspection PyProtectedMember,PyUnresolvedReferences
     # `_listener()._ai` access is intentional — see the `_listener()`
     # shim docstring at the top of this file.
+    asked: list = []  # every answer behind this reply, for the token count
+
     def _record_call(ok: bool, raw_result: dict | None, answer_text: str) -> None:
         if ok:
             _remember(chat_id, text, answer_text)
@@ -1544,7 +1565,7 @@ async def _ai_reply(
                 kind="telegram",
                 ok=ok,
                 response_time_ms=int((raw_result or {}).get("response_time_ms") or 0),
-                tokens=(raw_result or {}).get("tokens"),
+                tokens=ai.spent_tokens(asked),
                 error_detail=(None if ok else ((raw_result or {}).get("detail") or "")),
                 history_actor=omnigrid_username or "telegram",
                 history_events={
@@ -1577,16 +1598,17 @@ async def _ai_reply(
     except (asyncio.CancelledError, KeyboardInterrupt):
         raise
     except Exception as e: # noqa: BLE001
-        _record_call(False, {"detail": str(e)}, "")
+        await run_write(_record_call, False, {"detail": str(e)}, "")
         await _deliver(f"❌ AI call failed: <code>{_listener()._escape(str(e))}</code>")
         return
     if not isinstance(result, dict) or not result.get("ok"):
         detail = (result or {}).get("detail") if isinstance(result, dict) else "no response"
-        _record_call(False, result if isinstance(result, dict) else None, "")
+        await run_write(_record_call, False, result if isinstance(result, dict) else None, "")
         await _deliver(
             f"❌ AI provider error: <code>{_listener()._escape(str(detail))}</code>"
         )
         return
+    asked.append(result)
     raw_text = (result.get("text") or "").strip()
     # A reply that only promises a lookup and carries no TOOL:/ACTION: line has
     # run nothing. Ask once more, naming the miss, rather than ship the promise.
@@ -1608,6 +1630,7 @@ async def _ai_reply(
                 base_url=base_url,
                 max_tokens=max_toks,
             )
+            asked.append(_nudged)
             if isinstance(_nudged, dict) and _nudged.get("ok") and (_nudged.get("text") or "").strip():
                 result = _nudged
                 raw_text = (_nudged.get("text") or "").strip()
@@ -1629,20 +1652,15 @@ async def _ai_reply(
     try:
         tool_calls, _first_cleaned = ai.parse_palette_tool_calls(raw_text)
     except (ValueError, TypeError):
-        tool_calls = []
+        tool_calls, _first_cleaned = [], raw_text
     # The web assistant is admin-only. A read-only account may chat here, but
     # nothing it asks for runs a tool or an action.
     is_admin = _listener().is_admin_username(omnigrid_username)
     if not is_admin:
         tool_calls = []
     if tool_calls and isinstance(ctx, dict):
-        try:
-            from logic.db import get_setting_bool as _get_setting_bool
-            _allow_destructive = _get_setting_bool(Settings.TELEGRAM_ALLOW_DESTRUCTIVE)
-        except (ImportError, RuntimeError, ValueError, TypeError):
-            _allow_destructive = False
         ctx["actor"] = omnigrid_username or "telegram"
-        if _allow_destructive:
+        if _may_destroy(msg):
             ctx["_tool_confirm_granted"] = True
         tool_results = ctx.get("tool_results") or {}
         for _call in tool_calls:
@@ -1676,15 +1694,20 @@ async def _ai_reply(
                 base_url=base_url,
                 max_tokens=max_toks,
             )
+            asked.append(_result2)
             if isinstance(_result2, dict) and _result2.get("ok"):
                 result = _result2
                 raw_text = (_result2.get("text") or "").strip()
+            else:
+                raise RuntimeError(str((_result2 or {}).get("detail") or "no answer"))
         except (asyncio.CancelledError, KeyboardInterrupt):
             raise
         # noinspection PyBroadException
         except Exception as _e2: # noqa: BLE001
-            # The first-round reply already succeeded; a second-round failure
-            # must never sink it — log + fall back to the first-round text.
+            # The first reply only says it is looking: keep it, and say that the
+            # answer never came.
+            raw_text = (_first_cleaned + "\n\n⚠️ The lookup ran, but the AI service "
+                        f"didn't answer after it ({str(_e2)[:200]}). Ask again.").strip()
             print(f"[telegram_ai] second-round tool dispatch failed: {type(_e2).__name__}: {_e2}")
     # ------------------------------------------------------------------
     # AI-directive dispatch — Telegram side.
@@ -1720,7 +1743,9 @@ async def _ai_reply(
             actions = []
             action_outcome_line = f"\n\n{_listener()._ADMIN_ONLY_REPLY}"
         action_data, _ = ai.parse_palette_action_data(raw_text)
+        # The model may use another spelling of an action ("reboot_switch").
         from logic import ai_actions as _ai_actions
+        actions = [getattr(_ai_actions.action_for(x), "id", "") or x for x in actions]
         if "send_notification" in actions and isinstance(action_data, dict):
             medium = (action_data.get("medium") or "").strip().lower()
             note_body = (action_data.get("body") or "").strip()
@@ -1768,11 +1793,7 @@ async def _ai_reply(
                  if isinstance(h, dict) and str(h.get("id") or "") == rb_host),
                 None,
             )
-            try:
-                from logic.db import get_setting_bool as _gsb
-                _rb_allowed = _gsb(Settings.TELEGRAM_ALLOW_DESTRUCTIVE)
-            except (ImportError, RuntimeError, ValueError, TypeError):
-                _rb_allowed = False
+            _rb_allowed = _may_destroy(msg)
             if matched is None:
                 action_outcome_line = (
                     "\n\n⚠️ <i>Couldn't reboot — no curated host matched "
@@ -1789,7 +1810,7 @@ async def _ai_reply(
                 _label = str(matched.get("label") or rb_host)
                 from logic import ssh as _ssh
                 rb_result = await _ssh.reboot_host(rb_host, _hosts_cfg, timeout=15.0)
-                _ssh.write_reboot_audit(
+                await run_write(_ssh.write_reboot_audit,
                     rb_host, _label, rb_result,
                     f"telegram-ai:{omnigrid_username}" if omnigrid_username else "telegram-ai",
                 )
@@ -1806,6 +1827,7 @@ async def _ai_reply(
                     )
                     if _tail:
                         action_outcome_line += f"\n<pre>{_listener()._escape(_tail)}</pre>"
+                action_outcome_line += _one_host_note(_rb_hosts)
         elif "osupdate_host" in actions:
             # OS package-update a WHOLE host over SSH from free-text AI — the
             # Telegram-AI twin of the web osupdate_host action + the /osupdate
@@ -1827,11 +1849,7 @@ async def _ai_reply(
                  if isinstance(h, dict) and str(h.get("id") or "") == up_host),
                 None,
             )
-            try:
-                from logic.db import get_setting_bool as _gsb
-                _up_allowed = _gsb(Settings.TELEGRAM_ALLOW_DESTRUCTIVE)
-            except (ImportError, RuntimeError, ValueError, TypeError):
-                _up_allowed = False
+            _up_allowed = _may_destroy(msg)
             if matched is None:
                 action_outcome_line = (
                     "\n\n⚠️ <i>Couldn't update — no curated host matched "
@@ -1865,6 +1883,7 @@ async def _ai_reply(
                 action_outcome_line = (
                     f"\n\n⏳ OS update started on <b>{_listener()._escape(_label)}</b>"
                     f"{_extra_html} — I'll notify you when it finishes."
+                    f"{_one_host_note(_up_hosts)}"
                 )
         elif "bounce_interface" in actions:
             # Bounce a switch port from free-text ("bounce gi37 on switch52").
@@ -1895,11 +1914,7 @@ async def _ai_reply(
                  if isinstance(h, dict) and str(h.get("id") or "") == bi_host),
                 None,
             )
-            try:
-                from logic.db import get_setting_bool as _gsb
-                _bi_allowed = _gsb(Settings.TELEGRAM_ALLOW_DESTRUCTIVE)
-            except (ImportError, RuntimeError, ValueError, TypeError):
-                _bi_allowed = False
+            _bi_allowed = _may_destroy(msg)
             if matched is None:
                 action_outcome_line = (
                     "\n\n⚠️ <i>Couldn't bounce — no curated host matched "
@@ -1936,7 +1951,7 @@ async def _ai_reply(
                 action_outcome_line = (
                     f"\n\n⏳ Bouncing <code>{_listener()._escape(bi_iface)}</code> on "
                     f"<b>{_listener()._escape(_label)}</b> — down {int(bi_secs)}s, "
-                    "I'll notify you when it's back."
+                    f"I'll notify you when it's back.{_one_host_note(_bi_hosts)}"
                 )
         elif "resume_host_sampling" in actions:
             # Resume auto-paused sampling for ONE host (optionally one provider)
@@ -1966,12 +1981,17 @@ async def _ai_reply(
                 )
             else:
                 _label = str(matched.get("label") or rs_host)
-                rs_result = _host_resume.resume(
+                rs_result = await run_write(_host_resume.resume,
                     rs_host, rs_provider,
                     actor=(f"telegram-ai:{omnigrid_username}"
                            if omnigrid_username else "telegram-ai"),
                 )
-                if rs_result.get("ok"):
+                if rs_result.get("ok") and not rs_result.get("cleared"):
+                    action_outcome_line = (
+                        "\n\nℹ️ Nothing to resume: sampling on "
+                        f"<b>{_listener()._escape(_label)}</b> wasn't paused."
+                    )
+                elif rs_result.get("ok"):
                     _scope = (f"<code>{_listener()._escape(rs_provider)}</code> sampling"
                               if rs_provider else "sampling")
                     action_outcome_line = (
@@ -1984,8 +2004,7 @@ async def _ai_reply(
                         f"\n\n❌ Resume failed for <b>{_listener()._escape(_label)}</b>: "
                         f"<code>{_listener()._escape(rs_result.get('error') or 'unknown error')}</code>"
                     )
-        elif any(getattr(_ai_actions.action_for(x), "id", "") == "hosts_bulk_resume"
-                 for x in actions):
+        elif "hosts_bulk_resume" in actions:
             # "Resume all paused hosts" — the Telegram-AI twin of the web
             # hosts_bulk_resume action. Telegram has no host selection, so
             # the target is always every paused curated host. NOT destructive
@@ -1995,7 +2014,7 @@ async def _ai_reply(
                 str(h.get("id", "")) for h in _listener()._load_hosts_config()
                 if isinstance(h, dict) and h.get("id")
             }
-            br_result = _host_resume.resume_all_paused(
+            br_result = await run_write(_host_resume.resume_all_paused,
                 _curated_ids,
                 actor=(f"telegram-ai:{omnigrid_username}"
                        if omnigrid_username else "telegram-ai"),
@@ -2053,14 +2072,7 @@ async def _ai_reply(
             # chip, so there's no mid-reply confirm to fall back to.
             _sk_destructive = bool(slug and sk_id
                                    and skill_is_destructive(slug, sk_id))
-            if _sk_destructive:
-                try:
-                    from logic.db import get_setting_bool as _gsb
-                    _sk_allowed = _gsb(Settings.TELEGRAM_ALLOW_DESTRUCTIVE)
-                except (ImportError, RuntimeError, ValueError, TypeError):
-                    _sk_allowed = False
-            else:
-                _sk_allowed = True
+            _sk_allowed = not _sk_destructive or _may_destroy(msg)
             if not (sk_host and sk_id and sk_idx >= 0 and isinstance(chip, dict) and slug):
                 print(f"[app_skill] warning: telegram skill skipped — unresolved app "
                       f"instance (host={sk_host!r} svc_idx={sk_idx} skill={sk_id!r} "
@@ -2165,25 +2177,35 @@ async def _ai_reply(
                         )
                 except Exception:  # noqa: BLE001
                     pass
+        elif actions:
+            # The model's own sentence already says it did something.
+            action_outcome_line = (
+                "\n\n⚠️ <b>Nothing was changed.</b> That can't be done from this chat: "
+                "use the matching command in /help, or the web app."
+            )
     # noinspection PyBroadException
     except Exception as _act_err:  # noqa: BLE001
         print(f"[telegram_listener] ai action dispatch failed: {_act_err}")
+        action_outcome_line += (
+            f"\n\n❌ That did not finish: "
+            f"<code>{_listener()._escape(str(_act_err) or type(_act_err).__name__)}</code>"
+        )
     # ------------------------------------------------------------------
 
     clean = _strip_ai_directives(raw_text)
-    if not clean:
-        _record_call(True, result, "")
+    if not clean and not action_outcome_line:
+        await run_write(_record_call, True, result, "")
         await _deliver("<i>(empty AI response)</i>")
         return
     # Append the action-outcome line (if any) to the conversational
     # reply so the operator sees BOTH the AI's natural-language framing
     # AND the actual dispatch result in one bubble.
-    if action_outcome_line:
-        clean += action_outcome_line
+    prose = clean
+    clean = (clean + action_outcome_line).strip()
     # Record BEFORE truncation so the persisted answer matches what
     # the model actually returned (truncation is purely a Telegram
     # wire-limit accommodation, not the canonical record).
-    _record_call(True, result, clean)
+    await run_write(_record_call, True, result, clean)
     # Pre-truncate the RAW text BEFORE the Markdown→HTML conversion.
     # Order rationale: the converter inflates the string by ~30-50% in
     # code-heavy responses (`**bold**` → `<b>bold</b>` adds 5 chars per
@@ -2195,8 +2217,9 @@ async def _ai_reply(
     # at a generous raw-char budget gives the converter the headroom
     # to grow safely and the safer cut point (raw text has no tags).
     raw_max_chars = 2800  # raw budget — leaves ~1300 chars for tag inflation
-    if len(clean) > raw_max_chars:
-        clean = clean[:raw_max_chars].rstrip() + "\n\n…(truncated)"
+    if len(prose) > raw_max_chars:
+        # Only the model's words are cut, never what the action came to.
+        clean = prose[:raw_max_chars].rstrip() + "\n\n…(truncated)" + action_outcome_line
     # Defence-in-depth Markdown→HTML rescue. The Telegram-surface
     # system prompt tells the AI to use HTML tags, but models
     # occasionally leak `**bold**` / `## Header` / `` `code` `` /
@@ -2213,7 +2236,7 @@ async def _ai_reply(
     # boundary AND closes any open tags so the marker bubble stays
     # well-formed if it does.
     max_chars = 3800  # leave headroom for HTML overhead
-    if len(clean) > max_chars:
+    if len(clean) > max_chars and not action_outcome_line:
         clean = _truncate_telegram_html(clean, max_chars) + "\n\n<i>…(truncated)</i>"
     # Telegram-safe escape preserves the AI's intentional HTML tags
     # (the system prompt instructs HTML, and the Markdown converter

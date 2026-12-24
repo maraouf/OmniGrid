@@ -53,6 +53,7 @@ from typing import Any, Optional
 import httpx
 
 from logic.apps._common import (
+    AppClient, pick_named, read_json,
     cache_key, fetch_gate, peek_cache, resolve_base_url, resolve_cache_ttl,
     resolve_userpass)
 from logic.coerce import as_dict, as_list, safe_int
@@ -185,21 +186,16 @@ async def _get_token(cli: "httpx.AsyncClient", base: str, email: str,
     ``POST /api/tokens``. When the NPM user has 2FA enabled the first call
     returns ``{requires_2fa, challenge_token}`` instead of a token; complete it
     by generating the current TOTP code from ``totp_secret`` and POSTing
-    ``/api/tokens/2fa {challenge_token, code}``. Returns '' on any failure
-    (bad creds / unreachable / 2FA required but no secret / wrong code)."""
-    try:
-        r = await cli.post(base + "/api/tokens",
-                           json={"identity": email, "secret": password},
-                           headers={"Content-Type": "application/json",
-                                    "Accept": "application/json"})
-    except (httpx.HTTPError, OSError):
+    ``/api/tokens/2fa {challenge_token, code}``. Returns '' when NPM refused
+    (bad creds / 2FA required but no secret / wrong code). An unreachable or
+    failing NPM raises: that is not a wrong password."""
+    r = await cli.post(base + "/api/tokens",
+                       json={"identity": email, "secret": password},
+                       headers={"Content-Type": "application/json",
+                                "Accept": "application/json"})
+    if r.status_code in (400, 401, 403):
         return ""
-    if r.status_code != 200:
-        return ""
-    try:
-        body = as_dict(r.json())
-    except (ValueError, TypeError):
-        return ""
+    body = as_dict(read_json(r))
     token = str(body.get("token") or "")
     if token:
         return token
@@ -208,20 +204,14 @@ async def _get_token(cli: "httpx.AsyncClient", base: str, email: str,
         code = _totp_now(totp_secret)
         if not code:
             return ""
-        try:
-            r2 = await cli.post(base + "/api/tokens/2fa",
-                                json={"challenge_token": str(body.get("challenge_token", "")),
-                                      "code": code},
-                                headers={"Content-Type": "application/json",
-                                         "Accept": "application/json"})
-        except (httpx.HTTPError, OSError):
+        r2 = await cli.post(base + "/api/tokens/2fa",
+                            json={"challenge_token": str(body.get("challenge_token", "")),
+                                  "code": code},
+                            headers={"Content-Type": "application/json",
+                                     "Accept": "application/json"})
+        if r2.status_code in (400, 401, 403):
             return ""
-        if r2.status_code != 200:
-            return ""
-        try:
-            return str(as_dict(r2.json()).get("token") or "")
-        except (ValueError, TypeError):
-            return ""
+        return str(as_dict(read_json(r2)).get("token") or "")
     return ""
 
 
@@ -319,8 +309,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, *,
     # stored chip value.
     verify = bool(pay.get("verify_tls")) if "verify_tls" in pay else _verify(chip)
     try:
-        async with httpx.AsyncClient(verify=verify, timeout=10.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=verify, timeout=10.0,
+                             follow_redirects=True) as cli:
             r = await cli.post(base + "/api/tokens",
                                json={"identity": email, "secret": password},
                                headers={"Content-Type": "application/json",
@@ -404,8 +394,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
         return hit
     totp_secret = str(chip.get("totp_secret") or "")
     try:
-        async with httpx.AsyncClient(verify=_verify(chip), timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=_verify(chip), timeout=20.0,
+                             follow_redirects=True) as cli:
             token = await _get_token(cli, base, email, password, totp_secret)
             if not token:
                 raise RuntimeError(
@@ -658,13 +648,13 @@ async def _proxy_hosts_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[npm] INFO npm_proxy_hosts host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=_verify(chip), timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=_verify(chip), timeout=20.0,
+                             follow_redirects=True) as cli:
             token = await _get_token(cli, base, email, password, str(chip.get("totp_secret") or ""))
             if not token:
                 return {"ok": False, "status": 401,
                         "detail": "auth failed (check the NPM email + password)"}
-            hosts = await _get(cli, base + "/api/nginx/proxy-hosts", token)
+            hosts = read_json(await cli.get(base + "/api/nginx/proxy-hosts", headers=_hdr(token)))
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0, "detail": f"fetch failed: {type(e).__name__}: {e}"}
     hosts_l = [h for h in as_list(hosts) if isinstance(h, dict)]
@@ -702,13 +692,13 @@ async def _expiring_certs_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[npm] INFO npm_expiring_certs host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=_verify(chip), timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=_verify(chip), timeout=20.0,
+                             follow_redirects=True) as cli:
             token = await _get_token(cli, base, email, password, str(chip.get("totp_secret") or ""))
             if not token:
                 return {"ok": False, "status": 401,
                         "detail": "auth failed (check the NPM email + password)"}
-            certs = await _get(cli, base + "/api/nginx/certificates", token)
+            certs = read_json(await cli.get(base + "/api/nginx/certificates", headers=_hdr(token)))
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0, "detail": f"fetch failed: {type(e).__name__}: {e}"}
     certs_l = [c for c in as_list(certs) if isinstance(c, dict)]
@@ -768,33 +758,21 @@ async def _toggle_host_skill(host_row: dict, chip: dict, *,
     email, password, base, err = _resolve_skill_target(host_row, chip)
     if err:
         return err
-    needle_l = needle.lower()
     verb = "enable" if enable else "disable"
     print(f"[npm] INFO npm_{verb}_host host={host_id} target={needle!r}")
     try:
-        async with httpx.AsyncClient(verify=_verify(chip), timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=_verify(chip), timeout=20.0,
+                             follow_redirects=True) as cli:
             token = await _get_token(cli, base, email, password, str(chip.get("totp_secret") or ""))
             if not token:
                 return {"ok": False, "status": 401,
                         "detail": "auth failed (check the NPM email + password)"}
-            hosts = await _get(cli, base + "/api/nginx/proxy-hosts", token)
-            match_id = 0
-            match_dom = ""
-            for h in as_list(hosts):
-                if not isinstance(h, dict):
-                    continue
-                doms = [str(d).strip().lower() for d in as_list(h.get("domain_names")) if d]
-                if needle_l in doms:
-                    match_id, match_dom = safe_int(h.get("id")), needle
-                    break
-                if not match_id:
-                    hit = next((d for d in doms if needle_l in d), "")
-                    if hit:
-                        match_id, match_dom = safe_int(h.get("id")), hit
-            if not match_id:
-                return {"ok": False, "status": 404,
-                        "detail": f"no proxy host matched \"{needle}\""}
+            hosts = read_json(await cli.get(base + "/api/nginx/proxy-hosts", headers=_hdr(token)))
+            found, no_match = pick_named(hosts, needle, what="proxy host", literal=True,
+                                         names=lambda h: as_list(h.get("domain_names")))
+            if found is None:
+                return no_match
+            match_id, match_dom = safe_int(found.get("id")), needle
             ar = await cli.post(
                 base + f"/api/nginx/proxy-hosts/{match_id}/{verb}",
                 headers=_hdr(token))
@@ -841,33 +819,21 @@ async def _renew_cert_skill(host_row: dict, chip: dict, *,
     email, password, base, err = _resolve_skill_target(host_row, chip)
     if err:
         return err
-    nl = needle.lower()
-    want_id = safe_int(needle) if needle.isdigit() else 0
     print(f"[npm] INFO npm_renew_cert host={host_id} target={needle!r}")
     try:
-        async with httpx.AsyncClient(verify=_verify(chip), timeout=30.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=_verify(chip), timeout=30.0,
+                             follow_redirects=True) as cli:
             token = await _get_token(cli, base, email, password, str(chip.get("totp_secret") or ""))
             if not token:
                 return {"ok": False, "status": 401,
                         "detail": "auth failed (check the NPM email + password)"}
-            certs = await _get(cli, base + "/api/nginx/certificates", token)
-            target = None
-            for c in as_list(certs):
-                if not isinstance(c, dict):
-                    continue
-                if want_id and safe_int(c.get("id")) == want_id:
-                    target = c
-                    break
-                if not want_id:
-                    label = _cert_label(c).lower()
-                    doms = [str(d).strip().lower() for d in as_list(c.get("domain_names")) if d]
-                    if nl in label or any(nl in d for d in doms):
-                        target = c
-                        break
+            certs = read_json(await cli.get(base + "/api/nginx/certificates", headers=_hdr(token)))
+            target, no_match = pick_named(
+                certs, needle, what="certificate", literal=True, loose=True,
+                names=lambda c: [_cert_label(c), *as_list(c.get("domain_names"))],
+                ids=lambda c: c.get("id"))
             if target is None:
-                return {"ok": False, "status": 404,
-                        "detail": f"no certificate matched \"{needle}\""}
+                return no_match
             label = _cert_label(target)
             if str(target.get("provider") or "").strip().lower() != "letsencrypt":
                 return {"ok": False, "status": 400,
@@ -894,13 +860,13 @@ async def _renew_expiring_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[npm] INFO npm_renew_expiring host={host_id}")
     try:
-        async with httpx.AsyncClient(verify=_verify(chip), timeout=60.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=_verify(chip), timeout=60.0,
+                             follow_redirects=True) as cli:
             token = await _get_token(cli, base, email, password, str(chip.get("totp_secret") or ""))
             if not token:
                 return {"ok": False, "status": 401,
                         "detail": "auth failed (check the NPM email + password)"}
-            certs = await _get(cli, base + "/api/nginx/certificates", token)
+            certs = read_json(await cli.get(base + "/api/nginx/certificates", headers=_hdr(token)))
             targets: list = []
             skipped_custom = 0
             for c in as_list(certs):
@@ -955,15 +921,17 @@ async def _access_lists_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[npm] INFO npm_access_lists host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=_verify(chip), timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=_verify(chip), timeout=20.0,
+                             follow_redirects=True) as cli:
             token = await _get_token(cli, base, email, password, str(chip.get("totp_secret") or ""))
             if not token:
                 return {"ok": False, "status": 401,
                         "detail": "auth failed (check the NPM email + password)"}
-            acls, hosts = await asyncio.gather(
-                _get(cli, base + "/api/nginx/access-lists?expand=items,clients", token),
+            acl_r, hosts = await asyncio.gather(
+                cli.get(base + "/api/nginx/access-lists?expand=items,clients",
+                        headers=_hdr(token)),
                 _get(cli, base + "/api/nginx/proxy-hosts", token))
+            acls = read_json(acl_r)
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0, "detail": f"fetch failed: {type(e).__name__}: {e}"}
     acl_l = [a for a in as_list(acls) if isinstance(a, dict)]

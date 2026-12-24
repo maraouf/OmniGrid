@@ -31,7 +31,9 @@ from typing import Optional
 
 import httpx
 from logic.external_urls import ExternalURL
+from logic.writes import run_write
 
+from logic.coerce import as_dict
 from logic.db import get_setting_bool
 from logic.settings_keys import Settings
 from logic.tuning import Tunable, tuning_int
@@ -130,7 +132,7 @@ async def fetch(force: bool = False, bypass_gate: bool = False) -> Optional[dict
                 print(f"[public_ip] ifconfig.co HTTP {r.status_code} — negative-cached for {neg_ttl:.0f}s")
                 _cache["neg_until"] = now + neg_ttl
                 return None
-            j = r.json() or {}
+            j = as_dict(r.json())
     except (httpx.HTTPError, ValueError) as e:
         print(f"[public_ip] fetch failed: {e} — negative-cached for {neg_ttl:.0f}s")
         _cache["neg_until"] = now + neg_ttl
@@ -189,7 +191,7 @@ async def fetch(force: bool = False, bypass_gate: bool = False) -> Optional[dict
     try:
         ip_val = (out.get("ip") or "").strip()
         if ip_val:
-            _record_ip_change(int(now), ip_val, out)
+            await run_write(_record_ip_change, int(now), ip_val, out)
     # noinspection PyBroadException
     except Exception as e: # noqa: BLE001
         print(f"[public_ip] history write failed: {e}")

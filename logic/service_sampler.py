@@ -44,6 +44,7 @@ from typing import Optional
 from urllib.parse import urlparse
 
 from logic import tuning
+from logic.http_probe import fetch_status
 from logic.tuning import Tunable as _Tunable
 from logic.db import (
     db_conn,
@@ -292,13 +293,13 @@ async def _probe_http(url: str, expected_status: int, timeout: float) -> dict:
             # /api/v1/info returns 400 — so retry with GET whenever the
             # HEAD status isn't the success/expected one. A HEAD-hostile
             # endpoint that serves GET fine must not read as down.
-            r = await client.head(url)
-            head_ok = (r.status_code == expected_status) if expected_status else (200 <= r.status_code < 500)
+            status = (await client.head(url)).status_code
+            head_ok = (status == expected_status) if expected_status else (200 <= status < 500)
             if not head_ok:
-                r = await client.get(url)
+                status, _page = await fetch_status(client, url, seconds=timeout)
         rtt_ms = int((time.monotonic() - started) * 1000)
         if expected_status:
-            ok = r.status_code == expected_status
+            ok = status == expected_status
         else:
             # `expected_status == 0` means "accept any response" — a probe
             # is a REACHABILITY check, so ANY HTTP answer (2xx, a 3xx
@@ -307,13 +308,13 @@ async def _probe_http(url: str, expected_status: int, timeout: float) -> dict:
             # the service is up. Only a 5xx (server error / dead backend
             # behind a live proxy) counts as down. Operators wanting a
             # stricter health check set an explicit expected_status.
-            ok = 200 <= r.status_code < 500
+            ok = 200 <= status < 500
         if ok:
             return {"alive": True, "rtt_ms": rtt_ms, "error": None}
         return {
             "alive": False,
             "rtt_ms": rtt_ms,
-            "error": f"unexpected status {r.status_code}",
+            "error": f"unexpected status {status}",
         }
     except asyncio.CancelledError:
         raise

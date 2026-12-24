@@ -39,6 +39,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import httpx
 from logic.external_urls import ExternalURL
 
+from logic.coerce import as_dict
 from logic.db import get_setting, get_setting_bool, read_location_setting
 from logic.env_keys import EnvKey, env_get
 from logic.settings_keys import Settings
@@ -230,6 +231,11 @@ def _cached_body_date_stale(body: dict, now: float) -> bool:
         # Couldn't resolve a named zone (tzdata missing) -> don't guess.
         if tz is timezone.utc and tzname and tzname.upper() not in ("UTC", "ETC/UTC"):
             return False
+        # In a northern summer Isha falls after midnight: this day's times are
+        # needed until its last prayer has passed.
+        last = max((r.get("ts") or 0 for r in as_dict(body.get("timings")).values()), default=0)
+        if now < last:
+            return False
         local_today = datetime.fromtimestamp(now, tz).strftime("%Y-%m-%d")
         return cached_date != local_today
     except (TypeError, ValueError, OSError, KeyError):
@@ -321,11 +327,16 @@ def _normalise(j: dict, *, lat: float, lon: float, label: str,
             iso_ymd = f"{parts[2]}-{parts[1]}-{parts[0]}"
 
     timings: dict = {}
+    previous = 0
     for key, src in _TIMING_MAP:
         hhmm = _strip_tz(str(raw_timings.get(src) or ""))
         if not hhmm:
             continue
         ts = _prayer_epoch(iso_ymd, hhmm, tz)
+        if ts is not None:
+            if ts < previous:  # "00:34" after a 22:10 Maghrib is the next morning
+                ts += 86400
+            previous = ts
         timings[key] = {
             "key": key,
             "name": _PRAYER_NAMES.get(key, key.title()),
@@ -469,7 +480,7 @@ async def fetch(lat: float, lon: float, *, label: str = "",
                 headers={"Accept": "application/json"},
             )
             r.raise_for_status()
-            j = r.json() or {}
+            j = as_dict(r.json())
     except (httpx.HTTPError, ValueError) as e:
         _neg_until[key] = now + neg_ttl
         # Some httpx exceptions (timeouts especially) carry an EMPTY str(),

@@ -754,9 +754,9 @@ def recent_samples(host_id: str, since_ts: int, limit: int = 1000) -> list[dict]
                 "tls_expires_in_days, tls_subject, tls_issuer, tls_error, "
                 "dns_resolved, latency_ms, error "
                 "FROM host_http_samples WHERE host_id=? AND ts >= ? "
-                "ORDER BY ts ASC LIMIT ?",
+                "ORDER BY ts DESC LIMIT ?",
                 (host_id, int(since_ts), int(limit)),
-            ).fetchall()
+            ).fetchall()[::-1]  # newest `limit`, oldest first
     except (sqlite3.Error, OSError) as e:
         print(f"[http_probe_sampler] recent_samples({host_id!r}) skipped: {e}")
         return []

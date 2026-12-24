@@ -405,6 +405,14 @@ def headers(agent_target: Optional[str] = None) -> dict[str, str]:
     return h
 
 
+def node_named_on(container: dict) -> str:
+    """The Swarm node a listed container runs on, as Portainer's agent notes it
+    (``Portainer.Agent.NodeName``); "" when it doesn't."""
+    note = container.get("Portainer") if isinstance(container, dict) else None
+    agent = note.get("Agent") if isinstance(note, dict) else None
+    return str(agent.get("NodeName") or "") if isinstance(agent, dict) else ""
+
+
 async def pg(client: httpx.AsyncClient, path: str, agent_target: Optional[str] = None):
     """GET ``PORTAINER_URL + path`` with API-key auth; return parsed JSON.
 

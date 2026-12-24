@@ -40,6 +40,7 @@ Endpoints:
 # FastAPI's Depends() injection). Real bugs OUTSIDE these noise classes are
 # fixed inline.
 from main import *  # noqa: E402,F401,F403
+from logic.writes import in_turn, run_write  # noqa: E402
 import asyncio  # noqa: E402,F401,F811  (used at runtime; star-import shadows)
 # IDE contract: PyCharm/Pyright can't trace `from X import *`, so
 # every name resolved through the wildcard above would be flagged as
@@ -2026,7 +2027,8 @@ def _hosts_config_changes(before: list[dict], after: list[dict]) -> str:
 
 
 @app.post("/api/hosts/config")
-async def api_hosts_config_set(
+@in_turn
+def api_hosts_config_set(
     body: dict,
     _u: AdminUser,
 ):
@@ -2239,7 +2241,8 @@ async def api_docker_nodes_get(_u: AdminUser):
 
 
 @app.post("/api/docker-nodes")
-async def api_docker_nodes_set(body: dict, _u: AdminUser):
+@in_turn
+def api_docker_nodes_set(body: dict, _u: AdminUser):
     """Admin-only: replace the direct-Docker node list (full-replace, like the
     curated host list) AND persist the ``stats_fallback_enabled`` opt-in. Forces
     a re-gather so the new backend's containers appear, and writes an audit row."""
@@ -2338,19 +2341,24 @@ async def api_docker_nodes_fix_socket(node_id: str, request: Request, _u: AdminU
     try:  # best-effort audit — never break the response
         from logic import ops as _ops_mod  # noqa: PLC0415
         from logic.db import db_conn as _dbc  # noqa: PLC0415
-        with _dbc() as c:
-            _ops_mod.write_admin_audit(
-                c, "docker_node_fix_socket",
-                target_kind="docker_node", target_id=str(node_id),
-                target_name=str(node.get("name") or node_id),
-                actor=_actor_from(request),
-                status="success" if result.get("ok") else "error",
-                message=(f"granted '{result.get('user')}' access to "
-                         f"{result.get('socket')} via {result.get('method')}"
-                         if result.get("ok") else None),
-                error=(None if result.get("ok") else str(result.get("error") or "")[:500]),
-            )
-            c.commit()
+
+        def _store() -> None:
+            """The History entry, run in a worker thread."""
+            with _dbc() as c:
+                _ops_mod.write_admin_audit(
+                    c, "docker_node_fix_socket",
+                    target_kind="docker_node", target_id=str(node_id),
+                    target_name=str(node.get("name") or node_id),
+                    actor=_actor_from(request),
+                    status="success" if result.get("ok") else "error",
+                    message=(f"granted '{result.get('user')}' access to "
+                             f"{result.get('socket')} via {result.get('method')}"
+                             if result.get("ok") else None),
+                    error=(None if result.get("ok") else str(result.get("error") or "")[:500]),
+                )
+                c.commit()
+
+        await run_write(_store)
     except Exception:  # noqa: BLE001
         pass
     return result
@@ -2489,7 +2497,8 @@ def _sweep_orphan_provider_state_rows(live_ids: set, curated: Optional[list[dict
 
 # noinspection PyTypeChecker,PyUnresolvedReferences
 @app.post("/api/hosts/{host_id}/resume-sampling")
-async def api_hosts_resume_sampling(
+@in_turn
+def api_hosts_resume_sampling(
     host_id: str,
     _u: AdminUser,
 ):
@@ -2624,7 +2633,8 @@ async def api_hosts_resume_sampling(
 # noinspection PyTypeChecker,PyUnresolvedReferences
 # noinspection DuplicatedCode
 @app.post("/api/hosts/{host_id}/provider/{provider}/resume")
-async def api_hosts_provider_resume(
+@in_turn
+def api_hosts_provider_resume(
     host_id: str, provider: str,
     request: Request,
     _u: AdminUser,
@@ -3074,10 +3084,7 @@ async def api_hosts_test(
                                  "detail": f"webmin error: {r['error']}"}
             elif r.get("hosts"):
                 host_key, stats = next(iter(r["hosts"].items()))
-                pending = stats.get("host_updates_pending") or 0
-                security = stats.get("host_updates_security") or 0
-                detail = (f"matched · {host_key} · "
-                          f"{pending} updates ({security} sec)")
+                detail = f"matched · {host_key} · {_webmin.update_count(stats)}"
                 if r.get("partial_errors"):
                     detail += f" · {len(r['partial_errors'])} module(s) failed"
                 out["webmin"] = {"ok": True, "skipped": False, "detail": detail}

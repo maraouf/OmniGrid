@@ -19,10 +19,17 @@ import sqlite3
 import time
 from logic.coerce import as_dict
 from typing import Any, Optional, cast
+from logic.writes import run_write
 
 import httpx
 
 _TL_CACHE: Any = None
+
+
+_WEATHER_OFF = (
+    "⚙️ Weather provider not configured or disabled.\n"
+    "<i>An admin needs to enable the feature in <b>Admin → Weather</b>, "
+    "pick a provider, and (for WeatherAPI.com) paste an API key.</i>")
 
 
 def _listener() -> Any:
@@ -48,19 +55,22 @@ def _listener() -> Any:
     return _TL_CACHE
 
 
-# Strong references for fire-and-forget background Operations spawned from
-# Telegram commands (e.g. /osupdate runs a multi-minute update via do_host_update).
-# asyncio only keeps a WEAK ref to a task, so without holding it here the GC can
-# collect a running task mid-flight; the done-callback discards it on completion.
-_bg_tasks: set = set()
-
-
 def _spawn_bg(coro, *, label: str = "") -> None:
-    """Spawn a detached background coroutine, holding a strong ref until it
-    completes (see :data:`_bg_tasks`)."""
-    t = asyncio.create_task(coro, name=label or None)
-    _bg_tasks.add(t)
-    t.add_done_callback(_bg_tasks.discard)
+    """Run an operation in the background, where a shutdown finds it and lets it
+    write its History row like one started from the web."""
+    import main as _main  # noqa: PLC0415
+    _main.spawn_background_task(coro, label=label)
+
+
+def _match_instance(words: list, matches: list) -> "tuple[dict | None, list]":
+    """Take an app instance's host off the front of ``words``; a host's name may
+    have spaces in it. Returns ``(instance, remaining words)``."""
+    for n in range(len(words), 0, -1):
+        head = " ".join(str(w) for w in words[:n]).strip().lower()
+        for ent in matches:
+            if head in (str(ent.get("host") or "").lower(), str(ent.get("host_id") or "").lower()):
+                return ent, words[n:]
+    return None, words
 
 
 # ----------------------------------------------------------------------------
@@ -76,6 +86,7 @@ async def _gate_destructive(
     confirm_command: str,
     confirm_action_html: str,
     is_confirm: bool,
+    named: bool = True,
 ) -> bool:
     """Shared destructive-command gate: confirm-required check + per-
     (sender, command) cooldown. Returns True when the caller should
@@ -99,12 +110,23 @@ async def _gate_destructive(
     the operator should reply with. `confirm_action_html` is the
     description that goes inside the typed-confirm prompt ("reboot
     <b>{label}</b>"). `is_confirm` is the caller's parsed
-    "this IS the confirm reply" boolean.
+    "this IS the confirm reply" boolean. ``named=False`` says the target was
+    only guessed from part of a name: that always asks, whatever the setting.
 
     The 3 destructive handlers each had their own copy of this
     sequence — extracting kept them aligned + halved the regression
     risk class (a bug in the cooldown wording lands once, not three
     times)."""
+    if _listener()._sent_long_ago(msg):
+        await _listener()._send_reply(
+            client, f"⏳ I only got this now, so I did not run <code>/{command}</code>. "
+                    "Send it again if you still want it.")
+        return True
+    if not named:
+        await _listener()._send_reply(
+            client, f"⚠️ That isn't a host's full name. Reply with "
+                    f"<code>{confirm_command}</code> to {confirm_action_html}.")
+        return True
     if not is_confirm and not _listener()._allow_destructive():
         await _listener()._send_reply(client, _listener()._destructive_confirm_text(
             confirm_command,
@@ -194,27 +216,27 @@ async def _try_dispatch_skill_command(
         and bool(sk.get("arg"))
         for ent in matches for sk in (ent.get("skills") or []))
 
-    # Resolve the target chip. A trailing `confirm` arg (destructive
-    # two-step) is NOT a host token, so strip it before host matching.
-    host_args = [a for a in args if str(a).strip().lower() != "confirm"]
+    # Resolve the target chip. A trailing `confirm` (destructive two-step) is
+    # neither a host nor part of the argument.
+    is_confirm = bool(args) and str(args[-1]).strip().lower() == "confirm"
+    host_args = list(args[:-1] if is_confirm else args)
     skill_arg = ""
+    chosen = None
     if takes_arg:
-        # The whole trailing text IS the argument; pick the first instance.
+        # The text is the argument. With several instances its first words may
+        # name the one to use.
+        if len(matches) > 1 and not is_fleet:
+            chosen, host_args = _match_instance(host_args, matches)
         skill_arg = " ".join(str(a) for a in host_args).strip()[:512]
         host_args = []
-    target = str(host_args[0]).strip().lower() if host_args else ""
-    chosen = None
+    target = " ".join(str(a) for a in host_args).strip().lower()
     if is_fleet or takes_arg:
         # Any instance — run_skill fans the action out (fleet) OR the arg
-        # carries the real target (arg-taking), so the chip choice is moot.
-        chosen = matches[0]
+        # carries the real target (arg-taking).
+        chosen = chosen or matches[0]
     elif target:
-        for ent in matches:
-            if target in (str(ent.get("host") or "").lower(),
-                          str(ent.get("host_id") or "").lower()):
-                chosen = ent
-                break
-        if chosen is None:
+        chosen, _rest = _match_instance(host_args, matches)
+        if chosen is None or _rest:
             hosts = ", ".join(
                 f"<code>{esc(str(e.get('host') or e.get('host_id')))}</code>"
                 for e in matches)
@@ -266,16 +288,17 @@ async def _try_dispatch_skill_command(
     # /restart etc. The confirm reply appends `confirm`; for multi-host
     # apps the host token stays in the confirm command.
     if bool(full_skill.get("destructive")):
-        is_confirm = any(str(a).strip().lower() == "confirm" for a in args)
-        # Fleet skills are host-less, so the confirm reply is just
-        # `/<cmd> confirm` (no host token).
+        # Fleet skills are host-less, so their confirm reply has no host in it.
         host_seg = "" if is_fleet else (f" {host_label}" if (target or len(matches) > 1) else "")
+        if skill_arg:
+            host_seg += f" {skill_arg}"
         abort = await _gate_destructive(
             client, msg,
             command=cmd,
-            confirm_command=f"/{cmd}{host_seg} confirm",
-            confirm_action_html=(f"run <b>{esc(skill_name)}</b> on "
-                                 f"<b>{esc(host_label)}</b>"),
+            confirm_command=f"/{cmd}{esc(host_seg)} confirm",
+            confirm_action_html=(f"run <b>{esc(skill_name)}</b>"
+                                 + (f" for <b>{esc(skill_arg)}</b>" if skill_arg else "")
+                                 + f" on <b>{esc(host_label)}</b>"),
             is_confirm=is_confirm,
         )
         if abort:
@@ -361,7 +384,8 @@ async def _try_dispatch_skill_command(
             reply_markup = {"inline_keyboard": [[{
                 # Telegram inline buttons can't be colour-styled via the Bot
                 # API, so a leading emoji makes the button stand out.
-                "text": "🎬 " + str(_fu.get("label") or "Request on Seerr")[:116],
+                "text": (str(_fu.get("emoji") or "🎬") + " "
+                         + str(_fu.get("label") or "Request on Seerr")[:116]),
                 "callback_data": "ssr:" + _token,
             }]]}
         # Replace the "🤖 Thinking…" bubble with the result text in place.
@@ -372,12 +396,17 @@ async def _try_dispatch_skill_command(
         elif reply_markup:
             # No poster but a follow-up button (rare) — _edit_message can't
             # carry a reply_markup, so send the button on a tiny follow-up.
-            await _listener()._send_reply(client, "🎬 Tap to request:", reply_markup=reply_markup)
+            await _listener()._send_reply(
+                client, esc(str((_fu or {}).get("label") or "Tap to request:")), reply_markup=reply_markup)
+        if (result or {}).get("pending"):
+            _listener()._spawn_bg(_listener()._poll_pending_skill(
+                client, rslug, cmd, host_row or {}, chip, host_id, svc_idx, mapped))
     else:
         detail = (result or {}).get("detail") or "failed"
         await _listener()._replace_placeholder(
             client, _ph_id,
-            f"❌ <b>{esc(skill_name)}</b> failed: <code>{esc(str(detail))}</code>",
+            f"❌ <b>{esc(skill_name)}</b> on <code>{esc(host_label)}</code> failed: "
+            f"{esc(str(detail))}",
         )
     # Audit-trail parity with the web skill route (apps_routes.py writes a
     # `services_skill` row for every dispatch) — a Telegram-dispatched app
@@ -1614,6 +1643,7 @@ async def _cmd_restart(client: httpx.AsyncClient, args: list[str], msg: dict) ->
         confirm_command=f"/restart confirm {_listener()._escape(host_id)}",
         confirm_action_html=f"reboot <b>{_listener()._escape(matched.get('label') or host_id)}</b>",
         is_confirm=is_confirm,
+        named=_listener()._names_host(matched, target),
     ):
         return
     # Execute via the standard SSH runner
@@ -1696,6 +1726,7 @@ async def _cmd_bounce(client: httpx.AsyncClient, args: list[str], msg: dict) -> 
                              f"<b>{_listener()._escape(label)}</b> "
                              f"(down {int(down_seconds)}s)"),
         is_confirm=is_confirm,
+        named=_listener()._names_host(matched, target),
     ):
         return
     from logic.ops import OpConflict, new_op as _new_op
@@ -1740,13 +1771,13 @@ async def _cmd_resume(client: httpx.AsyncClient, args: list[str], msg: dict) -> 
         await _listener()._send_reply(
             client, "Usage: <code>/resume &lt;host&gt;|all [provider]</code>")
         return
-    # Split a trailing provider token off the target.
+    # Split the provider off the target: the last word, or the first. A single
+    # word is the host, even when a host is called "pulse".
     provider = ""
     rest = list(args)
-    for i, a in enumerate(rest):
-        if _hr.normalize_provider(a):
-            provider = _hr.normalize_provider(a)
-            rest = rest[:i] + rest[i + 1:]
+    for i in (-1, 0):
+        if len(rest) > 1 and _hr.normalize_provider(rest[i]):
+            provider = _hr.normalize_provider(rest.pop(i))
             break
     target = " ".join(rest).strip()
     if not target:
@@ -1763,7 +1794,7 @@ async def _cmd_resume(client: httpx.AsyncClient, args: list[str], msg: dict) -> 
             str(h.get("id", "")) for h in _listener()._load_hosts_config()
             if isinstance(h, dict) and h.get("id")
         }
-        result = _hr.resume_all_paused(
+        result = await run_write(_hr.resume_all_paused,
             curated_ids,
             actor=(f"telegram:{linked_user}" if linked_user else "telegram"),
         )
@@ -1789,7 +1820,7 @@ async def _cmd_resume(client: httpx.AsyncClient, args: list[str], msg: dict) -> 
     _tl = _listener()
     sender_id = (msg.get("from") or {}).get("id")
     linked_user = _tl._lookup_omnigrid_user(sender_id) if sender_id is not None else None
-    result = _hr.resume(
+    result = await run_write(_hr.resume,
         host_id, provider,
         actor=(f"telegram:{linked_user}" if linked_user else "telegram"),
     )
@@ -1856,6 +1887,7 @@ async def _cmd_osupdate(client: httpx.AsyncClient, args: list[str], msg: dict) -
         confirm_command=f"/osupdate confirm {_listener()._escape(host_id)}{flag_suffix}",
         confirm_action_html=f"OS-update <b>{_listener()._escape(label)}</b>{extra_html}",
         is_confirm=is_confirm,
+        named=_listener()._names_host(matched, target),
     ):
         return
     # Dispatch as a background Operation (the update runs for minutes).
@@ -2246,6 +2278,9 @@ async def _cmd_time(client: httpx.AsyncClient, _args, msg: dict) -> None:
             f"❌ Time lookup upstream error: <code>{_listener()._escape(str(err))}</code>"
         )
         return
+    if data.get("configured") is False:
+        await _listener()._send_reply(client, _WEATHER_OFF)
+        return
     # Cross-provider timezone resolution — api_weather's response
     # shape differs by provider:
     #   - Open-Meteo: top-level `timezone` (IANA name) + `timezone_abbrev`
@@ -2331,6 +2366,19 @@ def _cleanup_list_lines(removables: list, max_shown: int = 40) -> list[str]:
     if len(removables) > shown:
         out.append(f"<i>…and {len(removables) - shown} more.</i>")
     return out
+
+
+def _started_reply(started: int, what: str, not_started: list) -> str:
+    """How many operations a bulk command started, and why the others didn't."""
+    esc = _listener()._escape
+    lines = [f"✅ Started {started} {what} operation(s). Follow them in the web app, "
+             "under Live or History." if started else f"❌ No {what} was started."]
+    if not_started:
+        lines += ["", f"Not started ({len(not_started)}):"]
+        lines += [f"  • {esc(why)}" for why in not_started[:15]]
+        if len(not_started) > 15:
+            lines.append(f"  …and {len(not_started) - 15} more")
+    return "\n".join(lines)
 
 
 # Telegram handlers have a fixed (client, args, msg) signature
@@ -2433,7 +2481,7 @@ async def _cmd_cleanup(client: httpx.AsyncClient, args: list[str], msg: dict) ->
         + "\n<i>(SPA tabs will refresh as each one completes)</i>"
     )
 
-    spawned = 0
+    spawned, not_started = 0, []
     for i in removables:
         raw_id = i.get("raw_id") or ""
         if not raw_id:
@@ -2461,15 +2509,12 @@ async def _cmd_cleanup(client: httpx.AsyncClient, args: list[str], msg: dict) ->
         # noinspection PyBroadException
         except Exception as e: # noqa: BLE001
             print(f"[telegram_listener] spawn remove for {raw_id[:12]} failed: {e}")
+            not_started.append(f"{name}: {e}")
 
     # Per-container `remove_container` ops already write their own
     # history rows via the do_remove_container path; the dispatcher-
     # level `telegram_command` row covers the batch entry-point.
-    await _listener()._send_reply(
-        client,
-        f"✅ Spawned {spawned} cleanup Operation(s). Watch the SPA's "
-        f"Live panel or History tab to follow progress."
-    )
+    await _listener()._send_reply(client, _started_reply(spawned, "cleanup", not_started))
 
 
 # noinspection PyUnusedLocal,PyProtectedMember,PyUnresolvedReferences
@@ -2684,7 +2729,7 @@ async def _cmd_update(client: httpx.AsyncClient, args: list[str], msg: dict) -> 
         return
 
     spawned = 0
-    skipped = 0
+    skipped: list = []
     actor_username = _listener()._lookup_omnigrid_user(sender_id) or "telegram"
     # Dedupe stacks across targets — multiple items can share a parent
     # stack (e.g. a service item + its orphan task containers + the
@@ -2720,7 +2765,7 @@ async def _cmd_update(client: httpx.AsyncClient, args: list[str], msg: dict) -> 
         stack_name = i.get("stack") or ""
         stack_id = i.get("stack_id")
         if not name or not raw_id:
-            skipped += 1
+            skipped.append(f"{name or 'unnamed item'}: its details are incomplete")
             continue
         try:
             if kind == "stack":
@@ -2728,7 +2773,7 @@ async def _cmd_update(client: httpx.AsyncClient, args: list[str], msg: dict) -> 
                 try:
                     sid = int(raw_id)
                 except (TypeError, ValueError):
-                    skipped += 1
+                    skipped.append(f"{name}: its stack id is unreadable")
                     continue
                 if sid in spawned_stacks:
                     continue
@@ -2780,7 +2825,7 @@ async def _cmd_update(client: httpx.AsyncClient, args: list[str], msg: dict) -> 
                     # No stack association — nothing we can route to.
                     # Skip gracefully so a mixed batch still fires
                     # the others.
-                    skipped += 1
+                    skipped.append(f"{name}: it isn't part of a stack Portainer manages")
                     continue
                 if sid in spawned_stacks:
                     continue
@@ -2799,17 +2844,12 @@ async def _cmd_update(client: httpx.AsyncClient, args: list[str], msg: dict) -> 
                 spawned += 1
             else:
                 # Unknown item type — skip rather than guess.
-                skipped += 1
+                skipped.append(f"{name}: OmniGrid can't update a {kind or 'thing'} like this")
         except (RuntimeError, ValueError, KeyError) as e:
             print(f"[telegram_listener] update spawn failed for {name!r}: {e}")
-            skipped += 1
+            skipped.append(f"{name}: {e}")
 
-    skipped_note = f" ({skipped} skipped)" if skipped else ""
-    await _listener()._send_reply(
-        client,
-        f"✅ Spawned {spawned} update Operation(s){skipped_note}. Watch "
-        f"the SPA's Live panel or History tab to follow progress."
-    )
+    await _listener()._send_reply(client, _started_reply(spawned, "update", skipped))
 
 
 # noinspection PyUnusedLocal
@@ -2846,7 +2886,19 @@ async def _cmd_link(client: httpx.AsyncClient, args: list[str], msg: dict) -> No
         await _listener()._send_reply(client, "Usage: <code>/link &lt;code&gt;</code>")
         return
     code = args[0].strip()
-    username = _listener()._consume_link_code(code)
+    import time as _time
+    linked_at_ms = int(_time.time() * 1000)
+
+    def _link() -> Optional[str]:
+        """Spend the code and store the link; None when the code is no good."""
+        name = _listener()._consume_link_code(code)
+        if name:
+            mappings = _listener()._load_mappings()
+            mappings[str(sender_id_int)] = {"username": name, "linked_at_ms": linked_at_ms}
+            _listener()._save_mappings(mappings)
+        return name
+
+    username = await run_write(_link)
     if not username:
         await _listener()._send_reply(
             client,
@@ -2854,14 +2906,6 @@ async def _cmd_link(client: httpx.AsyncClient, args: list[str], msg: dict) -> No
             "OmniGrid → Profile → Telegram and try again."
         )
         return
-    import time as _time
-    linked_at_ms = int(_time.time() * 1000)
-    mappings = _listener()._load_mappings()
-    mappings[str(sender_id_int)] = {
-        "username": username,
-        "linked_at_ms": linked_at_ms,
-    }
-    _listener()._save_mappings(mappings)
     # SSE event so the SPA's Profile → Telegram card flips from
     # "Generate code" to the linked-state banner without a manual
     # page reload. Payload carries `username` so the SPA can scope
@@ -2894,13 +2938,19 @@ async def _cmd_unlink(client: httpx.AsyncClient, _args, msg: dict) -> None:
     sender_id_int = await _resolve_telegram_sender_id_int(client, msg)
     if sender_id_int is None:
         return
-    mappings = _listener()._load_mappings()
-    key = str(sender_id_int)
-    if key not in mappings:
+
+    def _unlink() -> Any:
+        """Drop the stored link; returns what it was, None when there was none."""
+        mappings = _listener()._load_mappings()
+        old = mappings.pop(str(sender_id_int), None)
+        if old is not None:
+            _listener()._save_mappings(mappings)
+        return old
+
+    removed = await run_write(_unlink)
+    if removed is None:
         await _listener()._send_reply(client, "You weren't linked. Nothing to unlink.")
         return
-    removed = mappings.pop(key)
-    _listener()._save_mappings(mappings)
     # Mapping schema is `{username, linked_at_ms}` post-migration;
     # legacy entries may still be a bare username string.
     removed_username: str = str(
@@ -2976,12 +3026,7 @@ async def _cmd_weather(client: httpx.AsyncClient, _args, msg: dict) -> None:
     # at the right admin surface instead of letting downstream
     # rendering produce "(no current data)".
     if data.get("configured") is False:
-        await _listener()._send_reply(
-            client,
-            "⚙️ Weather provider not configured or disabled.\n"
-            "<i>An admin needs to enable the feature in <b>Admin → Weather</b>, "
-            "pick a provider, and (for WeatherAPI.com) paste an API key.</i>"
-        )
+        await _listener()._send_reply(client, _WEATHER_OFF)
         return
 
     def _fmt_temp(c_val):
@@ -3161,11 +3206,12 @@ async def _cmd_weather(client: httpx.AsyncClient, _args, msg: dict) -> None:
     sunset_str = ""
     if forecast and isinstance(forecast[0], dict):
         for src_key, target in (("sunrise", "sunrise_str"), ("sunset", "sunset_str")):
-            raw = forecast[0].get(src_key)
-            if not isinstance(raw, str) or "T" not in raw:
+            raw = str(forecast[0].get(src_key) or "")
+            # Open-Meteo sends "2026-05-17T05:47", WeatherAPI.com "05:47 AM".
+            clock = raw.split("T", 1)[-1]
+            hhmm = _listener()._escape(_fmt_clock_user(clock, _user_dt_fmt(username)))
+            if not hhmm:
                 continue
-            # "2026-05-17T05:47" → "05:47"
-            hhmm = raw.split("T", 1)[1][:5]
             if target == "sunrise_str":
                 sunrise_str = hhmm
             else:
@@ -3503,12 +3549,7 @@ async def _cmd_moon(client: httpx.AsyncClient, _args, msg: dict) -> None:
         )
         return
     if data.get("configured") is False:
-        await _listener()._send_reply(
-            client,
-            "⚙️ Weather provider not configured or disabled.\n"
-            "<i>An admin needs to enable the feature in <b>Admin → Weather</b>, "
-            "pick a provider, and (for WeatherAPI.com) paste an API key.</i>"
-        )
+        await _listener()._send_reply(client, _WEATHER_OFF)
         return
     if not data.get("supports_moon"):
         await _listener()._send_reply(

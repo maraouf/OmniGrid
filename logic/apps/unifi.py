@@ -49,6 +49,7 @@ from typing import Any, Optional
 import httpx
 
 from logic.apps._common import (
+    AppClient, pick_named, read_json,
     cache_key, fetch_gate, peek_cache, resolve_base_url, resolve_cache_ttl,
     resolve_credential_target)
 from logic.coerce import as_dict, as_list, safe_float, safe_int
@@ -295,15 +296,19 @@ _PAGE_LIMIT = 200
 _MAX_PAGES = 50  # 200 × 50 = 10000-record ceiling — a hard runaway safety net.
 
 
-async def _get_all(cli: "httpx.AsyncClient", url: str, key: str) -> list:
+async def _get_all(cli: "httpx.AsyncClient", url: str, key: str, *,
+                   strict: bool = False) -> list:
     """GET every page of a paginated Integration API list endpoint and return the
     merged ``data`` rows (dicts only). Walks ``offset`` until ``totalCount`` is
-    reached / a short page lands / the page cap trips. ``[]`` on failure."""
+    reached / a short page lands / the page cap trips. ``[]`` on failure, or an
+    ``AppReadError`` with ``strict`` (for an answer that depends on the list)."""
     out: list = []
     offset = 0
     for _ in range(_MAX_PAGES):
         sep = "&" if "?" in url else "?"
-        body = await _get_json(cli, f"{url}{sep}offset={offset}&limit={_PAGE_LIMIT}", key)
+        page_url = f"{url}{sep}offset={offset}&limit={_PAGE_LIMIT}"
+        body = (read_json(await cli.get(page_url, headers=_headers(key))) if strict
+                else await _get_json(cli, page_url, key))
         d = as_dict(body)
         page = [x for x in as_list(d.get("data")) if isinstance(x, dict)]
         out.extend(page)
@@ -314,10 +319,33 @@ async def _get_all(cli: "httpx.AsyncClient", url: str, key: str) -> list:
     return out
 
 
-async def _list_sites(cli: "httpx.AsyncClient", base: str, key: str) -> list:
+async def _list_sites(cli: "httpx.AsyncClient", base: str, key: str, *,
+                      strict: bool = False) -> list:
     """All site records from ``GET /sites`` (paginated under a ``data``
-    envelope). Returns ``[]`` on failure."""
-    return await _get_all(cli, base + _API + "/sites", key)
+    envelope). ``[]`` on failure, unless ``strict``."""
+    return await _get_all(cli, base + _API + "/sites", key, strict=strict)
+
+
+async def _all_sites_rows(cli: "httpx.AsyncClient", base: str, key: str, kind: str) -> list:
+    """Every ``devices`` / ``clients`` row of the console, each with the id of
+    its site in ``_site``. Raises ``AppReadError`` when a list can't be read."""
+    rows: list = []
+    for site in (await _list_sites(cli, base, key, strict=True))[:_MAX_SITES]:
+        sid = str(site.get("id") or "")
+        if sid:
+            found = await _get_all(cli, base + _API + f"/sites/{sid}/{kind}", key, strict=True)
+            rows.extend({**row, "_site": sid} for row in found)
+    return rows
+
+
+def _names(row: dict) -> str:
+    return str(row.get("name") or row.get("macAddress") or "").strip()
+
+
+def _macs(row: dict) -> "list[str]":
+    """A device or client's MAC address, in both common spellings."""
+    mac = str(row.get("macAddress") or "").strip().lower().replace("-", ":")
+    return [mac, mac.replace(":", "-")] if mac else []
 
 
 async def _fetch_version(cli: "httpx.AsyncClient", base: str, key: str) -> str:
@@ -353,8 +381,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, **_kw)
         return err
     url = base + _API + "/sites"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=10.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=10.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(url, headers=_headers(key))
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "detail": f"{type(e).__name__}: {e}", "status": 0}
@@ -754,8 +782,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
     if hit is not None:
         return hit
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             sites = await _list_sites(cli, base, key)
             if not sites:
                 # Distinguish "auth/endpoint problem" from "genuinely no sites".
@@ -1115,18 +1143,11 @@ async def _devices_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[unifi] INFO unifi_devices host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
-            sites = await _list_sites(cli, base, key)
-            devs_nested = await asyncio.gather(*[
-                _get_all(cli, base + _API + f"/sites/{s.get('id')}/devices", key)
-                for s in sites[:_MAX_SITES] if s.get("id")
-            ])
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
+            devices = await _all_sites_rows(cli, base, key, "devices")
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0, "detail": f"fetch failed: {type(e).__name__}: {e}"}
-    devices: list = []
-    for body in devs_nested:
-        devices.extend(body)
     if not devices:
         return {"ok": True, "status": 200, "detail": "📡 No UniFi devices found."}
     rows = [r for r in (_device_row(d) for d in devices) if r is not None]
@@ -1173,8 +1194,8 @@ async def _clients_skill(host_row: dict, chip: dict, *,
     rows: list[dict] = []
     if terr is None:
         try:
-            async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                         follow_redirects=True) as cli:
+            async with AppClient(verify=False, timeout=20.0,
+                                 follow_redirects=True) as cli:
                 rows = await _fetch_client_usage(cli, base, key)
         except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
             print(f"[unifi] warning: client-usage fetch failed for {base} — "
@@ -1282,33 +1303,17 @@ async def _restart_device_skill(host_row: dict, chip: dict, *,
     key, base, err = _resolve_skill_target(host_row, chip)
     if err:
         return err
-    needle_l = needle.lower()
-    needle_mac = needle_l.replace("-", ":")
     print(f"[unifi] INFO unifi_restart_device host={host_id} target={needle!r}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
-            sites = await _list_sites(cli, base, key)
-            match_site = ""
-            match_dev = ""
-            match_name = ""
-            for s in sites[:_MAX_SITES]:
-                sid = str(s.get("id") or "")
-                if not sid:
-                    continue
-                for d in await _get_all(cli, base + _API + f"/sites/{sid}/devices", key):
-                    dname = str(d.get("name") or "").strip()
-                    dmac = str(d.get("macAddress") or "").strip().lower().replace("-", ":")
-                    if dname.lower() == needle_l or dmac == needle_mac:
-                        match_site, match_dev, match_name = sid, str(d.get("id") or ""), dname
-                        break
-                    if not match_dev and needle_l in dname.lower():
-                        match_site, match_dev, match_name = sid, str(d.get("id") or ""), dname
-                if match_dev and (match_name.lower() == needle_l):
-                    break
-            if not match_dev:
-                return {"ok": False, "status": 404,
-                        "detail": f"no UniFi device matched \"{needle}\""}
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
+            device, no_match = pick_named(
+                await _all_sites_rows(cli, base, key, "devices"), needle,
+                what="UniFi device", names=_names, ids=_macs)
+            if device is None:
+                return no_match
+            match_site, match_dev = device["_site"], str(device.get("id") or "")
+            match_name = _names(device)
             ar = await cli.post(
                 base + _API + f"/sites/{match_site}/devices/{match_dev}/actions",
                 headers=_headers(key), json={"action": "RESTART"})
@@ -1341,33 +1346,17 @@ async def _block_client_skill(host_row: dict, chip: dict, *,
     key, base, err = _resolve_skill_target(host_row, chip)
     if err:
         return err
-    needle_l = needle.lower()
-    needle_mac = needle_l.replace("-", ":")
     print(f"[unifi] INFO unifi_{verb}_client host={host_id} target={needle!r}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
-            sites = await _list_sites(cli, base, key)
-            match_site = ""
-            match_cli = ""
-            match_name = ""
-            for s in sites[:_MAX_SITES]:
-                sid = str(s.get("id") or "")
-                if not sid:
-                    continue
-                for c in await _get_all(cli, base + _API + f"/sites/{sid}/clients", key):
-                    cname = str(c.get("name") or "").strip()
-                    cmac = str(c.get("macAddress") or "").strip().lower().replace("-", ":")
-                    if cname.lower() == needle_l or (cmac and cmac == needle_mac):
-                        match_site, match_cli, match_name = sid, str(c.get("id") or ""), (cname or cmac)
-                        break
-                    if not match_cli and cname and needle_l in cname.lower():
-                        match_site, match_cli, match_name = sid, str(c.get("id") or ""), cname
-                if match_cli and (match_name.lower() == needle_l):
-                    break
-            if not match_cli:
-                return {"ok": False, "status": 404,
-                        "detail": f"no UniFi client matched \"{needle}\""}
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
+            client, no_match = pick_named(
+                await _all_sites_rows(cli, base, key, "clients"), needle,
+                what="UniFi client", names=_names, ids=_macs)
+            if client is None:
+                return no_match
+            match_site, match_cli = client["_site"], str(client.get("id") or "")
+            match_name = _names(client)
             ar = await cli.post(
                 base + _API + f"/sites/{match_site}/clients/{match_cli}/actions",
                 headers=_headers(key), json={"action": "BLOCK" if block else "UNBLOCK"})

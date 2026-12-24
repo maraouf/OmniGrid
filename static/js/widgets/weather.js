@@ -22,6 +22,12 @@
 //
 // See clock.js for the per-widget module contract.
 
+// Cards with a place of their own, by "lat:lng". Kept outside the component on
+// purpose: each card's effect writes here, and a reactive map would make two
+// cards set each other off for ever.
+const _cardPlaces = new Map();
+let _cardTimer = null;
+
 export const helpers = {
   // Per-card weather payload — when the item carries a follow_user=false
   // override with custom (lat,lng), returns the per-(lat,lng) fetch
@@ -52,6 +58,10 @@ export const helpers = {
       this._perCardWeatherCache = {};
     }
     const key = opts.lat.toFixed(4) + ':' + opts.lng.toFixed(4);
+    _cardPlaces.set(key, item);
+    if (!_cardTimer) {
+      _cardTimer = setInterval(() => this._refreshPerCardWeather(), 10 * 60 * 1000);
+    }
     const now = Date.now();
     const entry = this._perCardWeatherCache[key];
     if (entry && (now - entry.ts) < 10 * 60 * 1000) {
@@ -111,12 +121,28 @@ export const helpers = {
   // the per-card units override (Fahrenheit when units=imperial). Used
   // by the hero temp + the forecast strip so every °-display reflects
   // the operator's choice.
+  // Cards with a place of their own fetch again on the header's rhythm, and
+  // when the card's refresh button is pressed.
+  _refreshPerCardWeather() {
+    for (const [key, item] of _cardPlaces) {
+      const entry = (this._perCardWeatherCache || {})[key];
+      if (entry && !entry.pending) {
+        entry.ts = 0;
+        this._ensurePerCardWeather(item);
+      }
+    }
+  },
+  // The card's own unit, or the one picked in the profile.
+  appsWidgetWeatherIsF(item) {
+    const opts = this.effectiveWeatherOpts(item);
+    return (!opts.follow && opts.units)
+      ? opts.units === 'imperial' : this.headerWeatherUnit === 'f';
+  },
   appsWidgetWeatherTemp(item, tempC) {
     if (tempC === null || tempC === undefined || isNaN(tempC)) {
       return '';
     }
-    const opts = this.effectiveWeatherOpts(item);
-    if (!opts.follow && opts.units === 'imperial') {
+    if (this.appsWidgetWeatherIsF(item)) {
       const f = (tempC * 9 / 5) + 32;
       return Math.round(f) + '°F';
     }
@@ -165,7 +191,7 @@ export const helpers = {
       let name = '';
       try {
         if (day.date) {
-          name = new Date(day.date).toLocaleDateString([], {weekday: 'short'});
+          name = new Date(day.date + 'T12:00:00').toLocaleDateString([], {weekday: 'short'});
         }
       } catch (_) {
         name = '';
@@ -239,6 +265,7 @@ export const widget = {
     return !!(c.weather && c.weather.temp_c != null);
   },
   refresh(c) {
+    c._refreshPerCardWeather();
     return c.loadHeaderWeather(true);
   },
 };

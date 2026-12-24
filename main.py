@@ -1205,7 +1205,11 @@ async def _wind_down_ops(limit_s: float = 15.0) -> None:
     for task in list(_BACKGROUND_TASKS):
         task.cancel()
     deadline = time.monotonic() + limit_s
-    while time.monotonic() < deadline and any(o.status == "running" for o in list(_live.ops.values())):
+    # The operation says "error" a moment before its row is stored, so wait for its
+    # task, not only for its status.
+    while time.monotonic() < deadline and (
+            any(not t.done() for t in list(_BACKGROUND_TASKS))
+            or any(o.status == "running" for o in list(_live.ops.values()))):
         await asyncio.sleep(0.1)
 
 
@@ -1578,6 +1582,13 @@ def spawn_background_task(coro, *, label: str = ""):
                 )
         except StopIteration:
             pass
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        # Called from a plain ``def`` route, which runs in a worker thread: the
+        # task belongs on the event loop.
+        from anyio import from_thread  # noqa: PLC0415
+        return from_thread.run_sync(lambda: spawn_background_task(coro, label=label))
     task = asyncio.create_task(coro)
     _BACKGROUND_TASKS.add(task)
     print(f"[bg] task spawned label={label!r}")

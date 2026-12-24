@@ -43,6 +43,7 @@ from typing import Any, Optional
 import httpx
 
 from logic.apps._common import (
+    AppClient, read_json,
     cache_key, peek_cache, resolve_base_url, resolve_cache_ttl)
 from logic.coerce import as_dict, as_list, safe_int
 
@@ -254,15 +255,13 @@ def _shape(devices: list[dict]) -> dict:
 
 async def _fetch_devices(cli: httpx.AsyncClient, base: str, api_key: str) -> "tuple[int, list]":
     """GET ``/1/devices?auth=<key>`` → ``(http_status, devices_list)``. The
-    devices live under ``devices`` (or a bare top-level list on some agents)."""
+    devices live under ``devices`` (or a bare top-level list on some agents).
+    Raises on an answer that isn't JSON: that isn't "no devices"."""
     r = await cli.get(base + "/1/devices", params={"auth": api_key},
                       headers={"Accept": "application/json"})
     if r.status_code != 200:
         return r.status_code, []
-    try:
-        body = r.json()
-    except (ValueError, TypeError):
-        return 200, []
+    body = read_json(r)
     if isinstance(body, list):
         return 200, body
     return 200, as_list(as_dict(body).get("devices"))
@@ -282,8 +281,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, *,
     if not base:
         return {"ok": False, "detail": "no upstream URL configured", "status": 0}
     try:
-        async with httpx.AsyncClient(verify=False, timeout=10.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=10.0,
+                             follow_redirects=True) as cli:
             status, devices = await _fetch_devices(cli, base, key)
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "detail": f"{type(e).__name__}: {e}", "status": 0}
@@ -318,8 +317,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
             return cached[1]
     print(f"[fing] INFO fetch host={host_id} svc_idx={service_idx} base={base}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             status, devices = await _fetch_devices(cli, base, key)
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         print(f"[fing] error: fetch host={host_id} base={base} failed — {type(e).__name__}: {e}")

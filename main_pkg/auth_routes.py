@@ -59,6 +59,7 @@ Endpoints:
 # FastAPI's Depends() injection). Real bugs OUTSIDE these noise classes are
 # fixed inline.
 from main import *  # noqa: E402,F401,F403
+from logic.writes import in_turn, run_write  # noqa: E402
 # IDE contract: PyCharm/Pyright can't trace `from X import *`, so
 # every name resolved through the wildcard above would be flagged as
 # "Unresolved reference". The explicit imports below resolve at runtime
@@ -402,7 +403,8 @@ def _request_origin(request) -> str:
 
 
 @app.post("/api/local-auth/login")
-async def api_local_login(
+@in_turn
+def api_local_login(
     request: Request,
     username: str = Form(...),
     password: str = Form(...),
@@ -612,83 +614,91 @@ async def api_local_login_totp(
             status_code=403,
             detail=_err.message_for(_err.AUTH_TOTP_DISABLED_BY_ADMIN),
         )
-    with db_conn() as c:
-        u = auth.get_user(c, user_id)
-        if not u or u.disabled or u.auth_source != "local":
-            _consume_totp_challenge(challenge_id)
-            auth.rate_limit_record_failure(ip)
-            raise HTTPException(status_code=400, detail="User not eligible.")
-        state = auth.get_user_totp_state(c, user_id)
-        if state["locked_until"] and state["locked_until"] > int(time.time()):
-            retry = state["locked_until"] - int(time.time())
-            raise HTTPException(
-                status_code=423,
-                detail=(
-                    "Account locked due to too many failed 2FA attempts. "
-                    f"Try again in {max(1, retry // 60)} minute(s)."
-                ),
-                headers={"Retry-After": str(retry)},
-            )
-        secret_ct = auth.get_user_totp_secret(c, user_id)
-        if not secret_ct:
-            _consume_totp_challenge(challenge_id)
-            raise HTTPException(status_code=400, detail="TOTP not enrolled.")
-        try:
-            secret_plain = totp.decrypt_secret(secret_ct)
-        except Exception as e:  # noqa: BLE001
-            print(f"[totp] decrypt secret FAILED for user {u.username}: {e}")
-            raise HTTPException(status_code=500, detail="TOTP decrypt failed.")
-        verified = False
-        used_backup = False
-        if totp.verify_code(secret_plain, code):
-            verified = True
-        else:
-            matched, new_blob = totp.consume_backup_code(
-                state["backup_codes_json"], code,
-            )
-            if matched and new_blob is not None:
-                verified = True
-                used_backup = True
-                auth.update_user_totp_backup_codes(c, user_id, new_blob)
-        if not verified:
-            n, locked = auth.record_totp_failure(
-                c, user_id,
-                policy["totp_lockout_max_failures"],
-                policy["totp_lockout_minutes"] * 60,
-            )
-            # Commit now: the HTTPException below leaves this block with an
-            # error, which rolls back anything still pending. Uncommitted, the
-            # counter never moved and the lockout never came.
-            c.commit()
-            auth.rate_limit_record_failure(ip)
-            print(f"[totp] {u.username} verify FAILED ({n}/{policy['totp_lockout_max_failures']})")
-            if locked:
-                print(f"[totp] {u.username} locked out for {policy['totp_lockout_minutes']}m")
+    def _store():
+        """The database part, run in a worker thread."""
+        if not _peek_totp_challenge(challenge_id):
+            # A second request with the same challenge got here first.
+            raise HTTPException(status_code=400, detail="Invalid or expired challenge.")
+        with db_conn() as c:
+            _u = auth.get_user(c, user_id)
+            if not _u or _u.disabled or _u.auth_source != "local":
+                _consume_totp_challenge(challenge_id)
+                auth.rate_limit_record_failure(ip)
+                raise HTTPException(status_code=400, detail="User not eligible.")
+            state = auth.get_user_totp_state(c, user_id)
+            if state["locked_until"] and state["locked_until"] > int(time.time()):
+                retry = state["locked_until"] - int(time.time())
                 raise HTTPException(
                     status_code=423,
                     detail=(
                         "Account locked due to too many failed 2FA attempts. "
-                        f"Try again in {policy['totp_lockout_minutes']} minute(s)."
+                        f"Try again in {max(1, retry // 60)} minute(s)."
                     ),
+                    headers={"Retry-After": str(retry)},
                 )
-            raise HTTPException(status_code=401, detail="Invalid code.")
-        # Success path -- consume the challenge, clear lockout, issue cookie.
-        _consume_totp_challenge(challenge_id)
-        auth.clear_totp_lockout(c, user_id)
-        auth.rate_limit_clear(ip, u.username)
-        auth.touch_last_login(c, user_id)
-        cookie_value, expires_at = auth.create_session(
-            c, user_id, ip, request.headers.get("user-agent"),
-            auth_method="totp",
-        )
-        # Audit-trail row — same shape as the legacy single-factor
-        # path. The Apprise notification below is a side-channel.
-        _ops_mod.write_admin_audit(
-            c, "user_login",
-            target_kind="user", target_name=u.username, target_id=u.username,
-            actor=u.username,
-            message=f"Signed in via local-auth (2FA TOTP{' + backup code' if used_backup else ''}) from {ip}",
-        )
+            secret_ct = auth.get_user_totp_secret(c, user_id)
+            if not secret_ct:
+                _consume_totp_challenge(challenge_id)
+                raise HTTPException(status_code=400, detail="TOTP not enrolled.")
+            try:
+                secret_plain = totp.decrypt_secret(secret_ct)
+            except Exception as e:  # noqa: BLE001
+                print(f"[totp] decrypt secret FAILED for user {_u.username}: {e}")
+                raise HTTPException(status_code=500, detail="TOTP decrypt failed.")
+            verified = False
+            _used_backup = False
+            if totp.verify_code(secret_plain, code):
+                verified = True
+            else:
+                matched, new_blob = totp.consume_backup_code(
+                    state["backup_codes_json"], code,
+                )
+                if matched and new_blob is not None:
+                    verified = True
+                    _used_backup = True
+                    auth.update_user_totp_backup_codes(c, user_id, new_blob)
+            if not verified:
+                n, locked = auth.record_totp_failure(
+                    c, user_id,
+                    policy["totp_lockout_max_failures"],
+                    policy["totp_lockout_minutes"] * 60,
+                )
+                # Commit now: the HTTPException below leaves this block with an
+                # error, which rolls back anything still pending. Uncommitted, the
+                # counter never moved and the lockout never came.
+                c.commit()
+                auth.rate_limit_record_failure(ip)
+                print(f"[totp] {_u.username} verify FAILED ({n}/{policy['totp_lockout_max_failures']})")
+                if locked:
+                    print(f"[totp] {_u.username} locked out for {policy['totp_lockout_minutes']}m")
+                    raise HTTPException(
+                        status_code=423,
+                        detail=(
+                            "Account locked due to too many failed 2FA attempts. "
+                            f"Try again in {policy['totp_lockout_minutes']} minute(s)."
+                        ),
+                    )
+                raise HTTPException(status_code=401, detail="Invalid code.")
+            # Success path -- consume the challenge, clear lockout, issue cookie.
+            _consume_totp_challenge(challenge_id)
+            auth.clear_totp_lockout(c, user_id)
+            auth.rate_limit_clear(ip, _u.username)
+            auth.touch_last_login(c, user_id)
+            _cookie_value, _expires_at = auth.create_session(
+                c, user_id, ip, request.headers.get("user-agent"),
+                auth_method="totp",
+            )
+            # Audit-trail row — same shape as the legacy single-factor
+            # path. The Apprise notification below is a side-channel.
+            _ops_mod.write_admin_audit(
+                c, "user_login",
+                target_kind="user", target_name=_u.username, target_id=_u.username,
+                actor=_u.username,
+                message=f"Signed in via local-auth (2FA TOTP{' + backup code' if _used_backup else ''}) from {ip}",
+            )
+        return _u, _cookie_value, _expires_at, _used_backup
+
+    u, cookie_value, expires_at, used_backup = await run_write(_store)
     if used_backup:
         print(f"[totp] {u.username} used backup code")
     else:
@@ -747,31 +757,40 @@ async def api_local_login_totp_setup_confirm(
     backup_plain = totp.generate_backup_codes()
     encrypted_secret = totp.encrypt_secret(secret_plain)
     encrypted_codes_json = totp.encrypt_backup_codes(backup_plain)
-    with db_conn() as c:
-        u = auth.get_user(c, user_id)
-        if not u or u.disabled or u.auth_source != "local":
+
+    def _store():
+        """The database part, run in a worker thread."""
+        if not _peek_totp_challenge(challenge_id):
+            # A second request with the same challenge got here first.
+            raise HTTPException(status_code=400, detail="Invalid or expired challenge.")
+        with db_conn() as c:
+            _u = auth.get_user(c, user_id)
+            if not _u or _u.disabled or _u.auth_source != "local":
+                _consume_totp_challenge(challenge_id)
+                raise HTTPException(status_code=400, detail="User not eligible.")
+            auth.set_user_totp_secret(
+                c, user_id, encrypted_secret, encrypted_codes_json,
+            )
             _consume_totp_challenge(challenge_id)
-            raise HTTPException(status_code=400, detail="User not eligible.")
-        auth.set_user_totp_secret(
-            c, user_id, encrypted_secret, encrypted_codes_json,
-        )
-        _consume_totp_challenge(challenge_id)
-        auth.rate_limit_clear(ip, u.username)
-        auth.touch_last_login(c, user_id)
-        cookie_value, expires_at = auth.create_session(
-            c, user_id, ip, request.headers.get("user-agent"),
-            auth_method="totp",
-        )
-        _ops_mod.write_admin_audit(
-            c, "user_login",
-            target_kind="user", target_id=u.username,
-            actor=u.username,
-            events_dict={
-                "method": "local_totp_setup",
-                "auth_source": u.auth_source,
-                "ip": ip,
-            },
-        )
+            auth.rate_limit_clear(ip, _u.username)
+            auth.touch_last_login(c, user_id)
+            _cookie_value, _expires_at = auth.create_session(
+                c, user_id, ip, request.headers.get("user-agent"),
+                auth_method="totp",
+            )
+            _ops_mod.write_admin_audit(
+                c, "user_login",
+                target_kind="user", target_id=_u.username,
+                actor=_u.username,
+                events_dict={
+                    "method": "local_totp_setup",
+                    "auth_source": _u.auth_source,
+                    "ip": ip,
+                },
+            )
+        return _u, _cookie_value, _expires_at
+
+    u, cookie_value, expires_at = await run_write(_store)
     print(f"[totp] {u.username} enrolled (forced by policy)")
     csrf = auth.generate_csrf_token()
     resp = JSONResponse({
@@ -1004,62 +1023,70 @@ async def api_local_login_webauthn_finish(
         raise HTTPException(
             status_code=400, detail="Malformed credential id.",
         )
-    with db_conn() as c:
-        u = auth.get_user(c, user_id)
-        if not u or u.disabled or u.auth_source != "local":
+    def _store():
+        """The database part, run in a worker thread."""
+        if not _peek_webauthn_login_challenge(body.challenge_id):
+            # A second request with the same challenge got here first.
+            raise HTTPException(status_code=400, detail="Invalid or expired challenge.")
+        with db_conn() as c:
+            _u = auth.get_user(c, user_id)
+            if not _u or _u.disabled or _u.auth_source != "local":
+                _consume_webauthn_login_challenge(body.challenge_id)
+                auth.rate_limit_record_failure(ip)
+                raise HTTPException(status_code=400, detail="User not eligible.")
+            _stored = auth.get_credential_by_credential_id(c, credential_id_bytes)
+            if not _stored or _stored["user_id"] != user_id:
+                _consume_webauthn_login_challenge(body.challenge_id)
+                auth.rate_limit_record_failure(ip)
+                raise HTTPException(
+                    status_code=401, detail="Unknown credential.",
+                )
+            try:
+                verified = webauthn_h.verify_authentication(
+                    credential_json=cred_payload,
+                    expected_challenge=expected_challenge,
+                    expected_origin=expected_origin,
+                    expected_rp_id=expected_rp_id,
+                    public_key=_stored["public_key"],
+                    current_sign_count=_stored["sign_count"],
+                )
+            except Exception as e:  # noqa: BLE001
+                _consume_webauthn_login_challenge(body.challenge_id)
+                auth.rate_limit_record_failure(ip)
+                print(f"[webauthn] {_u.username} verify FAILED: {e}")
+                raise HTTPException(
+                    status_code=401, detail="Passkey verification failed.",
+                )
+            # Success path -- consume both challenges, bump sign-count, issue cookie.
             _consume_webauthn_login_challenge(body.challenge_id)
-            auth.rate_limit_record_failure(ip)
-            raise HTTPException(status_code=400, detail="User not eligible.")
-        stored = auth.get_credential_by_credential_id(c, credential_id_bytes)
-        if not stored or stored["user_id"] != user_id:
-            _consume_webauthn_login_challenge(body.challenge_id)
-            auth.rate_limit_record_failure(ip)
-            raise HTTPException(
-                status_code=401, detail="Unknown credential.",
+            # Also drop the paired TOTP challenge so the user can't replay
+            # it via the TOTP path. We don't know the challenge_id used for
+            # webauthn-start (login_id is its own), but the TOTP one was
+            # never consumed in webauthn-start -- prune by user_id.
+            _prune_totp_challenges()
+            for k, v in list(_totp_challenges.items()):
+                if v.get("user_id") == user_id and v.get("kind") == "totp_required":
+                    _totp_challenges.pop(k, None)
+            auth.update_credential_after_use(
+                c, _stored["id"], verified["new_sign_count"],
             )
-        try:
-            verified = webauthn_h.verify_authentication(
-                credential_json=cred_payload,
-                expected_challenge=expected_challenge,
-                expected_origin=expected_origin,
-                expected_rp_id=expected_rp_id,
-                public_key=stored["public_key"],
-                current_sign_count=stored["sign_count"],
+            auth.rate_limit_clear(ip, _u.username)
+            auth.touch_last_login(c, user_id)
+            _cookie_value, _expires_at = auth.create_session(
+                c, user_id, ip, request.headers.get("user-agent"),
+                auth_method="passkey",
             )
-        except Exception as e:  # noqa: BLE001
-            _consume_webauthn_login_challenge(body.challenge_id)
-            auth.rate_limit_record_failure(ip)
-            print(f"[webauthn] {u.username} verify FAILED: {e}")
-            raise HTTPException(
-                status_code=401, detail="Passkey verification failed.",
+            # Audit-trail row — same shape as the legacy single-factor +
+            # TOTP paths. The Apprise notification is a side-channel.
+            _ops_mod.write_admin_audit(
+                c, "user_login",
+                target_kind="user", target_name=_u.username, target_id=_u.username,
+                actor=_u.username,
+                message=f"Signed in via local-auth (2FA passkey/WebAuthn cred {_stored['id']}) from {ip}",
             )
-        # Success path -- consume both challenges, bump sign-count, issue cookie.
-        _consume_webauthn_login_challenge(body.challenge_id)
-        # Also drop the paired TOTP challenge so the user can't replay
-        # it via the TOTP path. We don't know the challenge_id used for
-        # webauthn-start (login_id is its own), but the TOTP one was
-        # never consumed in webauthn-start -- prune by user_id.
-        _prune_totp_challenges()
-        for k, v in list(_totp_challenges.items()):
-            if v.get("user_id") == user_id and v.get("kind") == "totp_required":
-                _totp_challenges.pop(k, None)
-        auth.update_credential_after_use(
-            c, stored["id"], verified["new_sign_count"],
-        )
-        auth.rate_limit_clear(ip, u.username)
-        auth.touch_last_login(c, user_id)
-        cookie_value, expires_at = auth.create_session(
-            c, user_id, ip, request.headers.get("user-agent"),
-            auth_method="passkey",
-        )
-        # Audit-trail row — same shape as the legacy single-factor +
-        # TOTP paths. The Apprise notification is a side-channel.
-        _ops_mod.write_admin_audit(
-            c, "user_login",
-            target_kind="user", target_name=u.username, target_id=u.username,
-            actor=u.username,
-            message=f"Signed in via local-auth (2FA passkey/WebAuthn cred {stored['id']}) from {ip}",
-        )
+        return _u, _stored, _cookie_value, _expires_at
+
+    u, stored, cookie_value, expires_at = await run_write(_store)
     print(f"[webauthn] {u.username} verified successfully (cred {stored['id']})")
     csrf = auth.generate_csrf_token()
     resp = JSONResponse({
@@ -1092,7 +1119,8 @@ def _get_user_password_hash(conn, user_id: int):
 
 
 @app.post("/api/local-auth/change-password")
-async def api_change_password(
+@in_turn
+def api_change_password(
     request: Request,
     current_password: str = Form(...),
     new_password: str = Form(...),
@@ -1167,22 +1195,27 @@ async def api_local_logout(request: Request):
     if cookie:
         token_id = auth.parse_session_cookie(cookie)
         if token_id:
-            with db_conn() as c:
-                srow = c.execute(
-                    "SELECT sso_provider, id_token FROM sessions WHERE token_id=?",
-                    (token_id,),
-                ).fetchone()
-                auth.delete_session(c, token_id)
-                # Audit row — first-class forensic record of the
-                # self-logout. `session_revoke` covers admin-initiated
-                # session kills; this op_type covers user-initiated
-                # ones so both flow into the same audit surface.
-                _ops_mod.write_admin_audit(
-                    c, "user_logout",
-                    target_kind="user", target_name=actor, target_id=actor,
-                    actor=actor,
-                    message="Signed out via local-auth logout",
-                )
+            def _store():
+                """The database part, run in a worker thread."""
+                with db_conn() as c:
+                    _srow = c.execute(
+                        "SELECT sso_provider, id_token FROM sessions WHERE token_id=?",
+                        (token_id,),
+                    ).fetchone()
+                    auth.delete_session(c, token_id)
+                    # Audit row — first-class forensic record of the
+                    # self-logout. `session_revoke` covers admin-initiated
+                    # session kills; this op_type covers user-initiated
+                    # ones so both flow into the same audit surface.
+                    _ops_mod.write_admin_audit(
+                        c, "user_logout",
+                        target_kind="user", target_name=actor, target_id=actor,
+                        actor=actor,
+                        message="Signed out via local-auth logout",
+                    )
+                return _srow
+
+            srow = await run_write(_store)
             if srow is not None and srow["sso_provider"]:
                 end_session_url = await oidc.end_session_url(
                     request, srow["sso_provider"], srow["id_token"],
@@ -1196,7 +1229,8 @@ async def api_local_logout(request: Request):
 # noinspection PyTypeChecker,PyUnresolvedReferences
 # noinspection DuplicatedCode
 @app.post("/api/local-auth/bootstrap")
-async def api_local_bootstrap(
+@in_turn
+def api_local_bootstrap(
     request: Request,
     username: str = Form(...),
     password: str = Form(...),
@@ -1648,7 +1682,8 @@ class UiPrefsIn(BaseModel):
 
 # noinspection PyTypeChecker,PyUnresolvedReferences
 @app.patch("/api/me/ui-prefs")
-async def api_me_ui_prefs(body: UiPrefsIn, request: Request):
+@in_turn
+def api_me_ui_prefs(body: UiPrefsIn, request: Request):
     """Merge `body.prefs` into the calling user's `ui_prefs`.
 
     Auth required (cookie or token). API-token "users" (negative ids)
@@ -1666,7 +1701,8 @@ async def api_me_ui_prefs(body: UiPrefsIn, request: Request):
 
 # noinspection PyTypeChecker,PyUnresolvedReferences
 @app.post("/api/me/telegram-link-code")
-async def api_me_telegram_link_code(request: Request):
+@in_turn
+def api_me_telegram_link_code(request: Request):
     """Mint a one-time, 15-minute, single-use code the user pastes into
     Telegram's `/link <code>` to bind their Telegram user_id to their
     OmniGrid account.
@@ -1704,7 +1740,8 @@ async def api_me_telegram_link_code(request: Request):
 
 # noinspection PyTypeChecker,PyUnresolvedReferences
 @app.delete("/api/me/telegram-link")
-async def api_me_telegram_unlink(request: Request):
+@in_turn
+def api_me_telegram_unlink(request: Request):
     """Remove the calling user's Telegram mapping (operator-side
     counterpart to `/unlink` issued from Telegram). Walks the
     `telegram_user_mappings` JSON and drops every entry mapping any
@@ -1739,7 +1776,8 @@ async def api_me_telegram_unlink(request: Request):
 # noinspection PyTypeChecker,PyUnresolvedReferences
 # noinspection DuplicatedCode
 @app.post("/api/me/ui-prefs/beacon")
-async def api_me_ui_prefs_beacon(body: UiPrefsIn, request: Request):
+@in_turn
+def api_me_ui_prefs_beacon(body: UiPrefsIn, request: Request):
     """Beacon-friendly variant of PATCH /api/me/ui-prefs.
 
     `navigator.sendBeacon` only supports POST, can't set custom
@@ -1875,18 +1913,24 @@ async def api_me_notify_prefs(
                 ),
             )
     # Read-modify-write so unspecified events keep their stored value.
-    with db_conn() as c:
-        current = auth.get_user_notify_prefs(c, user.id)
-        merged = dict(current)
-        for ev_name, value in cleaned.items():
-            merged[ev_name] = value
-        auth.set_user_notify_prefs(c, user.id, merged)
-        _ops_mod.write_admin_audit(
-            c, "user_notify_prefs_update",
-            target_kind="user", target_name=user.username, target_id=user.username,
-            actor=user.username,
-            message=f"Self-service notification preferences updated ({len(cleaned)} event(s))",
-        )
+
+    def _store():
+        """The database part, run in a worker thread."""
+        with db_conn() as c:
+            current = auth.get_user_notify_prefs(c, user.id)
+            _merged = dict(current)
+            for _ev_name, _value in cleaned.items():
+                _merged[_ev_name] = _value
+            auth.set_user_notify_prefs(c, user.id, _merged)
+            _ops_mod.write_admin_audit(
+                c, "user_notify_prefs_update",
+                target_kind="user", target_name=user.username, target_id=user.username,
+                actor=user.username,
+                message=f"Self-service notification preferences updated ({len(cleaned)} event(s))",
+            )
+        return _merged
+
+    merged = await run_write(_store)
     # Per-medium roster echoed back so the SPA can re-render the grid
     # without a separate /api/me round-trip. Resolved map mirrors
     # `/api/me`'s shape exactly — both build it via
@@ -1903,7 +1947,8 @@ class ProfileIn(BaseModel):
 
 
 @app.patch("/api/me/profile")
-async def api_update_profile(
+@in_turn
+def api_update_profile(
     p: ProfileIn,
     user: CurrentUser,
 ):
@@ -2017,14 +2062,19 @@ async def api_upload_avatar(
     fname = f"u{user.id}.{ext}"
     with open(os.path.join(_AVATAR_DIR, fname), "wb") as f:
         f.write(data)
-    with db_conn() as c:
-        auth.set_user_avatar_path(c, user.id, fname)
-        _ops_mod.write_admin_audit(
-            c, "user_avatar_update",
-            target_kind="user", target_name=user.username, target_id=user.username,
-            actor=user.username,
-            message=f"Self-service avatar uploaded ({ext}, {len(data)} bytes)",
-        )
+
+    def _store():
+        """The database part, run in a worker thread."""
+        with db_conn() as _c:
+            auth.set_user_avatar_path(_c, user.id, fname)
+            _ops_mod.write_admin_audit(
+                _c, "user_avatar_update",
+                target_kind="user", target_name=user.username, target_id=user.username,
+                actor=user.username,
+                message=f"Self-service avatar uploaded ({ext}, {len(data)} bytes)",
+            )
+
+    await run_write(_store)
     return {"ok": True, "avatar_url": f"/api/avatars/{fname}"}
 
 
@@ -2136,7 +2186,8 @@ def _safe_avatar_path(name: str) -> Optional[str]:
 
 
 @app.delete("/api/me/avatar")
-async def api_clear_avatar(user: CurrentUser):
+@in_turn
+def api_clear_avatar(user: CurrentUser):
     """Clear the caller's avatar (deletes the file on disk)."""
     _managed_avatar_guard(user)
     with db_conn() as c:
@@ -2289,7 +2340,8 @@ async def api_me_totp_enroll_start(user: CurrentUser):
 
 # noinspection DuplicatedCode
 @app.post("/api/me/totp/enroll-confirm")
-async def api_me_totp_enroll_confirm(
+@in_turn
+def api_me_totp_enroll_confirm(
     body: TotpEnrollConfirmIn,
     user: CurrentUser,
 ):
@@ -2338,7 +2390,8 @@ async def api_me_totp_enroll_confirm(
 
 
 @app.post("/api/me/totp/regenerate-codes")
-async def api_me_totp_regenerate_codes(
+@in_turn
+def api_me_totp_regenerate_codes(
     user: CurrentUser,
 ):
     """Replace the backup codes with a fresh batch of 10. Existing
@@ -2368,7 +2421,8 @@ async def api_me_totp_regenerate_codes(
 
 
 @app.post("/api/me/totp/disable")
-async def api_me_totp_disable(
+@in_turn
+def api_me_totp_disable(
     body: TotpDisableIn,
     user: CurrentUser,
 ):

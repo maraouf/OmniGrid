@@ -44,6 +44,7 @@ from typing import Any, Optional
 import httpx
 
 from logic.apps._common import (
+    AppClient, pick_named, read_json,
     cache_key, fetch_gate, peek_cache, resolve_base_url, resolve_cache_ttl,
     resolve_credential_target)
 from logic.coerce import as_dict, as_list, safe_int
@@ -236,7 +237,10 @@ async def _fetch_lang_breakdown(cli: "httpx.AsyncClient", base: str,
     representative sample of the newest rows."""
     counts: dict[str, int] = {}
     for path in ("/api/movies/wanted", "/api/episodes/wanted"):
-        rows = await _fetch_wanted_rows(cli, base, key, path)
+        try:
+            rows = await _fetch_wanted_rows(cli, base, key, path)
+        except (httpx.HTTPError, OSError):
+            rows = []
         for item in rows:
             ms = item.get("missing_subtitles")
             if not isinstance(ms, list):
@@ -261,8 +265,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, **_kw)
         return err
     url = base + "/api/system/status"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=10.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=10.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(url, headers=_headers(key))
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "detail": f"{type(e).__name__}: {e}", "status": 0}
@@ -296,8 +300,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
         return hit
     badges_url = base + "/api/badges"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(badges_url, headers=_headers(api_key))
             # Version is a nice-to-have; a failure here must NOT fail the card.
             try:
@@ -429,8 +433,8 @@ async def _search_wanted_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[bazarr] INFO bazarr_search_wanted host={host_id} (discover + run tasks)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             tr = await cli.get(base + "/api/system/tasks", headers=_headers(api_key))
             if tr.status_code in (401, 403):
                 return {"ok": False, "status": tr.status_code, "detail": "auth failed (check api_key)"}
@@ -585,26 +589,18 @@ async def _wanted_skill(host_row: dict, chip: dict, *,
     print(f"[bazarr] INFO bazarr_wanted host={host_id} (live fetch)")
 
     async def _fetch_wanted(client, sub_path):
-        try:
-            r = await client.get(base + sub_path, headers=_headers(api_key),
-                                 params={"length": "50", "start": "0"})
-            if r.status_code != 200:
-                return [], 0, r.status_code
-            body = r.json()
-        except (httpx.HTTPError, OSError, ValueError, TypeError):
-            return [], 0, 0
+        body = read_json(await client.get(base + sub_path, headers=_headers(api_key),
+                                          params={"length": "50", "start": "0"}))
         rows = body.get("data") if isinstance(body, dict) else body
         rows = rows if isinstance(rows, list) else []
         total = safe_int(body.get("total")) if isinstance(body, dict) else len(rows)
-        return rows, (total or len(rows)), 200
+        return rows, (total or len(rows))
 
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
-            movies, m_total, m_code = await _fetch_wanted(cli, "/api/movies/wanted")
-            eps, e_total, e_code = await _fetch_wanted(cli, "/api/episodes/wanted")
-            if m_code in (401, 403) or e_code in (401, 403):
-                return {"ok": False, "status": 401, "detail": "auth failed (check api_key)"}
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
+            movies, m_total = await _fetch_wanted(cli, "/api/movies/wanted")
+            eps, e_total = await _fetch_wanted(cli, "/api/episodes/wanted")
             if m_total == 0 and e_total == 0:
                 return {"ok": True, "status": 200, "detail": "✅ Nothing is missing subtitles."}
             # The wanted endpoints carry NO poster/year — only radarrId /
@@ -680,16 +676,10 @@ async def _wanted_skill(host_row: dict, chip: dict, *,
 
 
 async def _fetch_wanted_rows(cli, base: str, api_key: str, sub_path: str) -> list:
-    """The wanted-list rows (dicts) for movies / episodes — ``[]`` on any
-    failure. Shared by the resolver + the wanted skill's fetch."""
-    try:
-        r = await cli.get(base + sub_path, headers=_headers(api_key),
-                          params={"length": "500", "start": "0"})
-        if r.status_code != 200:
-            return []
-        body = r.json()
-    except (httpx.HTTPError, OSError, ValueError, TypeError):
-        return []
+    """The wanted-list rows (dicts) for movies / episodes. Raises when they
+    can't be read: that isn't "nothing is missing"."""
+    body = read_json(await cli.get(base + sub_path, headers=_headers(api_key),
+                                   params={"length": "500", "start": "0"}))
     rows = body.get("data") if isinstance(body, dict) else body
     return [x for x in rows if isinstance(x, dict)] if isinstance(rows, list) else []
 
@@ -700,7 +690,6 @@ async def _resolve_subtitle_target(cli, base: str, api_key: str, needle: str):
     ``episode:<seriesId>:<episodeId>``) OR a free-text title (the AI / Telegram
     path) matched against the current wanted list. Returns the tuple, or a ready
     ``{ok, ...}`` dict (not-found / nothing-matched) for the caller to return."""
-    nl = needle.lower()
     movies = await _fetch_wanted_rows(cli, base, api_key, "/api/movies/wanted")
     eps = await _fetch_wanted_rows(cli, base, api_key, "/api/episodes/wanted")
     if needle.startswith("movie:"):
@@ -722,17 +711,17 @@ async def _resolve_subtitle_target(cli, base: str, api_key: str, needle: str):
         return {"ok": False, "status": 404,
                 "detail": "that episode isn't in Bazarr's wanted list anymore"}
     # Free-text title match (the AI / Telegram path).
-    for m in movies:
-        if nl in _wanted_title(m).lower():
-            return "movie", {"movie_id": safe_int(m.get("radarrId"))}, _wanted_title(m)
-    for e in eps:
-        if nl in _wanted_title(e).lower():
-            return ("episode",
-                    {"series_id": safe_int(e.get("sonarrSeriesId")),
-                     "episode_id": safe_int(e.get("sonarrEpisodeId"))},
-                    _wanted_title(e))
-    return {"ok": True, "status": 200,
-            "detail": f"🔍 Nothing in the wanted list matches \"{needle}\"."}
+    if not movies and not eps:
+        return {"ok": True, "status": 200, "detail": "✅ Nothing is missing subtitles."}
+    row, no_match = pick_named([*movies, *eps], needle, what="item missing subtitles",
+                               loose=True, names=_wanted_title)
+    if row is None:
+        return no_match or {}
+    if row.get("sonarrEpisodeId"):
+        return ("episode", {"series_id": safe_int(row.get("sonarrSeriesId")),
+                            "episode_id": safe_int(row.get("sonarrEpisodeId"))},
+                _wanted_title(row))
+    return "movie", {"movie_id": safe_int(row.get("radarrId"))}, _wanted_title(row)
 
 
 # noinspection DuplicatedCode
@@ -754,8 +743,8 @@ async def _search_subtitles_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[bazarr] INFO bazarr_search_subtitles host={host_id} target={needle!r}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=30.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=30.0,
+                             follow_redirects=True) as cli:
             target = await _resolve_subtitle_target(cli, base, api_key, needle)
             if isinstance(target, dict):  # not-found / nothing-matched
                 return target

@@ -47,6 +47,7 @@ from typing import Any, Optional
 import httpx
 
 from logic.apps._common import (
+    AppClient,
     cache_key, fetch_gate, fleet_blocker_action, fleet_blocker_status,
     fleet_disable_skills, fleet_fan_out, fleet_instances, fleet_run_skill,
     fleet_top, fmt_int_grouped, peek_cache, resolve_base_url, resolve_cache_ttl)
@@ -174,7 +175,7 @@ async def _authenticate(base: str, password: str) -> str:
     """POST /api/auth and return a fresh SID. Raises RuntimeError on
     rejected / unreachable auth."""
     try:
-        async with httpx.AsyncClient(verify=False, timeout=10.0, follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=10.0, follow_redirects=True) as cli:
             r = await cli.post(base + "/api/auth", json={"password": password})
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         raise RuntimeError(f"{type(e).__name__}: {e}")
@@ -207,7 +208,7 @@ async def _logout(base: str, sid: str) -> None:
     """Best-effort DELETE /api/auth — frees the session slot. Never raises."""
     # noinspection PyBroadException
     try:
-        async with httpx.AsyncClient(verify=False, timeout=6.0, follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=6.0, follow_redirects=True) as cli:
             await cli.request("DELETE", base + "/api/auth", headers={"X-FTL-SID": sid})
     except Exception:  # noqa: BLE001
         pass
@@ -239,7 +240,7 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, **_kw)
     ver = ""
     # noinspection PyBroadException
     try:
-        async with httpx.AsyncClient(verify=False, timeout=8.0, follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=8.0, follow_redirects=True) as cli:
             vr = await cli.get(base + "/api/info/version", headers={"X-FTL-SID": sid})
         if vr.status_code == 200:
             ver = _version_str(vr.json())
@@ -395,7 +396,7 @@ async def fetch_data(host_row: dict, chip: dict, *,
         return hit
 
     async def _authed_get(auth_sid: str, path: str) -> tuple[int, Any]:
-        async with httpx.AsyncClient(verify=False, timeout=12.0, follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=12.0, follow_redirects=True) as cli:
             r = await cli.get(base + path, headers={"X-FTL-SID": auth_sid, "Accept": "application/json"})
         # noinspection PyBroadException
         try:
@@ -540,7 +541,7 @@ async def _set_blocking(base: str, sid: str, enabled: bool, timer_s: int = 0) ->
     body: dict[str, Any] = {"blocking": bool(enabled),
                             "timer": (int(timer_s) if (not enabled and timer_s > 0) else None)}
     try:
-        async with httpx.AsyncClient(verify=False, timeout=12.0, follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=12.0, follow_redirects=True) as cli:
             r = await cli.post(base + "/api/dns/blocking", json=body,
                                headers={"X-FTL-SID": sid})
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
@@ -557,7 +558,7 @@ async def _run_gravity(base: str, sid: str) -> None:
     update). The endpoint may stream output; we just need a non-error
     status. Generous timeout (gravity can take a while). Raises on failure."""
     try:
-        async with httpx.AsyncClient(verify=False, timeout=120.0, follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=120.0, follow_redirects=True) as cli:
             r = await cli.post(base + "/api/action/gravity", headers={"X-FTL-SID": sid})
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         raise RuntimeError(f"{type(e).__name__}: {e}")
@@ -601,7 +602,7 @@ async def _set_domain(base: str, sid: str, domain: str, block: bool) -> None:
     {domain}. Idempotent — a 409 'already exists' (add) and a 404 'not found'
     (remove) are treated as success. Raises RuntimeError otherwise."""
     try:
-        async with httpx.AsyncClient(verify=False, timeout=12.0, follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=12.0, follow_redirects=True) as cli:
             if block:
                 r = await cli.post(base + "/api/domains/deny/exact",
                                    json={"domain": domain},
@@ -690,7 +691,7 @@ async def _add_regex_deny(base: str, sid: str, pattern: str) -> None:
     ``{domain: <pattern>}``. Idempotent — a 409 'already exists' is the
     requested end-state, so treated as success. Raises RuntimeError otherwise."""
     try:
-        async with httpx.AsyncClient(verify=False, timeout=12.0, follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=12.0, follow_redirects=True) as cli:
             r = await cli.post(base + "/api/domains/deny/regex",
                                json={"domain": pattern}, headers={"X-FTL-SID": sid})
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001

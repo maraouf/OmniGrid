@@ -20,12 +20,16 @@ custom logic.
 """
 from __future__ import annotations
 
+import asyncio
+import json
 from types import ModuleType
 from typing import Any, Optional
 
+import httpx
+
 from logic.coerce import int_or_none
 
-from ._common import chip_is_docker_linked
+from ._common import chip_is_docker_linked, plain_detail
 from . import adguardhome
 from . import adguardhome_sync
 from . import apc
@@ -409,7 +413,11 @@ async def run_app_skill(slug: str, skill_id: str, host_row: dict, chip: dict,
                         **kwargs) -> dict:
     """Dispatch one skill to its per-app module's ``run_skill`` coroutine.
     Raises ``ValueError`` when the slug has no module / no ``run_skill`` / an
-    unknown ``skill_id`` so the caller can map it to an HTTP 400 / 404."""
+    unknown ``skill_id`` so the caller can map it to an HTTP 400 / 404.
+
+    Nothing else escapes: whatever goes wrong inside the module becomes
+    ``{"ok": False, "detail": …}``, so every surface (web, slash command, chat
+    button, assistant) can say so and record it."""
     _hid = kwargs.get("host_id")
     _sidx = kwargs.get("service_idx")
     mod = module_for_slug(slug)
@@ -436,7 +444,20 @@ async def run_app_skill(slug: str, skill_id: str, host_row: dict, chip: dict,
                           "its container / stack instead."}
     print(f"[app_skill] INFO run start slug={slug!r} skill={skill_id!r} "
           f"host={_hid} svc_idx={_sidx}")
-    result = await mod.run_skill(skill_id, host_row, chip, **kwargs)
+    try:
+        result = await mod.run_skill(skill_id, host_row, chip, **kwargs)
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        raise
+    except json.JSONDecodeError:
+        result = {"ok": False, "detail": "the app gave an answer OmniGrid can't read"}
+    except (ValueError, RuntimeError, httpx.HTTPError, OSError) as e:
+        result = {"ok": False, "detail": str(e) or type(e).__name__}
+    except Exception as e:  # noqa: BLE001
+        print(f"[app_skill] error: {slug!r} {skill_id!r} could not handle the app's "
+              f"answer: {type(e).__name__}: {e}")
+        result = {"ok": False, "detail": "the app gave an answer OmniGrid can't read"}
+    if isinstance(result, dict) and isinstance(result.get("detail"), str):
+        result["detail"] = plain_detail(result["detail"])
     _ok = isinstance(result, dict) and result.get("ok")
     _detail = (result or {}).get("detail") if isinstance(result, dict) else None
     if _ok:

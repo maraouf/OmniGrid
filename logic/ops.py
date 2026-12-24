@@ -56,7 +56,7 @@ import sqlite3 as _sqlite3
 import time  # noqa: F401 — used at 11 `time.time()` callsites; same
 # shadow-from-ops_extras false-positive as `asyncio` above.
 import uuid
-from typing import Awaitable, Callable, Optional, Union
+from typing import Any, Awaitable, Callable, Optional, Union
 
 # noinspection PyUnresolvedReferences
 import httpx  # noqa: F401 — used at `except httpx.HTTPError`; same
@@ -711,6 +711,13 @@ NOTIFY_TEMPLATE_SAMPLES_BY_EVENT: dict[str, dict] = {
         "type": "prayer_reminder",
     },
 }
+
+
+def admin_audit(op_type: str, **fields: Any) -> None:
+    """:func:`write_admin_audit` on a connection of its own, for ``async`` code:
+    ``await run_write(ops.admin_audit, "...", actor=...)``."""
+    with db_conn() as conn:
+        write_admin_audit(conn, op_type, **fields)
 
 
 def samples_for_event(event: Optional[str]) -> dict:
@@ -1508,17 +1515,27 @@ def persist_history(op: Operation) -> None:
         # as it was, the row would read "running" for good.
         op.done("error", "Interrupted: OmniGrid stopped before this finished")
     duration = (op.ended or time.time()) - op.started
-    with db_conn() as c:
-        cur = c.execute(
-            "INSERT INTO history "
-            "(ts,op_type,target_kind,target_name,target_id,target_stack,status,duration,events,error,actor) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (op.started, op.op_type, "op",
-             op.target_name, op.target_id, op.target_stack,
-             op.status, duration,
-             json.dumps(op.events), op.error, op.actor),
-        )
-        history_id = cur.lastrowid
+    # Another write can hold the database longer than one attempt waits. This runs
+    # in a worker thread, so waiting again costs nothing, and the row is the only
+    # trace the operation leaves.
+    history_id: Optional[int] = None
+    for left in range(4, -1, -1):
+        try:
+            with db_conn() as c:
+                history_id = c.execute(
+                    "INSERT INTO history "
+                    "(ts,op_type,target_kind,target_name,target_id,target_stack,status,duration,events,error,actor) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (op.started, op.op_type, "op",
+                     op.target_name, op.target_id, op.target_stack,
+                     op.status, duration,
+                     json.dumps(op.events), op.error, op.actor),
+                ).lastrowid
+            break
+        except _sqlite3.OperationalError as e:
+            if not left or "locked" not in str(e):
+                raise
+            print(f"[ops] note: the database is busy, storing {op.op_type} again shortly")
     try:
         metrics.OPS_TOTAL.labels(op_type=op.op_type, status=op.status).inc()
     except (ValueError, AttributeError) as e:
@@ -1612,12 +1629,24 @@ async def _notify_medium_apprise(
             r = await client.post(url, json=payload)
             if r.status_code >= 400:
                 print(f"[notify] apprise FAILED {r.status_code} → {url} body={r.text[:200]}")
-                return {"ok": False, "status": r.status_code, "body": r.text[:200]}
+                return {"ok": False, "status": r.status_code, "detail":
+                    f"Apprise answered HTTP {r.status_code}: {r.text[:200]}".rstrip(": ")}
             print(f"[notify] apprise ok {r.status_code} → {url} tag={tag!r}")
             return {"ok": True, "status": r.status_code}
     except (httpx.HTTPError, OSError, ValueError) as e:
         print(f"[notify] apprise ERROR → {url}: {e}")
         return {"ok": False, "error": str(e)}
+
+
+def _store_notification(row: tuple) -> tuple[int, int]:
+    """Insert one in-app notification; its id and how many are unread now."""
+    with db_conn() as c:
+        cur = c.execute(
+            "INSERT INTO notifications "
+            "(ts, event, severity, title, body, actor, target_kind, target_id, metadata, read_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)", row)
+        unread = c.execute("SELECT COUNT(*) FROM notifications WHERE read_at IS NULL").fetchone()
+        return int(cur.lastrowid or 0), int(unread[0])
 
 
 # noinspection DuplicatedCode
@@ -1649,21 +1678,10 @@ async def _notify_medium_app(
             print(f"[notify] app metadata not JSON-serialisable, dropping: {e}")
             md_json = None
     try:
-        with db_conn() as c:
-            cur = c.execute(
-                "INSERT INTO notifications "
-                "(ts, event, severity, title, body, actor, target_kind, target_id, metadata, read_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
-                (
-                    ts, event or "", severity, title or "", body,
-                    actor_username, target_kind, target_id, md_json,
-                ),
-            )
-            new_id = cur.lastrowid
-            unread_row = c.execute(
-                "SELECT COUNT(*) AS n FROM notifications WHERE read_at IS NULL"
-            ).fetchone()
-            unread_count = int(unread_row["n"]) if unread_row else 0
+        # In a thread: a busy database would otherwise hold up every request.
+        new_id, unread_count = await asyncio.to_thread(_store_notification, (
+            ts, event or "", severity, title or "", body,
+            actor_username, target_kind, target_id, md_json))
     except (_sqlite3.Error, RuntimeError) as insert_err:
         print(f"[notify] app INSERT failed: {insert_err}")
         return {"ok": False, "error": str(insert_err)}
@@ -1830,8 +1848,11 @@ async def notify(
     target_kind: Optional[str] = None,
     target_id: Optional[str] = None,
     metadata: Optional[dict] = None,
-) -> None:
+) -> dict:
     """Fire one notification through every enabled medium in parallel.
+
+    Returns ``{sent: [medium], failed: {medium: reason}, skipped: reason}`` for a
+    caller that has to say whether it arrived; most fire and forget.
 
     Back-compat: every existing call site of ``notify(title, body, status,
     event=..., actor_username=...)`` still works unchanged. The new
@@ -1896,7 +1917,7 @@ async def notify(
                 _target_bits.append(f"target={(target_kind or '?')}:{target_id!r}")
             _ctx = (" (" + ", ".join(_target_bits) + ")") if _target_bits else ""
             print(f"[notify] skipped — event '{event}' disabled by operator{_ctx}")
-            return
+            return {"sent": [], "failed": {}, "skipped": "this event is switched off"}
     # Template override. Pull the legacy literal `title` / `body` apart
     # into structured placeholder values so the renderer has something
     # to substitute. The caller's title carries the target name (every
@@ -2046,7 +2067,8 @@ async def notify(
             f"[notify] skipped — {_route_src} opted out of "
             f"'{event}' across every medium"
         )
-        return
+        return {"sent": [], "failed": {},
+                "skipped": "this event is switched off for every channel in Profile → Notifications"}
     # Build the per-medium dispatch list (skip disabled).
     senders: list[Awaitable[dict]] = []
     fired_mediums: list[str] = []
@@ -2082,13 +2104,25 @@ async def notify(
         fired_mediums.append(medium_name)
     if not senders:
         print("[notify] no mediums enabled — every channel dropped")
-        return
+        return {"sent": [], "failed": {}, "skipped": "no channel is switched on for it"}
     results = await asyncio.gather(*senders, return_exceptions=True)
+    sent: list[str] = []
+    failed: dict[str, str] = {}
     for medium_name, result in zip(fired_mediums, results):
+        if isinstance(result, dict) and result.get("skipped"):
+            continue  # switched on but never set up: nothing was tried
+        if isinstance(result, dict) and result.get("ok") is False:
+            failed[medium_name] = str(result.get("detail") or result.get("error") or "not sent")
+        elif isinstance(result, Exception):
+            failed[medium_name] = f"{type(result).__name__}: {result}"
+        else:
+            sent.append(medium_name)
         if isinstance(result, Exception):
             # Verb avoids the ERROR-severity classifier regex per
             # the project conventions — `dropped` reads as an outcome, not a failure.
             print(f"[notify] medium '{medium_name}' dropped: {result}")
+    return {"sent": sent, "failed": failed,
+            "skipped": "" if sent or failed else "no channel that is switched on is set up"}
 
 
 async def notify_one_medium(

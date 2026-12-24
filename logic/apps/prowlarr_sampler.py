@@ -68,6 +68,10 @@ async def _probe_one(host_id: str, service_idx: int,
         return
     if not isinstance(data, dict) or not data.get("available"):
         return
+    if not data.get("stats_read"):
+        # The counters are totals since the start. A made-up 0 would make the next
+        # day's figure that whole total.
+        return
     row = (int(time.time()), host_id, int(service_idx),
            safe_int(data.get("queries")), safe_int(data.get("grabs")),
            safe_int(data.get("failed_queries")), safe_int(data.get("avg_response_ms")))

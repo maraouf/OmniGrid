@@ -81,8 +81,10 @@ from typing import Any, Collection, Optional
 
 import httpx
 from logic.external_urls import ExternalURL
+from logic.writes import run_write
 
 from logic.apps._common import (
+    AppClient, pick_named, read_json,
     cache_key, fetch_gate, image_redirect_allowed_for_hosts, peek_cache,
     resolve_cache_ttl, resolve_credential_target)
 from logic.coerce import as_dict, as_list, safe_float, safe_int
@@ -1052,8 +1054,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, **_kw)
         return err
     url = base + "/api/v1/request/count"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=10.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=10.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(url, headers=_headers(key))
             ver = await _fetch_version(cli, base, key)
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
@@ -1093,8 +1095,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
         return hit
     count_url = base + "/api/v1/request/count"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(count_url, headers=_headers(api_key))
             # Open-issue count + version are nice-to-haves; a failure on
             # either must NOT fail the card.
@@ -1235,7 +1237,7 @@ async def run_skill(skill_id: str, host_row: dict, chip: dict, *,
         return await _suggest_skill(host_row, chip, host_id=host_id,
                                     actor_username=actor_username)
     if skill_id == "seerr_set_filter":
-        return _set_filter_skill(arg, actor_username)
+        return await run_write(_set_filter_skill, arg, actor_username)
     if skill_id == "seerr_show_filters":
         return _show_filters_skill(actor_username)
     raise ValueError(f"unknown skill: {skill_id!r}")
@@ -1395,24 +1397,11 @@ async def _seerr_media_detail(cli: httpx.AsyncClient, base: str, api_key: str,
 async def _seerr_list_requests(cli: httpx.AsyncClient, base: str, api_key: str,
                                filt: str, take: int) -> list:
     """One page of requests for a status filter. Returns the raw results list
-    (each a dict whose 'media' sub-object carries tmdbId / mediaType). [] on
-    any failure."""
-    try:
-        r = await cli.get(base + "/api/v1/request",
-                          headers=_headers(api_key),
-                          params={"take": take, "filter": filt, "sort": "added"})
-    except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
-        print(f"[seerr] warning: request list ({filt}) failed — "
-              f"{type(e).__name__}: {e}")
-        return []
-    if r.status_code != 200:
-        print(f"[seerr] warning: request list ({filt}) HTTP {r.status_code}")
-        return []
-    try:
-        _raw = (r.json() or {}).get("results")
-        return _raw if isinstance(_raw, list) else []
-    except (ValueError, TypeError):
-        return []
+    (each a dict whose 'media' sub-object carries tmdbId / mediaType). Raises
+    when it can't be read, so a refused key isn't "nothing there"."""
+    r = await cli.get(base + "/api/v1/request", headers=_headers(api_key),
+                      params={"take": take, "filter": filt, "sort": "added"})
+    return as_list(as_dict(read_json(r)).get("results"))
 
 
 # noinspection DuplicatedCode
@@ -1452,8 +1441,8 @@ async def _requests_skill(host_row: dict, chip: dict, *,
     rich: list[dict] = []
     total_shown = 0
     try:
-        async with httpx.AsyncClient(verify=False, timeout=25.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=25.0,
+                             follow_redirects=True) as cli:
             sem = asyncio.Semaphore(_REQUEST_TITLE_CONCURRENCY)
 
             # noinspection PyShadowingNames
@@ -1549,32 +1538,27 @@ async def _requests_skill(host_row: dict, chip: dict, *,
             "count_i18n": "apps.seerr.requests_count", "items": rich}
 
 
-async def _seerr_search_movie(base: str, api_key: str, query: str) -> Optional[dict]:
+async def _seerr_search_movie(base: str, api_key: str, query: str, *,
+                              exact: bool = False) -> Optional[dict]:
     """Resolve a movie by title via Seerr's TMDB-backed search. Returns the
     top ``mediaType == 'movie'`` result as ``{id, title, year, overview,
-    poster_path, status}`` or ``None`` when nothing matches / the call
-    fails."""
+    poster_path, status}`` or ``None`` when nothing matches. ``exact`` takes only
+    a movie with that very title. Raises when the search itself fails."""
     url = base + "/api/v1/search"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(url, headers=_headers(api_key),
                               params={"query": query, "page": 1})
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
-        print(f"[seerr] warning: search failed for {query!r} — {type(e).__name__}: {e}")
-        return None
-    if r.status_code != 200:
-        print(f"[seerr] warning: search HTTP {r.status_code} for {query!r}")
-        return None
-    try:
-        _raw = (r.json() or {}).get("results")
-        results: list = _raw if isinstance(_raw, list) else []
-    except (ValueError, TypeError):
-        return None
-    for item in results:
+        raise RuntimeError(f"couldn't search Seerr: {type(e).__name__}: {e}")
+    for item in as_list(as_dict(read_json(r)).get("results")):
         if not isinstance(item, dict):
             continue
-        if (item.get("mediaType") or "").strip().lower() != "movie":
+        if str(item.get("mediaType") or "").strip().lower() != "movie":
+            continue
+        name = str(item.get("title") or "").strip().lower()
+        if exact and name != query.strip().lower():
             continue
         media_info = as_dict(item.get("mediaInfo"))
         return {
@@ -1622,16 +1606,20 @@ async def _request_skill(host_row: dict, chip: dict, *,
     base = resolve_base_url(host_row, chip)
     if not base:
         return {"ok": False, "status": 0, "detail": "no upstream URL configured"}
-    # Numeric arg → request that TMDB id directly (the suggest skill hands
-    # the model a tmdb id it can re-use for an exact request). Otherwise
-    # search by title.
+    # ``tmdb:<id>`` (the Request button of a suggestion) is that very film. A
+    # bare number is a title first ("1917"), then a TMDB id.
     title = query
     year = ""
-    if query.isdigit():
-        tmdb_id = int(query)
+    by_id = query[5:].strip() if query.lower().startswith("tmdb:") else ""
+    match = None
+    if not by_id:
+        match = await _seerr_search_movie(base, api_key, query, exact=query.isdigit())
+        if match is None and query.isdigit():
+            by_id = query
+    if by_id:
+        tmdb_id = safe_int(by_id)
         already_status = 0
     else:
-        match = await _seerr_search_movie(base, api_key, query)
         if not match or not match.get("id"):
             return {"ok": False, "status": 404,
                     "detail": f"no movie found matching “{query}”"}
@@ -1648,8 +1636,8 @@ async def _request_skill(host_row: dict, chip: dict, *,
     print(f"[seerr] INFO seerr_request_movie host={host_id} title={label!r} "
           f"tmdb_id={tmdb_id}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             r = await cli.post(base + "/api/v1/request",
                                headers=_headers(api_key),
                                json={"mediaType": "movie", "mediaId": tmdb_id})
@@ -1679,32 +1667,27 @@ async def _request_skill(host_row: dict, chip: dict, *,
 
 
 # noinspection DuplicatedCode
-async def _seerr_search_tv(base: str, api_key: str, query: str) -> Optional[dict]:
+async def _seerr_search_tv(base: str, api_key: str, query: str, *,
+                           exact: bool = False) -> Optional[dict]:
     """Resolve a TV show by title via Seerr's TMDB-backed search. Returns the
     top ``mediaType == 'tv'`` result as ``{id, title, year, status}`` or
-    ``None`` on no match / failure. Mirrors ``_seerr_search_movie`` but keys on
+    ``None`` on no match; raises when the search itself fails. Mirrors ``_seerr_search_movie`` but keys on
     the tv fields (``name`` / ``firstAirDate``)."""
     url = base + "/api/v1/search"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(url, headers=_headers(api_key),
                               params={"query": query, "page": 1})
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
-        print(f"[seerr] warning: tv search failed for {query!r} — {type(e).__name__}: {e}")
-        return None
-    if r.status_code != 200:
-        print(f"[seerr] warning: tv search HTTP {r.status_code} for {query!r}")
-        return None
-    try:
-        _raw = (r.json() or {}).get("results")
-        results: list = _raw if isinstance(_raw, list) else []
-    except (ValueError, TypeError):
-        return None
-    for item in results:
+        raise RuntimeError(f"couldn't search Seerr: {type(e).__name__}: {e}")
+    for item in as_list(as_dict(read_json(r)).get("results")):
         if not isinstance(item, dict):
             continue
-        if (item.get("mediaType") or "").strip().lower() != "tv":
+        if str(item.get("mediaType") or "").strip().lower() != "tv":
+            continue
+        name = str(item.get("name") or "").strip().lower()
+        if exact and name != query.strip().lower():
             continue
         media_info = as_dict(item.get("mediaInfo"))
         return {
@@ -1739,11 +1722,16 @@ async def _request_tv_skill(host_row: dict, chip: dict, *,
         return {"ok": False, "status": 0, "detail": "no upstream URL configured"}
     title = query
     year = ""
-    if query.isdigit():
-        tmdb_id = int(query)
+    by_id = query[5:].strip() if query.lower().startswith("tmdb:") else ""
+    match = None
+    if not by_id:
+        match = await _seerr_search_tv(base, api_key, query, exact=query.isdigit())
+        if match is None and query.isdigit():
+            by_id = query
+    if by_id:
+        tmdb_id = safe_int(by_id)
         already_status = 0
     else:
-        match = await _seerr_search_tv(base, api_key, query)
         if not match or not match.get("id"):
             return {"ok": False, "status": 404,
                     "detail": f"no TV show found matching “{query}”"}
@@ -1758,8 +1746,8 @@ async def _request_tv_skill(host_row: dict, chip: dict, *,
                 "tmdb_id": tmdb_id}
     print(f"[seerr] INFO seerr_request_tv host={host_id} title={label!r} tmdb_id={tmdb_id}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             r = await cli.post(base + "/api/v1/request", headers=_headers(api_key),
                                json={"mediaType": "tv", "mediaId": tmdb_id,
                                      "seasons": "all"})
@@ -1787,14 +1775,12 @@ async def _request_tv_skill(host_row: dict, chip: dict, *,
 
 
 async def _find_request(cli: httpx.AsyncClient, base: str, api_key: str,
-                        query: str, filt: str) -> "Optional[tuple[int, str, str]]":
+                        query: str, filt: str, *, loose: bool = False,
+                        ) -> "tuple[int, str, str] | dict | None":
     """Find the request (in status ``filt`` — 'pending' / 'failed' / …) whose
-    resolved title matches ``query``. Returns ``(request_id, label,
-    media_type)`` — an exact (year-stripped) title match wins, else the first
-    substring match. ``None`` when nothing matches."""
-    needle = (query or "").strip().lower()
-    if not needle:
-        return None
+    title is ``query``. Returns ``(request_id, label, media_type)``, or the
+    ready error of ``pick_named`` when it isn't clear which one is meant."""
+    what = f"{filt} request"
     results = await _seerr_list_requests(cli, base, api_key, filt,
                                          _REQUEST_LIST_TAKE)
     cands: list = []
@@ -1811,16 +1797,11 @@ async def _find_request(cli: httpx.AsyncClient, base: str, api_key: str,
         return None
     details = await asyncio.gather(
         *[_seerr_media_detail(cli, base, api_key, mt, tid) for (_, mt, tid) in cands])
-    partial = None
-    for (rid, mtype, tid), (label, _poster) in zip(cands, details):
-        lab = (label or f"TMDB {tid}").strip()
-        ll = lab.lower()
-        base_title = re.sub(r"\s*\(\d{4}\)\s*$", "", ll).strip()
-        if base_title == needle or ll == needle:
-            return rid, lab, mtype
-        if partial is None and (needle in ll or ll.startswith(needle)):
-            partial = (rid, lab, mtype)
-    return partial
+    rows = [{"id": rid, "label": (label or f"TMDB {tid}").strip(), "type": mtype}
+            for (rid, mtype, tid), (label, _poster) in zip(cands, details)]
+    row, no_match = pick_named(rows, query, what=what, loose=loose,
+                               names=lambda r: r["label"])
+    return (row["id"], row["label"], row["type"]) if row else no_match
 
 
 # Seerr `request.status` enum: 1 pending-approval · 2 approved · 3 declined.
@@ -1830,23 +1811,15 @@ _SEERR_REQUEST_STATUS_PENDING = 1
 async def _request_by_id(cli: httpx.AsyncClient, base: str, api_key: str,
                          req_id: int) -> "Optional[tuple[int, str, str, int]]":
     """Fetch ONE request by id via ``GET /api/v1/request/{id}`` and resolve its
-    ``(request_id, label, media_type, status)``. ``None`` on any non-200 / parse
-    failure. The label is resolved through the media detail endpoint (same as the
+    ``(request_id, label, media_type, status)``. ``None`` when Seerr has no such
+    request; raises when it can't be read. The label is resolved through the media detail endpoint (same as the
     title path), falling back to ``TMDB <id>``."""
     if req_id <= 0:
         return None
-    try:
-        r = await cli.get(f"{base}/api/v1/request/{req_id}", headers=_headers(api_key))
-    except (httpx.HTTPError, OSError):
+    r = await cli.get(f"{base}/api/v1/request/{req_id}", headers=_headers(api_key))
+    if r.status_code == 404:
         return None
-    if getattr(r, "status_code", 0) != 200:
-        return None
-    try:
-        body = r.json() or {}
-    except (ValueError, TypeError):
-        return None
-    if not isinstance(body, dict):
-        return None
+    body = as_dict(read_json(r))
     media = as_dict(body.get("media"))
     tid = safe_int(media.get("tmdbId"))
     mtype = str(media.get("mediaType") or "movie").strip().lower()
@@ -1876,7 +1849,7 @@ async def _resolve_request_target(cli: httpx.AsyncClient, base: str, api_key: st
                     "detail": f"“{label}” is no longer pending — only pending "
                               f"requests can be {verb}d"}
         return req_id, label, mtype
-    match = await _find_request(cli, base, api_key, q, filt)
+    match = await _find_request(cli, base, api_key, q, filt, loose=verb == "approve")
     if not match:
         return {"ok": False, "status": 404,
                 "detail": f"no PENDING request matched “{q}” — only "
@@ -1906,8 +1879,8 @@ async def _approve_decline_skill(host_row: dict, chip: dict, *,
         return {"ok": False, "status": 0, "detail": "no upstream URL configured"}
     print(f"[seerr] INFO seerr_{verb}_request host={host_id} query={query!r}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             # The per-row button supplies an exact `req:<id>` arg — resolve it
             # directly (the AI / Telegram free-text path matches a title).
             match = await _resolve_request_target(cli, base, api_key, query,
@@ -1951,21 +1924,9 @@ async def _approve_all_pending_skill(host_row: dict, chip: dict, *,
         return {"ok": False, "status": 0, "detail": "no upstream URL configured"}
     print(f"[seerr] INFO seerr_approve_all_pending host={host_id}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=30.0,
-                                     follow_redirects=True) as cli:
-            lr = await cli.get(base + "/api/v1/request", headers=_headers(api_key),
-                               params={"take": 100, "skip": 0, "filter": "pending"})
-            if lr.status_code in (401, 403):
-                return {"ok": False, "status": lr.status_code,
-                        "detail": "auth failed (check Seerr api_key)"}
-            if lr.status_code != 200:
-                return {"ok": False, "status": lr.status_code,
-                        "detail": f"Seerr returned HTTP {lr.status_code} listing "
-                                  f"pending requests"}
-            try:
-                results = as_list((lr.json() or {}).get("results"))
-            except (ValueError, TypeError):
-                results = []
+        async with AppClient(verify=False, timeout=30.0,
+                             follow_redirects=True) as cli:
+            results = await _seerr_list_requests(cli, base, api_key, "pending", 100)
             ids = [safe_int(req.get("id")) for req in results
                    if isinstance(req, dict) and safe_int(req.get("id")) > 0]
             if not ids:
@@ -1986,6 +1947,9 @@ async def _approve_all_pending_skill(host_row: dict, chip: dict, *,
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0,
                 "detail": f"approve-all failed: {type(e).__name__}: {e}"}
+    if not approved:
+        return {"ok": False, "status": 502, "approved": 0, "failed": failed,
+                "detail": f"Seerr didn't approve any of the {failed} pending request(s)."}
     detail = f"✅ Approved {approved} pending request(s)."
     if failed:
         detail += f" {failed} failed."
@@ -2013,9 +1977,11 @@ async def _retry_skill(host_row: dict, chip: dict, *,
         return {"ok": False, "status": 0, "detail": "no upstream URL configured"}
     print(f"[seerr] INFO seerr_retry_request host={host_id} query={query!r}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
-            match = await _find_request(cli, base, api_key, query, "failed")
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
+            match = await _find_request(cli, base, api_key, query, "failed", loose=True)
+            if isinstance(match, dict):
+                return match
             if not match:
                 return {"ok": False, "status": 404,
                         "detail": f"no FAILED request matched “{query}” — only "
@@ -2043,32 +2009,20 @@ async def _seerr_list_issues(cli: httpx.AsyncClient, base: str, api_key: str,
                              filt: str, take: int) -> list:
     """One page of issues for a status filter ('open' / 'resolved' / 'all').
     Returns the raw results list (each a dict whose 'media' sub-object carries
-    tmdbId / mediaType + the issue 'id'). [] on any failure."""
-    try:
-        r = await cli.get(base + "/api/v1/issue", headers=_headers(api_key),
-                          params={"take": take, "filter": filt, "sort": "added"})
-    except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
-        print(f"[seerr] warning: issue list ({filt}) failed — {type(e).__name__}: {e}")
-        return []
-    if r.status_code != 200:
-        print(f"[seerr] warning: issue list ({filt}) HTTP {r.status_code}")
-        return []
-    try:
-        _raw = (r.json() or {}).get("results")
-        return _raw if isinstance(_raw, list) else []
-    except (ValueError, TypeError):
-        return []
+    tmdbId / mediaType + the issue 'id'). Raises when it can't be read, so a
+    refused key isn't "nothing there"."""
+    r = await cli.get(base + "/api/v1/issue", headers=_headers(api_key),
+                      params={"take": take, "filter": filt, "sort": "added"})
+    return as_list(as_dict(read_json(r)).get("results"))
 
 
 # noinspection DuplicatedCode
 async def _find_open_issue(cli: httpx.AsyncClient, base: str, api_key: str,
-                           query: str) -> "Optional[tuple[int, str, str]]":
-    """Find the OPEN issue whose media title matches ``query``. Returns
-    ``(issue_id, label, media_type)`` — exact (year-stripped) title wins, else
-    the first substring match. ``None`` when nothing matches."""
-    needle = (query or "").strip().lower()
-    if not needle:
-        return None
+                           query: str) -> "tuple[int, str, str] | dict | None":
+    """Find the OPEN issue whose media title is ``query``. Returns
+    ``(issue_id, label, media_type)``, or the ready error of ``pick_named`` when
+    it isn't clear which one is meant."""
+    what, loose = "open issue", False
     results = await _seerr_list_issues(cli, base, api_key, "open", _REQUEST_LIST_TAKE)
     cands: list = []
     for iss in results:
@@ -2084,16 +2038,11 @@ async def _find_open_issue(cli: httpx.AsyncClient, base: str, api_key: str,
         return None
     details = await asyncio.gather(
         *[_seerr_media_detail(cli, base, api_key, mt, tid) for (_, mt, tid) in cands])
-    partial = None
-    for (iid, mtype, tid), (label, _poster) in zip(cands, details):
-        lab = (label or f"TMDB {tid}").strip()
-        ll = lab.lower()
-        base_title = re.sub(r"\s*\(\d{4}\)\s*$", "", ll).strip()
-        if base_title == needle or ll == needle:
-            return iid, lab, mtype
-        if partial is None and (needle in ll or ll.startswith(needle)):
-            partial = (iid, lab, mtype)
-    return partial
+    rows = [{"id": rid, "label": (label or f"TMDB {tid}").strip(), "type": mtype}
+            for (rid, mtype, tid), (label, _poster) in zip(cands, details)]
+    row, no_match = pick_named(rows, query, what=what, loose=loose,
+                               names=lambda r: r["label"])
+    return (row["id"], row["label"], row["type"]) if row else no_match
 
 
 # noinspection DuplicatedCode
@@ -2116,9 +2065,11 @@ async def _resolve_issue_skill(host_row: dict, chip: dict, *,
         return {"ok": False, "status": 0, "detail": "no upstream URL configured"}
     print(f"[seerr] INFO seerr_resolve_issue host={host_id} query={query!r}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             match = await _find_open_issue(cli, base, api_key, query)
+            if isinstance(match, dict):
+                return match
             if not match:
                 return {"ok": False, "status": 404,
                         "detail": f"no OPEN issue matched “{query}”"}
@@ -2187,8 +2138,8 @@ async def _tmdb_candidate_movies(tmdb_key: str, tmdb_base: str,
         # TMDB is a public HTTPS endpoint with a real cert — TLS verification
         # stays ON (httpx's default), unlike the Seerr calls which use
         # verify=False for self-signed home-lab certs.
-        async with httpx.AsyncClient(timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(timeout=15.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(url, headers=headers, params=params)
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         print(f"[seerr] warning: TMDB discover failed — {type(e).__name__}: {e}")
@@ -2316,8 +2267,8 @@ async def _seerr_movie_cast(base: str, api_key: str, tmdb_id: int) -> list[str]:
     if not tmdb_id or not (base and api_key):
         return []
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(f"{base}/api/v1/movie/{tmdb_id}",
                               headers=_headers(api_key))
         if getattr(r, "status_code", 0) != 200:
@@ -2337,8 +2288,8 @@ async def _seerr_discover_candidates(base: str, api_key: str,
     a SHUFFLED list of ``{id, title, year, overview, poster_url, status}``."""
     page = random.randint(1, max_page)
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/api/v1/discover/movies",
                               headers=_headers(api_key), params={"page": page})
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
@@ -2407,8 +2358,8 @@ async def _pick_not_in_library(base: str, api_key: str,
     # first (the request path still guards already-owned).
     if not (base and api_key):
         return check[0]
-    async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                 follow_redirects=True) as cli:
+    async with AppClient(verify=False, timeout=15.0,
+                         follow_redirects=True) as cli:
         details = await asyncio.gather(
             *[_seerr_movie_detail(cli, base, api_key, safe_int(c.get("id")))
               for c in check],
@@ -2563,7 +2514,7 @@ async def _suggest_skill(host_row: dict, chip: dict, *,
     tmdb_id = safe_int(pick.get("id"))
     # Remember this suggestion so it's skipped for the cooldown window.
     if tmdb_id and cooldown_hours > 0:
-        _record_suggestion(actor_username, tmdb_id)
+        await run_write(_record_suggestion, actor_username, tmdb_id)
     # Country comes from the pick's detail call (attached by _pick_not_in_library).
     countries = as_list(pick.get("_countries"))
     # Top-billed cast — one best-effort Seerr detail call for the FINAL pick
@@ -2624,7 +2575,7 @@ async def _suggest_skill(host_row: dict, chip: dict, *,
         # TMDB id avoids a re-search. Generic shape: {skill_id, arg, label}.
         "followup": {
             "skill_id": "seerr_request_movie",
-            "arg": str(tmdb_id) if tmdb_id else title,
+            "arg": f"tmdb:{tmdb_id}" if tmdb_id else title,
             "label": f"Request {label} on Seerr",
         } if (tmdb_id or title) else None,
     }

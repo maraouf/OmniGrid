@@ -98,7 +98,10 @@ export default {
       if (!r.ok) {
         return;
       }
-      this.statsAiCost = await r.json();
+      const body = await r.json();
+      if (this.statsAiCostRange === r0) {
+        this.statsAiCost = body;
+      }
     } catch (_) {
     } finally {
       this.statsAiCostLoaded = true;
@@ -400,6 +403,15 @@ export default {
   // Used to gate the AI-emitted run_app_skill dispatch — the generic
   // descriptor is destructive:false, so without this a destructive skill
   // would fire with no inline-confirm chip / autonomous gate.
+  // The page's action for what the assistant asked, used by all three reply
+  // paths. `run_app_skill` itself is harmless, but the app action it carries may
+  // not be, so its descriptor takes that action's own flag.
+  _aiActionDescriptor(actionId, actionData) {
+    const id = (actionId || '').toString().trim();
+    const desc = id ? this._actionDescriptorById(id) : null;
+    return (desc && id === 'run_app_skill' && this._appSkillIsDestructive(actionData))
+      ? Object.assign({}, desc, {destructive: true}) : desc;
+  },
   _appSkillIsDestructive(actionData) {
     const sid = (actionData && actionData.skill_id ? actionData.skill_id : '')
       .toString().trim();
@@ -408,19 +420,21 @@ export default {
     }
     const cc = (this.me && this.me.client_config) || {};
     const map = (cc && cc.app_skills) || {};
+    // Two apps can use the same action name; ask when any of them needs asking.
     // Object.values (not for…in) so we iterate own enumerable values only —
     // no inherited-member leakage, and the slug key isn't needed here.
+    let asks = false;
     for (const list of Object.values(map)) {
       if (!Array.isArray(list)) {
         continue;
       }
       for (const sk of list) {
         if (sk && sk.id === sid) {
-          return !!sk.destructive;
+          asks = asks || !!sk.destructive;
         }
       }
     }
-    return false;
+    return asks;
   },
   // Stamp a long-running Operation onto an assistant turn and follow it to
   // completion, so the chat says what is happening rather than only that
@@ -1415,17 +1429,7 @@ export default {
       // succeeded, the action had parsed, and the chat said nothing happened.
       let answer = (j.text || '').trim();
       const actionId = (j.action || '').toString().trim();
-      let actionDesc = actionId ? this._actionDescriptorById(actionId) : null;
-      // The generic `run_app_skill` descriptor is destructive:false, but a
-      // per-app skill it dispatches (e.g. radarr_remove_movie) can be
-      // destructive. Resolve the REAL flag from the skill registry + clone
-      // the descriptor so the inline-confirm chip (approval mode) / immediate
-      // fire (autonomous mode) gate engages — declaring the flag in SKILLS is
-      // necessary but the AI-emitted path must consult it.
-      if (actionDesc && actionId === 'run_app_skill'
-        && this._appSkillIsDestructive(j.action_data)) {
-        actionDesc = Object.assign({}, actionDesc, {destructive: true});
-      }
+      const actionDesc = this._aiActionDescriptor(actionId, j.action_data);
       // A directive-only reply says what it is going to do, using the action's
       // own label, rather than claiming the model said nothing. A DESTRUCTIVE
       // action is worded as a proposal because that is what it is at this
@@ -2859,7 +2863,7 @@ export default {
     const pr = this.prayer;
     if (pr && pr.configured !== false && pr.timings
       && typeof this.prayerWidgetRows === 'function') {
-      const rows = this.prayerWidgetRows();
+      const rows = this.prayerWidgetRows({opts: {height: 'tall'}});  // all six, not the card's three
       if (rows.length) {
         prayerCtx = {
           location: (pr.location && pr.location.label) || this.userLabel || '',
@@ -3251,7 +3255,8 @@ export default {
     try {
       const s = this.settings || {};
       const settingsPicked = {};
-      const secretSuffixes = /(_token|_password|_secret|_api_key|_private_key|_passphrase)$/;
+      // A community string and the SNMPv3 keys are passwords too.
+      const secretSuffixes = /(_token|_password|_secret|_key|_passphrase|community|_credentials)$/;
       // Nested rollup-objects that DUPLICATE flat keys already in
       // settings — shipping both confuses the AI when the flat
       // and nested versions desync (e.g. operator toggled
@@ -3260,7 +3265,7 @@ export default {
       // grounding; the nested rollups exist only for admin-form
       // hydration shape. Skip them here to avoid the AI seeing
       // contradictory state.
-      const nestedRollupKeys = new Set(['weather', 'asset_inventory']);
+      const nestedRollupKeys = new Set(['weather', 'asset_inventory', 'snmp']);
       for (const k of Object.keys(s)) {
         if (secretSuffixes.test(k)) {
           continue;

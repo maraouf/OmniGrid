@@ -55,10 +55,12 @@ from typing import Any, Optional
 import httpx
 
 from logic.apps._common import (
+    AppClient, pick_named,
     cache_key, peek_cache, resolve_base_url, resolve_cache_ttl)
 from logic.coerce import as_dict, as_list, safe_float, safe_int
 from logic.db import get_setting, set_setting
 from logic.settings_keys import Settings
+from logic.writes import run_write
 
 # Catalog template slugs handled by this module.
 SLUGS: tuple[str, ...] = ("tdarr",)
@@ -308,8 +310,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, **_kw)
         return {"ok": False, "detail": "no upstream URL configured", "status": 0}
     key = (candidate_key or "").strip() or (chip.get("api_key") or "").strip()
     try:
-        async with httpx.AsyncClient(verify=False, timeout=10.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=10.0,
+                             follow_redirects=True) as cli:
             status = await _get(cli, base, key, "/status")
     except RuntimeError as e:
         return {"ok": False, "detail": str(e), "status": 0}
@@ -524,8 +526,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
         """The network section — bounded as a whole by _CARD_TOTAL_BUDGET_S
         (below) so a Tdarr that's slow on every call while a bloated scan
         streams can't run the card past the per-app route budget."""
-        async with httpx.AsyncClient(verify=False, timeout=_CARD_TIMEOUT,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=_CARD_TIMEOUT,
+                             follow_redirects=True) as cli:
             _stats = _stats_doc(await _cruddb(cli, base, api_key, {
                 "collection": "StatisticsJSONDB", "mode": "getById",
                 "docID": "statistics", "obj": {}}))
@@ -824,8 +826,8 @@ async def _status_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[tdarr] INFO tdarr_status host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             nodes = await _get(cli, base, api_key, "/get-nodes")
     except RuntimeError as e:
         return {"ok": False, "status": 0, "detail": str(e)}
@@ -928,19 +930,20 @@ async def _run_bloated_scan(base: str, api_key: str, host_id: str) -> None:
     st = _bloated_state.setdefault(host_id, {})
     started = safe_float(st.get("started")) or time.time()
     try:
-        async with httpx.AsyncClient(verify=False, timeout=_BLOATED_TIMEOUT,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=_BLOATED_TIMEOUT,
+                             follow_redirects=True) as cli:
             bloated = await _find_bloated(cli, base, api_key)
         st.update({"files": bloated, "ts": time.time(), "error": None})
         # Record the measured wall-clock so the next "Scanning…" message can show
         # a real average ETA instead of static "~1–2 minutes" copy.
-        _record_scan_duration(host_id, time.time() - started)
+        await run_write(_record_scan_duration, host_id, time.time() - started)
         print(f"[tdarr] INFO bloated scan done host={host_id} found={len(bloated):,} "
               f"in {_fmt_duration(time.time() - started)}")
     except (asyncio.CancelledError, KeyboardInterrupt):
         raise
     except (RuntimeError, httpx.HTTPError, OSError) as e:  # noqa: BLE001
-        st.update({"ts": time.time(), "error": str(e)})
+        # Not ``ts``: the list from the last good scan isn't any newer for this.
+        st["error"] = str(e)
         print(f"[tdarr] warning: bloated scan failed host={host_id} — {e}")
     finally:
         st["running"] = False
@@ -1046,6 +1049,12 @@ async def _bloated_skill(host_row: dict, chip: dict, *,
     have = st.get("files") is not None and st.get("ts")
     print(f"[tdarr] INFO tdarr_bloated host={hid} running={running} "
           f"cached={'yes' if have else 'no'}")
+    if st.get("error") and not running:
+        # Say it once and stop. Starting the next scan from here kept an open
+        # "results will appear here" message scanning for good.
+        why, st["error"] = st["error"], None
+        return {"ok": False, "status": 502,
+                "detail": f"⚠️ The scan failed: {why}. Run it again to retry."}
     if have:
         age = now - st["ts"]
         fresh = age < _BLOATED_CACHE_TTL and not st.get("error")
@@ -1055,14 +1064,9 @@ async def _bloated_skill(host_row: dict, chip: dict, *,
             note = (f"\n\n⏳ Refreshing… (scan started "
                     f"{int(now - st.get('started', now))}s ago)")
             return _fmt_bloated_result(st["files"], note, pending=True)
-        # Stale (or last scan errored) and nothing running → kick a refresh and
-        # serve what we have with a note.
+        # Stale and nothing running → kick a refresh and serve what we have
+        # with a note.
         _ensure_bloated_scan(base, api_key, hid)
-        if st.get("error"):
-            return {"ok": True, "status": 200, "pending": True,
-                    "detail": (f"⚠️ Last scan errored: {st['error']}\n\n"
-                               "🔍 Re-scanning now — results will appear here "
-                               "automatically.")}
         return _fmt_bloated_result(
             st["files"], "\n\n⏳ Data may be stale — re-scanning…", pending=True)
     if running:
@@ -1130,7 +1134,13 @@ def _requeue_progress_response(rq: dict, now: float, *, noun: str,
         if total:
             out["progress"] = min(100, round(done / total * 100))
         return out
-    if rq.get("ts") and (now - rq["ts"]) < 30 and not rq.get("error"):
+    # The finished run is reported at least once, however late the caller asks
+    # (a browser slows the timers of a hidden tab): asking again after that
+    # starts a new run.
+    recent = bool(rq.get("ts")) and (now - rq["ts"]) < (30 if rq.get("reported") else 900)
+    if recent:
+        rq["reported"] = True
+    if recent and not rq.get("error"):
         done = safe_int(rq.get("done"))
         total = safe_int(rq.get("total"))
         failed = safe_int(rq.get("failed"))
@@ -1151,9 +1161,10 @@ def _requeue_progress_response(rq: dict, now: float, *, noun: str,
                     "detail": f"✅ Requeued {done:,} of {total:,} {noun}(s){tail}."}
         return {"ok": True, "status": 200,
                 "detail": f"✅ Requeued {done:,} {noun}(s) {done_verb}."}
-    if rq.get("ts") and (now - rq["ts"]) < 30 and rq.get("error"):
-        return {"ok": True, "status": 200,
-                "detail": f"⚠️ Requeue errored: {rq['error']}"}
+    if recent:
+        done = safe_int(rq.get("done"))
+        return {"ok": False, "status": 502,
+                "detail": f"⚠️ The requeue stopped after {done:,} file(s): {rq['error']}"}
     return None
 
 
@@ -1167,8 +1178,8 @@ async def _run_requeue_job(base: str, api_key: str, host_id: str, rq: dict,
     post-requeue hook (bloated uses it to invalidate its cache). Records progress
     on ``rq`` via ``_apply_requeue_updates``; never raises out."""
     try:
-        async with httpx.AsyncClient(verify=False, timeout=_BLOATED_TIMEOUT,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=_BLOATED_TIMEOUT,
+                             follow_redirects=True) as cli:
             files = await prepare(cli)
             rq["total"] = len(files)
             done, failed, last_err = await _apply_requeue_updates(
@@ -1221,7 +1232,8 @@ def _ensure_requeue(base: str, api_key: str, host_id: str,
     if rq.get("running"):
         return False
     rq.update({"running": True, "started": time.time(), "done": 0,
-               "total": (len(files) if files else 0), "error": None})
+               "total": (len(files) if files else 0), "error": None, "reported": False,
+               "failed": 0, "last_err": ""})
     _spawn(_run_requeue(base, api_key, host_id, list(files) if files else None))
     return True
 
@@ -1247,7 +1259,8 @@ def _ensure_requeue_failed(base: str, api_key: str, host_id: str) -> bool:
     if rq.get("running"):
         return False
     rq.update({"running": True, "started": time.time(), "done": 0,
-               "total": 0, "error": None})
+               "total": 0, "error": None, "reported": False,
+               "failed": 0, "last_err": ""})
     _spawn(_run_requeue_failed(base, api_key, host_id))
     return True
 
@@ -1409,26 +1422,22 @@ async def _requeue_file_skill(host_row: dict, chip: dict, *,
         return {"ok": False, "status": 0, "detail": "no file given to requeue"}
     hid = str(host_id or "")
     cached = as_list((_bloated_state.get(hid) or {}).get("files"))
-    file_id = target
-    label = target
-    exact = next((f for f in cached if isinstance(f, dict)
-                  and str(f.get("_id") or "") == target), None)
-    if exact is not None:
-        label = os.path.basename(str(exact.get("file") or "")) or file_id
+    base_name = lambda f: os.path.basename(str(f.get("file") or ""))  # noqa: E731
+    row, no_match = pick_named(cached, target, what="file in the last scan",
+                               names=base_name, ids=lambda f: f.get("_id"))
+    if row is not None:
+        file_id = str(row.get("_id") or "")
+        label = base_name(row) or file_id
+    elif "/" in target or "\\" in target:
+        # A Tdarr file id is its full path: usable without a scan at hand.
+        file_id = target
+        label = os.path.basename(target) or target
     else:
-        # Not an exact cached id → try a filename substring match (free-text).
-        tl = target.lower()
-        match = next((f for f in cached if isinstance(f, dict)
-                      and tl in os.path.basename(str(f.get("file") or "")).lower()), None)
-        if match is not None:
-            file_id = str(match.get("_id") or "")
-            label = os.path.basename(str(match.get("file") or "")) or file_id
-    if not file_id:
-        return {"ok": False, "status": 404, "detail": f"no file matched \"{target}\""}
+        return no_match or {}
     print(f"[tdarr] INFO tdarr_requeue_file host={hid} file_id={file_id}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=30.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=30.0,
+                             follow_redirects=True) as cli:
             await _cruddb(cli, base, api_key, {
                 "collection": "FileJSONDB", "mode": "update", "docID": file_id,
                 "obj": {"TranscodeDecisionMaker": "Queued", "HealthCheck": "Queued"}},
@@ -1506,16 +1515,19 @@ async def _pause_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[tdarr] INFO tdarr_{verb} host={host_id}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             changed, total = await _set_all_nodes_paused(cli, base, api_key, paused)
-    except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
+    except (httpx.HTTPError, OSError, RuntimeError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0,
                 "detail": f"{verb} failed: {type(e).__name__}: {e}"}
     if total == 0:
         return {"ok": False, "status": 0,
                 "detail": "no Tdarr nodes are registered (nothing to "
                           f"{verb})."}
+    if not changed:
+        return {"ok": False, "status": 502,
+                "detail": f"Tdarr didn't {verb} any of the {total:,} node(s)."}
     emoji = "⏸️" if paused else "▶️"
     state = "Paused" if paused else "Resumed"
     return {"ok": True, "status": 200,
@@ -1531,8 +1543,8 @@ async def _scan_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[tdarr] INFO tdarr_scan host={host_id}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             libs = as_list(await _cruddb(cli, base, api_key, {
                 "collection": "LibrarySettingsJSONDB", "mode": "getAll",
                 "docID": "", "obj": {}}))
@@ -1552,6 +1564,9 @@ async def _scan_skill(host_row: dict, chip: dict, *,
     except (httpx.HTTPError, OSError, RuntimeError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0,
                 "detail": f"scan failed: {type(e).__name__}: {e}"}
+    if scanned == 0 and libs:
+        return {"ok": False, "status": 502,
+                "detail": f"Tdarr didn't start a scan on any of the {len(libs):,} library(ies)."}
     if scanned == 0:
         return {"ok": False, "status": 0,
                 "detail": "no Tdarr libraries configured to scan."}
@@ -1569,10 +1584,11 @@ async def _cancel_workers_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[tdarr] INFO tdarr_cancel_workers host={host_id}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             nodes = as_dict(await _get(cli, base, api_key, "/get-nodes"))
             killed = 0
+            refused = 0
             for node_id, node in nodes.items():
                 if not isinstance(node, dict):
                     continue
@@ -1586,42 +1602,37 @@ async def _cancel_workers_skill(host_row: dict, chip: dict, *,
                                            {"data": {"nodeID": nid, "workerID": wid}})
                         killed += 1
                     except RuntimeError as e:
+                        refused += 1
                         print(f"[tdarr] warning: kill-worker {wid} failed — {e}")
     except (httpx.HTTPError, OSError, RuntimeError) as e:  # noqa: BLE001
         return {"ok": False, "status": 0,
                 "detail": f"cancel failed: {type(e).__name__}: {e}"}
+    if refused and not killed:
+        return {"ok": False, "status": 502,
+                "detail": f"Tdarr didn't cancel any of the {refused:,} running job(s)."}
     if killed == 0:
         return {"ok": True, "status": 200,
                 "detail": "▶️ No Tdarr workers were running."}
     return {"ok": True, "status": 200,
-            "detail": f"🛑 Cancelled {killed:,} running job(s)."}
+            "detail": f"🛑 Cancelled {killed:,} running job(s)."
+                      + (f" {refused:,} couldn't be cancelled." if refused else "")}
 
 
 # noinspection DuplicatedCode
-def _resolve_worker(nodes: dict, needle: str) -> "tuple[str, str, str] | None":
-    """Resolve a cancel arg to ``(nodeID, workerID, file_name)`` across the live
-    worker map. ``needle`` is either the per-row button's exact
-    ``<nodeID>:<workerID>`` form OR a file-name substring (the AI / Telegram
-    path). ``None`` when nothing matches a running worker."""
-    want_node = want_worker = ""
-    if ":" in needle:
-        want_node, want_worker = (p.strip() for p in needle.split(":", 1))
-    nl = needle.strip().lower()
+def _running_jobs(nodes: dict) -> "list[dict]":
+    """The running transcodes across the live worker map, each as ``{id, nid,
+    wid, file}``; ``id`` is the per-row button's ``<nodeID>:<workerID>``."""
+    jobs: list = []
     for node_id, node in as_dict(nodes).items():
         if not isinstance(node, dict):
             continue
         nid = str(node.get("_id") or node_id or "").strip()
         for worker_id, w in as_dict(node.get("workers")).items():
-            if not isinstance(w, dict) or not w.get("job"):
-                continue
-            wid = str(w.get("_id") or worker_id or "").strip()
-            fname = os.path.basename(str(w.get("file") or "").strip()) or "?"
-            if want_worker:
-                if nid == want_node and wid == want_worker:
-                    return nid, wid, fname
-            elif nl and nl in fname.lower():
-                return nid, wid, fname
-    return None
+            if isinstance(w, dict) and w.get("job"):
+                wid = str(w.get("_id") or worker_id or "").strip()
+                jobs.append({"id": f"{nid}:{wid}", "nid": nid, "wid": wid,
+                             "file": os.path.basename(str(w.get("file") or "").strip()) or "?"})
+    return jobs
 
 
 async def _cancel_worker_skill(host_row: dict, chip: dict, *,
@@ -1640,14 +1651,16 @@ async def _cancel_worker_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[tdarr] INFO tdarr_cancel_worker host={host_id} target={needle!r}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             nodes = as_dict(await _get(cli, base, api_key, "/get-nodes"))
-            match = _resolve_worker(nodes, needle)
-            if not match:
-                return {"ok": False, "status": 404,
-                        "detail": "that transcode isn't running anymore"}
-            nid, wid, fname = match
+            job, no_match = pick_named(
+                _running_jobs(nodes), needle, what="running transcode",
+                names=lambda j: [j["file"], os.path.splitext(j["file"])[0]],
+                ids=lambda j: j["id"])
+            if job is None:
+                return no_match
+            nid, wid, fname = job["nid"], job["wid"], job["file"]
             await _action_post(cli, base, api_key, "/kill-worker",
                                {"data": {"nodeID": nid, "workerID": wid}})
     except (httpx.HTTPError, OSError, RuntimeError) as e:  # noqa: BLE001

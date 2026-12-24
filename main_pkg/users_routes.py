@@ -76,6 +76,7 @@ Endpoints:
 # FastAPI's Depends() injection). Real bugs OUTSIDE these noise classes are
 # fixed inline.
 from main import *  # noqa: E402,F401,F403
+from logic.writes import in_turn, run_write  # noqa: E402
 # IDE contract: PyCharm/Pyright can't trace `from X import *`, so
 # every name resolved through the wildcard above would be flagged as
 # "Unresolved reference". The explicit imports below resolve at
@@ -339,7 +340,8 @@ async def api_me_webauthn_register_start(
 
 
 @app.post("/api/me/webauthn/register-finish")
-async def api_me_webauthn_register_finish(
+@in_turn
+def api_me_webauthn_register_finish(
     body: WebauthnRegisterFinishIn,
     _request: Request,
     user: CurrentUser,
@@ -435,7 +437,8 @@ async def api_me_webauthn_register_finish(
 
 
 @app.delete("/api/me/webauthn/{credential_row_id}")
-async def api_me_webauthn_delete(
+@in_turn
+def api_me_webauthn_delete(
     credential_row_id: int,
     user: CurrentUser,
 ):
@@ -505,7 +508,8 @@ async def api_list_users(_admin: AdminUser):
 
 
 @app.post("/api/users")
-async def api_create_user(
+@in_turn
+def api_create_user(
     u: UserCreate,
     _admin: AdminUser,
 ):
@@ -538,7 +542,8 @@ async def api_create_user(
 
 
 @app.patch("/api/users/{user_id}")
-async def api_update_user(
+@in_turn
+def api_update_user(
     user_id: int,
     p: UserPatch,
     admin: AdminUser,
@@ -580,7 +585,8 @@ async def api_update_user(
 
 
 @app.delete("/api/users/{user_id}")
-async def api_delete_user(
+@in_turn
+def api_delete_user(
     user_id: int,
     admin: AdminUser,
 ):
@@ -630,7 +636,8 @@ async def api_delete_user(
 
 
 @app.post("/api/users/{user_id}/reset-password")
-async def api_reset_password(
+@in_turn
+def api_reset_password(
     user_id: int,
     r: PasswordResetIn,
     admin: AdminUser,
@@ -664,6 +671,39 @@ async def api_reset_password(
 
 
 # noinspection DuplicatedCode
+def _totp_audit(c, op_type: str, username: str, user_id: int, actor: str,
+                message: str) -> Optional[Exception]:
+    """The History entry of a 2FA change by an admin. The change stands even when
+    this can't be written; the error is returned so the admin hears about it."""
+    try:
+        _ops_mod.write_admin_audit(
+            c, op_type, target_kind="auth", target_name=username, target_id=str(user_id),
+            actor=actor, message=message)
+    except Exception as e:  # noqa: BLE001
+        print(f"[totp] audit-log insert failed: {e}")
+        return e
+    return None
+
+
+async def _notify_totp_audit_missing(username: str, user_id: int, actor: str,
+                                     what: str, error: Exception) -> None:
+    """Tell the admins that a 2FA change is missing from History."""
+    try:
+        from logic.ops import notify as _notify
+        await _notify(
+            f"⚠ TOTP audit-row missing for {username}",
+            f"2FA was {what} for {username} by {actor}, but the History entry could "
+            f"not be written: {error!r}. The change itself DID persist.",
+            "warning",
+            event="totp_audit_log_failed",
+            actor_username=actor,
+            target_kind="auth",
+            target_id=str(user_id),
+        )
+    except Exception as _nerr:  # noqa: BLE001
+        print(f"[totp] audit-failure notification ALSO failed: {_nerr}")
+
+
 @app.post("/api/users/{user_id}/disable-totp")
 async def api_admin_disable_totp(
     user_id: int,
@@ -677,57 +717,32 @@ async def api_admin_disable_totp(
     2FA for their role. Audited via the history table with
     op_type='totp_admin_disabled'.
     """
-    with db_conn() as c:
-        target = auth.get_user(c, user_id)
-        if not target:
-            raise HTTPException(status_code=404, detail="User not found.")
-        if target.auth_source != "local":
-            raise HTTPException(
-                status_code=400,
-                detail="Authentik users manage 2FA in their IdP.",
-            )
-        state = auth.get_user_totp_state(c, user_id)
-        if not state["enabled"]:
-            return {"ok": True, "already_disabled": True}
-        auth.clear_user_totp(c, user_id)
-        # Audit row -- mirrors the ssh_run pattern above.
-        try:
-            # `write_admin_audit` calls `assert_op_type` internally and
-            # uses the same column shape so the audit row lands
-            # identically to the previous direct-INSERT.
-            _ops_mod.write_admin_audit(
-                c, "totp_admin_disabled",
-                target_kind="auth",
-                target_name=target.username, target_id=str(user_id),
-                actor=admin.username,
-                message=f"2FA disabled for {target.username} by {admin.username}",
-            )
-        except Exception as e:  # noqa: BLE001
-            # Defensive log + continue is correct (don't roll back the
-            # credential change just because the audit row failed), but
-            # a silent `print` to stderr meant the operator looking at
-            # History saw no record of the change. Escalate to a
-            # notification so the operator sees the missing audit trail
-            # in-app + Apprise. The credential change ITSELF persisted
-            # via `auth.disable_totp` at line ~16266 — the notification
-            # carries the disabled-target + the SQL failure detail.
-            print(f"[totp] audit-log insert failed: {e}")
-            try:
-                from logic.ops import notify as _notify
-                await _notify(
-                    f"⚠ TOTP audit-row missing for {target.username}",
-                    f"2FA was disabled for {target.username} by {admin.username}, "
-                    f"but the History audit-row INSERT failed: {e!r}. "
-                    f"The credential change DID persist; only the audit "
-                    f"trail is missing.",
-                    "warning",
-                    event="totp_audit_log_failed",
-                    actor_username=admin.username,
-                    target_kind="auth",
-                    target_id=str(user_id),
+
+    def _store() -> tuple[Any, Optional[Exception], bool]:
+        """Change the account; returns (user, what went wrong with the History
+        entry, nothing to do)."""
+        with db_conn() as c:
+            _target = auth.get_user(c, user_id)
+            if not _target:
+                raise HTTPException(status_code=404, detail="User not found.")
+            if _target.auth_source != "local":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Authentik users manage 2FA in their IdP.",
                 )
-            except Exception as _nerr:  # noqa: BLE001
-                print(f"[totp] audit-failure notification ALSO failed: {_nerr}")
+            if not auth.get_user_totp_state(c, user_id)["enabled"]:
+                return _target, None, True
+            auth.clear_user_totp(c, user_id)
+            return _target, _totp_audit(
+                c, "totp_admin_disabled", _target.username, user_id, admin.username,
+                f"2FA disabled for {_target.username} by {admin.username}"), False
+
+    target, audit_error, unchanged = await run_write(_store)
+    if unchanged:
+        return {"ok": True, "already_disabled": True}
+    if audit_error:
+        await _notify_totp_audit_missing(target.username, user_id, admin.username,
+                                         "disabled", audit_error)
     print(f"[totp] {target.username} disabled BY ADMIN ({admin.username})")
     return {"ok": True}
 
@@ -759,50 +774,33 @@ async def api_admin_totp_force(
 
     Audited via the history table with op_type='totp_force_set'.
     """
-    with db_conn() as c:
-        target = auth.get_user(c, user_id)
-        if not target:
-            raise HTTPException(status_code=404, detail="User not found.")
-        if target.auth_source != "local":
-            raise HTTPException(
-                status_code=400,
-                detail="Authentik users manage 2FA in their IdP.",
-            )
-        if bool(target.totp_force_required) == bool(body.force):
-            return {"ok": True, "force_required": bool(body.force), "no_change": True}
-        auth.set_user_totp_force_required(c, user_id, bool(body.force))
-        try:
-            _ops_mod.write_admin_audit(
-                c, "totp_force_set",
-                target_kind="auth",
-                target_name=target.username, target_id=str(user_id),
-                actor=admin.username,
-                message=(f"2FA force-required {'enabled' if body.force else 'cleared'} "
-                         f"for {target.username} by {admin.username}"),
-            )
-        except Exception as e:  # noqa: BLE001
-            # Same escalation as totp_admin_disabled — surface the
-            # audit-row failure to the operator via in-app notification
-            # so they know the History trail is missing for this
-            # admin action even though the credential change itself
-            # persisted.
-            print(f"[totp] audit-log insert failed: {e}")
-            try:
-                from logic.ops import notify as _notify
-                await _notify(
-                    f"⚠ TOTP force-set audit-row missing for {target.username}",
-                    f"TOTP force-required was {'enabled' if body.force else 'cleared'} "
-                    f"for {target.username} by {admin.username}, but the History "
-                    f"audit-row INSERT failed: {e!r}. The flag DID persist; "
-                    f"only the audit trail is missing.",
-                    "warning",
-                    event="totp_audit_log_failed",
-                    actor_username=admin.username,
-                    target_kind="auth",
-                    target_id=str(user_id),
+
+    def _store() -> tuple[Any, Optional[Exception], bool]:
+        """Change the account; returns (user, what went wrong with the History
+        entry, nothing to do)."""
+        with db_conn() as c:
+            _target = auth.get_user(c, user_id)
+            if not _target:
+                raise HTTPException(status_code=404, detail="User not found.")
+            if _target.auth_source != "local":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Authentik users manage 2FA in their IdP.",
                 )
-            except Exception as _nerr:  # noqa: BLE001
-                print(f"[totp] audit-failure notification ALSO failed: {_nerr}")
+            if bool(_target.totp_force_required) == bool(body.force):
+                return _target, None, True
+            auth.set_user_totp_force_required(c, user_id, bool(body.force))
+            return _target, _totp_audit(
+                c, "totp_force_set", _target.username, user_id, admin.username,
+                f"2FA force-required {'enabled' if body.force else 'cleared'} "
+                f"for {_target.username} by {admin.username}"), False
+
+    target, audit_error, unchanged = await run_write(_store)
+    if unchanged:
+        return {"ok": True, "force_required": bool(body.force), "no_change": True}
+    if audit_error:
+        await _notify_totp_audit_missing(target.username, user_id, admin.username,
+                                         "made required" if body.force else "made optional", audit_error)
     print(
         f"[totp] {target.username} force-2FA "
         f"{'ENABLED' if body.force else 'CLEARED'} BY ADMIN ({admin.username})"
@@ -818,7 +816,8 @@ async def api_list_sessions(_admin: AdminUser):
 
 
 @app.delete("/api/sessions/{token_id}")
-async def api_revoke_session(
+@in_turn
+def api_revoke_session(
     token_id: str,
     admin: AdminUser,
 ):
@@ -842,7 +841,8 @@ async def api_list_tokens(_admin: AdminUser):
 
 
 @app.post("/api/tokens")
-async def api_create_token(
+@in_turn
+def api_create_token(
     t: TokenCreate,
     admin: AdminUser,
 ):
@@ -869,7 +869,8 @@ async def api_create_token(
 
 
 @app.delete("/api/tokens/{token_id}")
-async def api_delete_token(
+@in_turn
+def api_delete_token(
     token_id: int,
     admin: AdminUser,
 ):
@@ -898,7 +899,7 @@ async def api_list_backups(_admin: AdminUser):
 
 
 @app.post("/api/backups")
-async def api_create_backup(admin: AdminUser):
+def api_create_backup(admin: AdminUser):
     """Create a new SQLite + avatars snapshot via SQLite's online .backup() API."""
     result = backups.create_backup()
     # Retention — surfaced to the operator in the response so they can
@@ -940,7 +941,7 @@ async def api_download_backup(
 
 
 @app.delete("/api/backups/{name}")
-async def api_delete_backup(
+def api_delete_backup(
     name: str, admin: AdminUser,
 ):
     """Delete a named backup file (idempotent — already-gone is success)."""
@@ -971,13 +972,12 @@ async def api_restore_backup_named(
         raise HTTPException(status_code=404, detail="Backup not found")
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"Restore failed: {e}")
-    with db_conn() as c:
-        _ops_mod.write_admin_audit(
-            c, "backup_restore",
-            target_kind="backup", target_name=name, target_id=name,
-            actor=admin.username,
-            message=f"Restored backup '{name}'",
-        )
+    await run_write(
+        _ops_mod.admin_audit, "backup_restore",
+        target_kind="backup", target_name=name, target_id=name,
+        actor=admin.username,
+        message=f"Restored backup '{name}'",
+    )
     return result
 
 
@@ -1020,13 +1020,12 @@ async def api_restore_backup_upload(
             pass
     # Written after the restore, or it would be replaced along with the rest.
     fname = os.path.basename(str(getattr(file, "filename", "") or "")) or "upload"
-    with db_conn() as c:
-        _ops_mod.write_admin_audit(
-            c, "backup_restore",
-            target_kind="backup", target_name=fname, target_id=fname,
-            actor=admin.username,
-            message=f"Restored uploaded backup '{fname}'",
-        )
+    await run_write(
+        _ops_mod.admin_audit, "backup_restore",
+        target_kind="backup", target_name=fname, target_id=fname,
+        actor=admin.username,
+        message=f"Restored uploaded backup '{fname}'",
+    )
     # noinspection PyUnboundLocalVariable
     return result  # `result` is bound iff neither except branch fired (both raise — terminal).
 
@@ -1095,7 +1094,8 @@ class ConfigBackupImportIn(BaseModel):
 
 
 @app.post("/api/admin/config-backup/import")
-async def api_config_backup_import(
+@in_turn
+def api_config_backup_import(
     body: ConfigBackupImportIn,
     admin: AdminUser,
 ):
@@ -1126,7 +1126,7 @@ async def api_config_backup_list(_admin: AdminUser):
 
 
 @app.post("/api/admin/config-backup/save")
-async def api_config_backup_save(admin: AdminUser):
+def api_config_backup_save(admin: AdminUser):
     """Write a fresh snapshot to disk on demand. Same path the
     `config_backup` schedule kind uses. Returns the saved file's
     {name, size, mtime}."""
@@ -1157,7 +1157,8 @@ async def api_config_backup_download_saved(
 
 
 @app.post("/api/admin/config-backup/saved/{name}/restore")
-async def api_config_backup_restore_saved(
+@in_turn
+def api_config_backup_restore_saved(
     name: str, admin: AdminUser,
 ):
     """Read a saved snapshot file and apply it. Same as POSTing the
@@ -1179,7 +1180,7 @@ async def api_config_backup_restore_saved(
 
 
 @app.delete("/api/admin/config-backup/saved/{name}")
-async def api_config_backup_delete_saved(
+def api_config_backup_delete_saved(
     name: str, admin: AdminUser,
 ):
     """Delete a saved snapshot file."""
@@ -1246,7 +1247,8 @@ async def api_list_schedules(_admin: AdminUser):
 
 
 @app.post("/api/schedules")
-async def api_create_schedule(
+@in_turn
+def api_create_schedule(
     s: ScheduleIn,
     admin: AdminUser,
 ):
@@ -1300,7 +1302,8 @@ async def api_create_schedule(
 
 # noinspection DuplicatedCode
 @app.patch("/api/schedules/{schedule_id}")
-async def api_update_schedule(
+@in_turn
+def api_update_schedule(
     schedule_id: int,
     p: SchedulePatch,
     admin: AdminUser,
@@ -1340,7 +1343,8 @@ async def api_update_schedule(
 
 
 @app.delete("/api/schedules/{schedule_id}")
-async def api_delete_schedule(
+@in_turn
+def api_delete_schedule(
     schedule_id: int,
     admin: AdminUser,
 ):
@@ -1384,13 +1388,12 @@ async def api_run_schedule(
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"Fire failed: {e}")
     sched_name = s.get("name") or str(schedule_id)
-    with db_conn() as c:
-        _ops_mod.write_admin_audit(
-            c, "schedule_run_now",
-            target_kind="schedule", target_name=sched_name, target_id=str(schedule_id),
-            actor=admin.username,
-            message=f"Manually fired schedule '{sched_name}' (op_id={op_id or 'unknown'})",
-        )
+    await run_write(
+        _ops_mod.admin_audit, "schedule_run_now",
+        target_kind="schedule", target_name=sched_name, target_id=str(schedule_id),
+        actor=admin.username,
+        message=f"Manually fired schedule '{sched_name}' (op_id={op_id or 'unknown'})",
+    )
     return {"ok": True, "op_id": op_id}
 
 

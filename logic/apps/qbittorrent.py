@@ -65,8 +65,9 @@ from typing import Any, Optional
 
 import httpx
 
-from logic.apps._common import resolve_base_url, resolve_cache_ttl
+from logic.apps._common import AppClient, resolve_base_url, resolve_cache_ttl
 from logic.external_urls import ExternalURL
+from logic.writes import run_write
 
 # VueTorrent WebUI auto-update (the alternative qBittorrent WebUI). The check
 # skill compares the running version (served at /version.txt, or parsed from the
@@ -378,8 +379,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, *,
     if not base:
         return {"ok": False, "detail": "no upstream URL configured", "status": 0}
     try:
-        async with httpx.AsyncClient(verify=False, timeout=10.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=10.0,
+                             follow_redirects=True) as cli:
             await _login(cli, base, username, password)
             ver = await _api_version(cli, base)
             # version is unauthenticated-friendly only AFTER login; a 403 here
@@ -433,8 +434,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
         return cached[1]
     info_url = base + "/api/v2/transfer/info"
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             await _login(cli, base, username, password)
             tr = await cli.get(info_url)
             tor = await cli.get(base + "/api/v2/torrents/info")
@@ -708,7 +709,7 @@ async def _latest_vuetorrent() -> "tuple[str, str, str]":
     if tok:
         headers["Authorization"] = f"Bearer {tok}"
     try:
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as cli:
+        async with AppClient(timeout=15.0, follow_redirects=True) as cli:
             r = await cli.get(url, headers=headers)
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return "", "", f"GitHub fetch failed: {type(e).__name__}: {e}"
@@ -806,7 +807,7 @@ async def _run_host_ssh(host_id: Optional[str], command: str,
         # and the ssh_run audit row never gets written.
         # noinspection PyProtectedMember
         from main_pkg.hosts_ssh_routes import _ssh_write_audit_row  # noqa: PLC0415
-        _ssh_write_audit_row(op_id=_uuid.uuid4().hex[:8],
+        await run_write(_ssh_write_audit_row, op_id=_uuid.uuid4().hex[:8],
                              actor=(actor_username or "ai/telegram"),
                              host_id=str(host_id or ""), command=command, result=result)
     except (ImportError, RuntimeError, OSError, ValueError, TypeError):
@@ -824,8 +825,8 @@ async def _vuetorrent_check_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[qbittorrent] INFO qbittorrent_vuetorrent_check host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             await _login(cli, base, username, password)
             prefs = await _qbit_prefs(cli, base)
             current, _root = await _current_vuetorrent(cli, base, prefs)
@@ -863,8 +864,8 @@ async def _vuetorrent_update_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[qbittorrent] INFO qbittorrent_vuetorrent_update host={host_id} (live)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             await _login(cli, base, username, password)
             prefs = await _qbit_prefs(cli, base)
             current, root = await _current_vuetorrent(cli, base, prefs)
@@ -911,8 +912,8 @@ async def _vuetorrent_update_skill(host_row: dict, chip: dict, *,
     # 2) Repoint qBittorrent's alternative WebUI at the new dir (API — no conf
     #    edit, no restart; qBittorrent persists + applies it).
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             await _login(cli, base, username, password)
             payload = _json.dumps({"alternative_webui_enabled": True,
                                    "alternative_webui_path": new_dir})
@@ -1067,8 +1068,8 @@ async def _downloading_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[qbittorrent] INFO qbittorrent_downloading host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             await _login(cli, base, username, password)
             r = await cli.get(base + "/api/v2/torrents/info",
                               params={"filter": "downloading"})
@@ -1163,8 +1164,8 @@ async def _list_skill(host_row: dict, chip: dict, *,
     want, label = _resolve_list_filter(arg)
     print(f"[qbittorrent] INFO qbittorrent_list host={host_id} filter={label!r}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             await _login(cli, base, username, password)
             r = await cli.get(base + "/api/v2/torrents/info")
     except RuntimeError as e:
@@ -1224,8 +1225,8 @@ async def _add_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[qbittorrent] INFO qbittorrent_add host={host_id} link={link[:60]!r}…")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=25.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=25.0,
+                             follow_redirects=True) as cli:
             await _login(cli, base, username, password)
             r = await cli.post(base + "/api/v2/torrents/add", data={"urls": link})
     except RuntimeError as e:
@@ -1264,8 +1265,8 @@ async def _delete_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[qbittorrent] INFO qbittorrent_delete host={host_id} hash={h[:12]}…")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             await _login(cli, base, username, password)
             r = await cli.post(base + "/api/v2/torrents/delete",
                                data={"hashes": h.lower(), "deleteFiles": "true"})
@@ -1293,8 +1294,8 @@ async def _set_all_skill(host_row: dict, chip: dict, *, resume: bool,
     endpoints = (("resume", "start") if resume else ("pause", "stop"))
     print(f"[qbittorrent] INFO qbittorrent_{verb}_all host={host_id}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             await _login(cli, base, username, password)
             r = await cli.post(base + f"/api/v2/torrents/{endpoints[0]}",
                                data={"hashes": "all"})
@@ -1355,8 +1356,8 @@ async def _torrent_post_skill(host_row: dict, chip: dict, *,
     print(f"[qbittorrent] INFO qbittorrent_{verb}_torrent host={host_id} hash={h[:12]}…")
     data = {"hashes": h.lower(), **extra}
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             await _login(cli, base, username, password)
             r = await cli.post(base + path, data=data)
             if fallback_path and r.status_code in (404, 405):
@@ -1386,8 +1387,8 @@ async def _toggle_alt_speed_skill(host_row: dict, chip: dict, *,
     print(f"[qbittorrent] INFO qbittorrent_toggle_alt_speed host={host_id}")
     mode = ""
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             await _login(cli, base, username, password)
             r = await cli.post(base + "/api/v2/transfer/toggleSpeedLimitsMode")
             if 200 <= r.status_code < 300:

@@ -25,6 +25,19 @@ export default {
   pingTestResult: null,
   snmpTestResult: null,
 
+  // The per-node URL overrides as the object the server expects, or null (after
+  // saying so) when the box doesn't hold one.
+  _nodeExporterOverrides() {
+    try {
+      const parsed = JSON.parse((this.settings.node_exporter_overrides_json || '').trim() || '{}');
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed;
+      }
+    } catch (_) {
+    }
+    this.showToast(this.t('settings.host_stats.overrides_invalid'), 'error');
+    return null;
+  },
   async _saveHostStatsImpl() {
     const raw = this.settings.host_stats_source || 'none';
     const active = new Set(
@@ -57,17 +70,8 @@ export default {
         this.showToast(this.t('settings.host_stats.placeholder_required'), 'error');
         return;
       }
-      let overrides;
-      const raw = (this.settings.node_exporter_overrides_json || '').trim() || '{}';
-      try {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          overrides = parsed;
-        } else {
-          throw new Error('object expected');
-        }
-      } catch (_) {
-        this.showToast(this.t('settings.host_stats.overrides_invalid'), 'error');
+      const overrides = this._nodeExporterOverrides();
+      if (!overrides) {
         return;
       }
       payload.node_exporter_url_template = tpl;
@@ -860,9 +864,7 @@ export default {
       if (this.settings.beszel_password) {
         body.beszel_password = this.settings.beszel_password;
       }
-      if (this.settings.provider_color_beszel) {
-        body.provider_color_beszel = this.settings.provider_color_beszel;
-      }
+      body.provider_color_beszel = (this.settings.provider_color_beszel || '').trim();
       const sources = new Set(
         (this.settings.host_stats_source || '').split(',').map(s => s.trim()).filter(Boolean)
       );
@@ -990,11 +992,9 @@ export default {
         body.pulse_token = this.settings.pulse_token;
       }
       if (this.settings.pulse_aliases && typeof this.settings.pulse_aliases === 'object') {
-        body.pulse_aliases = JSON.stringify(this.settings.pulse_aliases);
+        body.pulse_aliases = this.settings.pulse_aliases;
       }
-      if (this.settings.provider_color_pulse) {
-        body.provider_color_pulse = this.settings.provider_color_pulse;
-      }
+      body.provider_color_pulse = (this.settings.provider_color_pulse || '').trim();
       const sources = new Set(
         (this.settings.host_stats_source || '').split(',').map(s => s.trim()).filter(Boolean)
       );
@@ -1437,12 +1437,19 @@ export default {
         return;
       }
     }
+    const overrides = this._nodeExporterOverrides();
+    if (!overrides) {
+      return;
+    }
     this.hostStatsSaving = true;
     try {
       const body = {};
       for (const k of this._neSectionPlainKeys()) {
-        body[k] = this.settings[k] == null ? '' : this.settings[k];
+        if (k !== 'node_exporter_overrides_json') {
+          body[k] = this.settings[k] == null ? '' : this.settings[k];
+        }
       }
+      body.node_exporter_overrides = overrides;
       const sources = new Set(
         (this.settings.host_stats_source || '').split(',').map(s => s.trim()).filter(Boolean)
       );
@@ -1858,10 +1865,11 @@ export default {
     const telegramSnap = this._telegramTestSnapshot();
     try {
       const r = await fetch('/api/notify-test', {method: 'POST'});
-      const ok = r.ok;
+      let ok = r.ok;
       let detail = '';
       try {
         const j = await r.json();
+        ok = ok && j.ok !== false;  // every channel that is set up took it
         detail = j.detail || j.status || (ok ? 'Test notification fired' : 'Test failed');
       } catch (_) {
         detail = ok ? 'Test notification fired' : 'Test failed';

@@ -11,11 +11,189 @@ shared by the same modules): a dependency-free leaf import, no cycle.
 from __future__ import annotations
 
 import asyncio
-from typing import Optional
+import difflib
+import re
+from typing import Any, Callable, Optional
 
 import httpx
 
 from logic.coerce import safe_int
+
+
+class NotTheAppError(httpx.RequestError):
+    """Something other than the app answered: a sign-in page in front of it, or
+    a redirect that dropped the request. A ``httpx.HTTPError``, so every module
+    that handles "the app didn't answer" handles this too."""
+
+
+class AppReadError(httpx.RequestError):
+    """The app answered, but not with what was asked for: a refused key, an
+    error status, or a body that isn't JSON. A ``httpx.HTTPError``, so the
+    handler a module already has for "the app didn't answer" reports it."""
+
+
+# Errors whose text is written for the reader; the class name adds nothing.
+_PLAIN_ERRORS = ("NotTheAppError: ", "AppReadError: ")
+
+
+def plain_detail(detail: str) -> str:
+    """A result's text without the name of this module's own error classes."""
+    for name in _PLAIN_ERRORS:
+        detail = detail.replace(name, "")
+    return detail
+
+
+def is_web_page(response: "httpx.Response") -> bool:
+    """True when the body is an HTML document. Judged by the body: some apps
+    label a plain "OK" as text/html."""
+    start = response.content[:512].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
+    return start.startswith((b"<!doctype html", b"<html"))
+
+
+class AppClient(httpx.AsyncClient):
+    """The HTTP client for every per-app module; use it in place of
+    ``httpx.AsyncClient``.
+
+    With ``follow_redirects=True`` a POST or DELETE that meets a redirect (http
+    to https, or a sign-in proxy) is repeated as a GET, and the page it lands on
+    answers 200. The action never happened, yet the status says success. This
+    client raises ``NotTheAppError`` instead when:
+
+      * a write came back as a GET, or was answered with a web page;
+      * a read was sent to another host and got a web page there.
+
+    A web page on the app's own host is left alone for reads: some apps answer
+    an unknown path with their start page, and a few modules read HTML."""
+
+    async def send(self, request: "httpx.Request", **kwargs) -> "httpx.Response":
+        response = await super().send(request, **kwargs)
+        if kwargs.get("stream") or not response.is_success:
+            return response
+        final = response.request
+        is_read = request.method in ("GET", "HEAD", "OPTIONS")
+        moved_host = final.url.host != request.url.host
+        # Host and port only: a query string can carry an API key.
+        origin = f"{final.url.scheme}://{final.url.netloc.decode('ascii', 'replace')}"
+        if not is_read and final.method != request.method and not is_web_page(response):
+            raise NotTheAppError(
+                f"the address redirects to {origin}, so nothing was changed; "
+                f"set that address for this app", request=request)
+        if is_web_page(response) and (moved_host or not is_read):
+            raise NotTheAppError(
+                f"a web page answered from {origin}, not the app (a sign-in page?); "
+                f"use an address that reaches the app directly", request=request)
+        return response
+
+
+def read_json(response: "httpx.Response") -> Any:
+    """The JSON body of a read, or ``AppReadError`` saying why there is none.
+
+    For a list the answer depends on. Turning a failed read into an empty list
+    makes the app say "there are none" when it was never able to look."""
+    code = response.status_code
+    if code in (401, 403):
+        raise AppReadError(f"the app refused the key or password (HTTP {code})")
+    if not response.is_success:
+        raise AppReadError(f"the app answered HTTP {code}")
+    try:
+        return response.json()
+    except (ValueError, TypeError):
+        what = "a web page" if is_web_page(response) else "an answer OmniGrid can't read"
+        raise AppReadError(f"the app sent {what} instead of data; check its address") from None
+
+
+_YEAR_SUFFIX = re.compile(r"\s*\((?P<year>(?:19|20)\d{2})\)\s*$")
+
+
+def _split_year(text: str) -> "tuple[str, int]":
+    """``"Dune (2021)"`` → ``("Dune", 2021)``; year 0 when there is none."""
+    m = _YEAR_SUFFIX.search(text)
+    return (text[:m.start()].strip(), int(m.group("year"))) if m else (text, 0)
+
+
+def _plain_name(text: str) -> str:
+    """Case, punctuation and spacing removed: ``"Law & Order: SVU"`` and
+    ``"law and order svu"`` are the same name."""
+    return " ".join(re.sub(r"[\W_]+", " ", text.casefold().replace("&", " and ")).split())
+
+
+def _name_list(value: Any) -> "list[str]":
+    values = value if isinstance(value, (list, tuple)) else [value]
+    return [s for s in (str(v).strip() for v in values if v is not None) if s]
+
+
+def pick_named(rows: Any, query: str, *, what: str,
+               names: Callable[[dict], Any],
+               ids: Optional[Callable[[dict], Any]] = None,
+               year: Optional[Callable[[dict], Any]] = None,
+               label: Optional[Callable[[dict], str]] = None,
+               name_before_id: bool = False, literal: bool = False,
+               loose: bool = False) -> "tuple[Optional[dict], Optional[dict]]":
+    """The ONE row an action is about: ``(row, None)``, or ``(None, error)``
+    with a ready skill result when nothing, or more than one thing, matches.
+
+    An action that removes, stops, blocks or restarts something must not take
+    the first name that merely contains what was typed: "remove The Italian Job"
+    once meant the film "It". So a row matches on its id or its whole name
+    (case and punctuation don't matter, and a year in brackets has to agree).
+    Anything else changes nothing and names the closest rows instead.
+
+    ``names`` / ``ids`` return one value or several; the first name is the one
+    shown, unless ``label`` says otherwise. ``name_before_id`` is for titles that
+    can be a number ("1917"), ``literal`` for names whose punctuation counts
+    (domains). ``loose`` is for actions that do no harm, or where people give
+    part of a name: a row whose name has a word starting with the query also
+    matches, if it is the only one."""
+    items = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+    raw = str(query or "").strip()
+    show = label or (lambda r: (_name_list(names(r)) or ["?"])[0])
+
+    def refuse(status: int, detail: str) -> "tuple[None, dict]":
+        return None, {"ok": False, "status": status, "detail": detail}
+
+    if not raw:
+        return refuse(0, f"no {what} given")
+    fold = raw.casefold()
+    bare, want_year = _split_year(raw)
+    plain = _plain_name(bare)
+
+    def by_id(row: dict) -> bool:
+        return ids is not None and fold in (v.casefold() for v in _name_list(ids(row)))
+
+    def by_name(row: dict) -> bool:
+        return fold in (n.casefold() for n in _name_list(names(row)))
+
+    def by_plain_name(row: dict) -> bool:
+        for name in _name_list(names(row)):
+            stem, own_year = _split_year(name)
+            row_year = own_year or (safe_int(year(row)) if year else 0)
+            if plain and _plain_name(stem) == plain and want_year in (0, row_year):
+                return True
+        return False
+
+    def by_word(row: dict) -> bool:
+        return bool(plain) and any(f" {plain}" in f" {_plain_name(n)}"
+                                   for n in _name_list(names(row)))
+
+    tests = [by_name, by_id] if name_before_id else [by_id, by_name]
+    if not literal:
+        tests.append(by_plain_name)
+    if loose:
+        tests.append(by_word)
+    for test in tests:
+        hits = [r for r in items if test(r)]
+        if len(hits) == 1:
+            return hits[0], None
+        if hits:
+            some = ", ".join(show(r) for r in hits[:6]) + (", …" if len(hits) > 6 else "")
+            return refuse(409, f"“{raw}” matches more than one {what}: {some}. "
+                               f"Nothing was changed; say exactly which one.")
+    close = [show(r) for r in items if by_word(r)]
+    if not close and plain:
+        shown = {_plain_name(show(r)): show(r) for r in items}
+        close = [shown[k] for k in difflib.get_close_matches(plain, shown, n=5, cutoff=0.6)]
+    hint = f" Did you mean {', '.join(close[:5])}?" if close else ""
+    return refuse(404, f"no {what} called “{raw}”, so nothing was changed.{hint}")
 
 
 def chip_is_docker_linked(chip: dict) -> bool:

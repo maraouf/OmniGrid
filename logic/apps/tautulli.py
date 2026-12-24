@@ -60,6 +60,7 @@ import httpx
 from logic.external_urls import ExternalURL
 
 from logic.apps._common import (
+    AppClient, pick_named,
     cache_key, image_redirect_allowed_for_hosts, peek_cache, resolve_base_url,
     resolve_cache_ttl, resolve_credential_target)
 from logic.coerce import as_dict, as_list, safe_float, safe_int
@@ -216,8 +217,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, **_kw)
     if err:
         return err
     try:
-        async with httpx.AsyncClient(verify=False, timeout=10.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=10.0,
+                             follow_redirects=True) as cli:
             data = await _call(cli, base, key, "get_activity")
             version = await _fetch_version(cli, base, key)
     except RuntimeError as e:
@@ -488,8 +489,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
     if cached and not force and (now - cached[0]) < ttl:
         return cached[1]
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             activity = await _call(cli, base, api_key, "get_activity")
             # Libraries — best-effort (an old Tautulli / odd key may 0 it).
             libraries = 0
@@ -946,8 +947,8 @@ async def _activity_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[tautulli] INFO tautulli_activity host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             data = await _call(cli, base, api_key, "get_activity")
     except RuntimeError as e:
         return {"ok": False, "status": 0, "detail": str(e)}
@@ -989,8 +990,8 @@ async def _terminate_session_skill(host_row: dict, chip: dict, *,
                                    host_id: Optional[str] = None) -> dict:
     """DESTRUCTIVE (arg): stop ONE active playback session. Resolves the target
     from ``cmd=get_activity`` — an exact ``session_key`` (the per-row Stop
-    button) first, else a substring match on the watcher / title (the AI /
-    Telegram free-text path) — then ``cmd=terminate_session``. Never raises."""
+    button), else the watcher or title (the AI / Telegram free-text path;
+    see ``pick_named``) — then ``cmd=terminate_session``. Never raises."""
     needle = (arg or "").strip()
     if not needle:
         return {"ok": False, "status": 0,
@@ -998,29 +999,25 @@ async def _terminate_session_skill(host_row: dict, chip: dict, *,
     api_key, base, err = _resolve_target(host_row, chip)
     if err:
         return err
-    nl = needle.lower()
     print(f"[tautulli] INFO tautulli_terminate_session host={host_id} target={needle!r}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             data = await _call(cli, base, api_key, "get_activity")
             sessions = as_list(as_dict(data).get("sessions"))
-            target_key = ""
-            target_label = ""
-            for s in sessions:
-                if not isinstance(s, dict):
-                    continue
-                skey = str(s.get("session_key") or "").strip()
-                title = str(s.get("full_title") or s.get("title") or "").strip()
-                user = str(s.get("friendly_name") or s.get("user") or "").strip()
-                if skey and skey == needle:  # exact key — the per-row Stop button
-                    target_key, target_label = skey, f"{user} — {title}".strip(" —")
-                    break
-                if not target_key and (nl in title.lower() or nl in user.lower()):
-                    target_key, target_label = skey, f"{user} — {title}".strip(" —")
-            if not target_key:
-                return {"ok": False, "status": 404,
-                        "detail": f"no active Plex stream matched \"{needle}\""}
+            playing, no_match = pick_named(
+                [s for s in sessions if isinstance(s, dict) and s.get("session_key")], needle,
+                what="Plex stream", loose=True, ids=lambda s: s.get("session_key"),
+                names=lambda s: [s.get("friendly_name"), s.get("user"), s.get("full_title"),
+                                 s.get("title"), s.get("grandparent_title")],
+                label=lambda s: f"{s.get('friendly_name') or s.get('user') or '?'} — "
+                                f"{s.get('full_title') or s.get('title') or '?'}")
+            if playing is None:
+                return no_match
+            target_key = str(playing.get("session_key") or "").strip()
+            who = str(playing.get("friendly_name") or playing.get("user") or "").strip()
+            title = str(playing.get("full_title") or playing.get("title") or "").strip()
+            target_label = f"{who} — {title}".strip(" —")
             await _call(cli, base, api_key, "terminate_session",
                         session_key=target_key, message="Stopped from OmniGrid")
     except RuntimeError as e:
@@ -1040,8 +1037,8 @@ async def _terminate_transcodes_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[tautulli] INFO tautulli_terminate_transcodes host={host_id}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             data = await _call(cli, base, api_key, "get_activity")
             sessions = as_list(as_dict(data).get("sessions"))
             targets: list = []
@@ -1075,6 +1072,8 @@ async def _terminate_transcodes_skill(host_row: dict, chip: dict, *,
         return {"ok": False, "status": 502,
                 "detail": f"Plex didn't stop any of the {len(targets):,} transcoding stream(s)."}
     tail = (": " + "; ".join(stopped_labels)) if stopped_labels else ""
+    if stopped < len(targets):
+        tail += f". {len(targets) - stopped:,} couldn't be stopped"
     return {"ok": True, "status": 200,
             "detail": f"🛑 Stopped {stopped:,} transcoding stream(s){tail}."}
 
@@ -1088,8 +1087,8 @@ async def _libraries_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[tautulli] INFO tautulli_libraries host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             data = await _call(cli, base, api_key, "get_libraries")
     except RuntimeError as e:
         return {"ok": False, "status": 0, "detail": str(e)}
@@ -1136,8 +1135,8 @@ async def _recently_added_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[tautulli] INFO tautulli_recently_added host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             data = await _call(cli, base, api_key, "get_recently_added", count=10)
     except RuntimeError as e:
         return {"ok": False, "status": 0, "detail": str(e)}
@@ -1236,8 +1235,8 @@ async def _history_skill(host_row: dict, chip: dict, *,
         return err
     print(f"[tautulli] INFO tautulli_history host={host_id} (live fetch)")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             data = await _call(cli, base, api_key, "get_history", length=10)
     except RuntimeError as e:
         return {"ok": False, "status": 0, "detail": str(e)}

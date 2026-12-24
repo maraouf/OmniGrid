@@ -25,6 +25,7 @@ Public surface:
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 import time
 from typing import Any, Optional
@@ -41,11 +42,11 @@ _ERROR_PATTERNS = (
     ("auth", ("401", "403", "unauthor", "forbidden", "auth failed",
               "permission denied", "invalid api key", "invalid credentials",
               "invalid token", "bad credentials")),
+    ("dns", ("dns", "no such host", "name resolution",
+             "could not resolve", "name or service not known")),
     ("not-found", ("404", "not found", "no such")),
     ("server-error", ("500", "502", "503", "504", "internal server", "bad gateway",
                       "service unavailable", "gateway timeout")),
-    ("dns", ("dns", "no such host", "name resolution",
-             "could not resolve", "name or service not known")),
     ("refused", ("connection refused", "refused")),
     ("network", ("network unreachable", "no route to host",
                  "host unreachable", "connection reset")),
@@ -66,7 +67,9 @@ def _classify_error(text: str) -> str:
     lc = str(text).lower()
     for label, keywords in _ERROR_PATTERNS:
         for kw in keywords:
-            if kw in lc:
+            # A status code counts only as a whole number: ":5000" is a port and
+            # "1500ms" a duration, not a server error.
+            if (re.search(rf"(?<![\w:.,]){kw}(?!\w)", lc) if kw.isdigit() else kw in lc):
                 return label
     return "other"
 

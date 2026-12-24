@@ -89,7 +89,7 @@ _TRACE_SUPPRESSED_TYPES: frozenset[str] = frozenset({
 class _Subscriber:
     """One SSE connection. Owns its queue + an overflow flag."""
 
-    __slots__ = ("queue", "overflow")
+    __slots__ = ("queue", "overflow", "loop")
 
     def __init__(self) -> None:
         # Unbounded queue + manual cap so we can drop-oldest on overflow
@@ -98,6 +98,8 @@ class _Subscriber:
         # the publisher).
         self.queue: asyncio.Queue = asyncio.Queue()
         self.overflow: bool = False
+        # The loop its reader runs on; an asyncio queue may only be touched there.
+        self.loop = asyncio.get_running_loop()
 
 
 class EventBus:
@@ -140,26 +142,40 @@ class EventBus:
             "ts": ts if ts is not None else time.time(),
             "payload": payload or {},
         }
-        for s in self._subs:
-            q = s.queue
-            # Drop-oldest: if we're at the cap, evict the head before
-            # appending. ``get_nowait`` is non-blocking and never raises
-            # ``QueueEmpty`` once we've checked qsize.
-            if q.qsize() >= _QUEUE_MAX:
+        try:
+            here: Optional[asyncio.AbstractEventLoop] = asyncio.get_running_loop()
+        except RuntimeError:
+            here = None  # a worker thread
+        for s in list(self._subs):
+            if s.loop is here:
+                self._put(s, evt)
+            else:
                 try:
-                    q.get_nowait()
-                except asyncio.QueueEmpty:
-                    pass
-                s.overflow = True
-                self._dropped += 1
+                    s.loop.call_soon_threadsafe(self._put, s, evt)
+                except RuntimeError:
+                    pass  # that loop has closed; its reader is gone
+
+    def _put(self, s: "_Subscriber", evt: dict) -> None:
+        """Queue one event for one subscriber, on its own loop."""
+        q = s.queue
+        # Drop-oldest: if we're at the cap, evict the head before
+        # appending. ``get_nowait`` is non-blocking and never raises
+        # ``QueueEmpty`` once we've checked qsize.
+        if q.qsize() >= _QUEUE_MAX:
             try:
-                q.put_nowait(evt)
-            except asyncio.QueueFull:
-                # Should be unreachable given unbounded queue + manual
-                # cap, but defend against future code that swaps the
-                # queue type. Counts as a drop.
-                s.overflow = True
-                self._dropped += 1
+                q.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+            s.overflow = True
+            self._dropped += 1
+        try:
+            q.put_nowait(evt)
+        except asyncio.QueueFull:
+            # Should be unreachable given unbounded queue + manual
+            # cap, but defend against future code that swaps the
+            # queue type. Counts as a drop.
+            s.overflow = True
+            self._dropped += 1
 
     async def subscribe(self) -> AsyncIterator[dict]:
         """Async generator — yields events forever until cancelled.

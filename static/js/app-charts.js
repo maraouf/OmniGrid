@@ -51,6 +51,12 @@ const _statsNetMemo = new WeakMap();
 const _statsBucketMemo = new WeakMap();
 const _statsDbProjMemo = new WeakMap();
 
+// A reading that was not taken (null) is a gap in the line, never a zero:
+// `Number(null)` is 0, which drew a dip to nothing.
+function _reading(v) {
+  return (v === null || v === undefined || v === '') ? NaN : Number(v);
+}
+
 function _memoChart(memo, arr, subkey, build) {
   // Non-array / empty source: build without caching (WeakMap keys must be
   // objects, and an empty chart is cheap to rebuild).
@@ -445,7 +451,7 @@ export default {
       const f = FIELD_BNE[metric];
       if (e && Array.isArray(e.series) && e.series.length >= 2 && f) {
         series = e.series;
-        pickValue = (r) => Number(r[f]);
+        pickValue = (r) => _reading(r[f]);
       }
     }
     // SNMP fallback — host_snmp_samples via hostSnmpHistory[host.id]. cpu is
@@ -458,7 +464,7 @@ export default {
       if (points && points.length >= 2) {
         if (metric === 'cpu') {
           series = points;
-          pickValue = (p) => Number(p.cpu_used_pct);
+          pickValue = (p) => _reading(p.cpu_used_pct);
         } else if (metric === 'memory') {
           series = points;
           pickValue = (p) => {
@@ -553,7 +559,7 @@ export default {
     const series = rawSeries
       .map(p => ({
         ts: Number(p && p.t) || 0,
-        v: Number(p && p[fieldKey])
+        v: _reading(p && p[fieldKey])
       }))
       .filter(p => Number.isFinite(p.v) && p.ts > 0);
     if (series.length < 2) {
@@ -1865,7 +1871,10 @@ export default {
     const pts = entry.series.map(r => r[key]);
     let lo = Infinity, hi = -Infinity;
     for (const v of pts) {
-      const n = Number(v) || 0;
+      const n = _reading(v);
+      if (Number.isNaN(n)) {
+        continue;
+      }
       if (n < lo) {
         lo = n;
       }
@@ -1906,7 +1915,7 @@ export default {
     const tSpan = Math.max(1, dom.tMaxSec - dom.tMinSec);
     const haveTimes = entry.series.every(r => Number(r && r.t) > 0);
     const xy = entry.series.map((r, i) => {
-      const n = Number(r[key]) || 0;
+      const n = _reading(r[key]);
       let x;
       if (haveTimes) {
         const ts = Number(r.t) || 0;
@@ -1923,7 +1932,8 @@ export default {
         y: PAD_T + usableH - ((n - lo) / (hi - lo || 1)) * usableH,
       };
     });
-    const points = xy.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+    const taken = xy.map(p => Number.isFinite(p.y));
+    const points = xy.filter((_p, i) => taken[i]).map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
     // Gap-aware path — same coordinates as `points` but emits M
     // (moveto) instead of L (lineto) at every long sampling gap so
     // the rendered line breaks. Catches multi-hour host outages
@@ -1938,11 +1948,17 @@ export default {
     const gapThr = seriesTs ? this._detectGapThresholdSec(seriesTs) : null;
     const gapSegs = [];
     let prevSegT = 0;
+    let lineOpen = false;
     for (let i = 0; i < xy.length; i++) {
+      if (!taken[i]) {
+        lineOpen = false;
+        continue;
+      }
       const curT = seriesTs ? (seriesTs[i] || 0) : 0;
       const isGap = (gapThr && i > 0 && prevSegT > 0 && curT > 0 && (curT - prevSegT) > gapThr);
-      gapSegs.push((i === 0 || isGap ? 'M' : 'L') + xy[i].x.toFixed(1) + ',' + xy[i].y.toFixed(1));
+      gapSegs.push((!lineOpen || isGap ? 'M' : 'L') + xy[i].x.toFixed(1) + ',' + xy[i].y.toFixed(1));
       prevSegT = curT;
+      lineOpen = true;
     }
     const pathGapped = gapSegs.join(' ');
     // Area path — polyline + closure back to baseline so we can fill
@@ -1967,6 +1983,11 @@ export default {
     };
     let prevAreaT = 0;
     for (let i = 0; i < xy.length; i++) {
+      if (!taken[i]) {
+        closeRun(i - 1);
+        runStartIdx = -1;
+        continue;
+      }
       const curT = seriesTs ? (seriesTs[i] || 0) : 0;
       const isGap = (gapThr && i > 0 && prevAreaT > 0 && curT > 0 && (curT - prevAreaT) > gapThr);
       if (isGap) {
@@ -2001,7 +2022,7 @@ export default {
     const gridPath = ticks
       .map(t => `M0,${(parseFloat(t.y) * 1.2).toFixed(1)} H${W}`)
       .join(' ');
-    const cur = Number(pts[pts.length - 1]) || 0;
+    const cur = _reading(pts[taken.lastIndexOf(true)]) || 0;
     const _result = {
       points,
       pathGapped,
@@ -2269,7 +2290,10 @@ export default {
     }
     let lo = Infinity, hi = -Infinity;
     for (const r of entry.series) {
-      const n = Number(r[key]) || 0;
+      const n = _reading(r[key]);
+      if (Number.isNaN(n)) {
+        continue;
+      }
       if (n < lo) {
         lo = n;
       }
@@ -2492,7 +2516,7 @@ export default {
     // SPA's top-level `this.items` is the source of truth (same
     // shape `_stackSingleUpdateImage` uses). Filter by `stack_id`
     // to get every item that belongs to this stack.
-    const items = (this.items || []).filter(it => it && it.stack_id === stack.stack_id);
+    const items = this._stackMembers(stack);
     if (!items.length) {
       return '';
     }

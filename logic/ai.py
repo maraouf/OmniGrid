@@ -220,6 +220,11 @@ def score_accuracy(*, kind: str, ok: bool, text: str | None,
     return round(min(score, 1.0), 4), check
 
 
+# "Busy, try again": worth one retry, then the next provider. 529 is what Claude
+# answers when it is overloaded.
+TRANSIENT_STATUSES = (429, 502, 503, 504, 529)
+
+
 async def _with_retry(call_factory, *, provider: str, model: str) -> dict:
     """Run an AI provider call with one optional retry on transient
     upstream overload. The retry policy is fully configurable via the
@@ -231,7 +236,7 @@ async def _with_retry(call_factory, *, provider: str, model: str) -> dict:
         attempts mean the upstream is genuinely struggling and a retry
         won't help — just doubles the wait).
 
-    Retry-classified statuses: 429 / 502 / 503 / 504. Other failures
+    Retry-classified statuses: :data:`TRANSIENT_STATUSES`. Other failures
     (auth, model-not-found, payload-too-large, real backend bugs)
     propagate unchanged — retrying them either can't help or risks
     double-charge if the first call was actually billed.
@@ -247,20 +252,16 @@ async def _with_retry(call_factory, *, provider: str, model: str) -> dict:
         return await call_factory()
     backoff_ms = tuning_int(Tunable.AI_RETRY_BACKOFF_MS)
     first_max_ms = tuning_int(Tunable.AI_RETRY_FIRST_ATTEMPT_MAX_MS)
-    transient_statuses = (429, 502, 503, 504)
     import time as _time
     t0 = _time.monotonic()
     out = await call_factory()
     elapsed_ms = (_time.monotonic() - t0) * 1000.0
-    # Retry-eligible: transient-overload HTTP statuses (429 / 502 /
-    # 503 / 504) OR a `transient: True` flag set by the timeout /
-    # network-error branches in `ask_provider`. Pre-fix only the
-    # status-based check ran, so timeouts (status=0 with the
-    # transient flag) skipped retry entirely — defeating the whole
-    # point of `tuning_ai_retry_*` for the most common failure mode.
+    # Retry-eligible: a transient-overload HTTP status OR a `transient: True`
+    # flag, which `ask_provider` sets for a timeout or a network error. The
+    # factory must RETURN those, never raise them: a raise skips the retry.
     is_transient_status = (
         isinstance(out, dict) and not out.get("ok")
-        and out.get("status") in transient_statuses
+        and out.get("status") in TRANSIENT_STATUSES
     )
     is_transient_flag = (
         isinstance(out, dict) and not out.get("ok")
@@ -269,13 +270,13 @@ async def _with_retry(call_factory, *, provider: str, model: str) -> dict:
     if not (is_transient_status or is_transient_flag):
         return out
     status = out.get("status") or "TIMEOUT"
-    # 429 and 503 are the upstream REFUSING to start, not struggling to
+    # 429, 503 and 529 are the upstream REFUSING to start, not struggling to
     # finish. The elapsed time there measures how long it took to say no,
     # so the slow-first-attempt reasoning below does not apply to them and
     # retrying costs about as little as a retry ever costs. A real 503 that
     # took 5,509ms against a 5,000ms threshold was declined on exactly this
     # confusion, and the operator saw a hard failure instead of a retry.
-    is_refusal = out.get("status") in (429, 503)
+    is_refusal = out.get("status") in (429, 503, 529)
     if elapsed_ms >= first_max_ms and not is_refusal:
         # Slow first attempt — log + propagate without retrying.
         # Word "warning" + no "fail/error" tokens → classifier picks WARN.
@@ -746,6 +747,12 @@ async def _chat_gemini(api_key: str, model: str, base_url: str,
                 return {"ok": False, "status": r.status_code,
                         "detail": detail, "provider": "gemini",
                         "finish_reason": finish_reason}
+            # Refused: the reason is on the answer, or on the prompt itself.
+            blocked = str((j.get("promptFeedback") or {}).get("blockReason") or "")
+            if blocked or finish_reason not in ("", "STOP"):
+                return {"ok": False, "status": r.status_code, "provider": "gemini",
+                        "detail": f"Gemini would not answer this ({blocked or finish_reason}).",
+                        "finish_reason": finish_reason}
         return {
             "ok": True, "status": 200, "text": text,
             "tokens": {"prompt": int(usage.get("promptTokenCount", 0)),
@@ -927,27 +934,23 @@ async def ask_provider(
                                                  prompt, system_prompt, max_tokens, timeout_f,
                                                  tools=tools)
 
+    async def _attempt() -> dict:
+        # `transient: True` tells the retry AND the fallback chain that a call
+        # which never got an HTTP answer is worth another try.
+        try:
+            return await _do_call()
+        except httpx.TimeoutException:
+            return {"ok": False, "status": 0,
+                    "detail": f"Request timed out after {timeout_f:.0f}s — the provider's API may be slow.",
+                    "provider": p, "transient": True}
+        except httpx.RequestError as e:
+            return {"ok": False, "status": 0,
+                    "detail": f"Network error: {type(e).__name__}: {e}",
+                    "provider": p, "transient": True}
+
     started = time.time()
     try:
-        out = await _with_retry(_do_call, provider=p, model=(model or _DEFAULT_MODELS.get(p, "")))
-    except httpx.TimeoutException:
-        # `transient: True` flag tells `_with_retry` (one level above)
-        # AND the fallback wrapper that this is a retry-eligible
-        # failure even though `status` is 0. Pre-fix the 0 status
-        # made retry + fallback skip entirely — defeating the whole
-        # point of a configured fallback chain when the provider's
-        # API was slow.
-        out = {"ok": False, "status": 0,
-               "detail": f"Request timed out after {timeout:.0f}s — the provider's API may be slow.",
-               "provider": p, "transient": True}
-    except httpx.RequestError as e:
-        # Same `transient` flag — network errors (DNS, connection
-        # refused, TLS handshake failure mid-flight) are retry-
-        # eligible: the upstream is briefly unavailable but a
-        # second attempt or a different provider may succeed.
-        out = {"ok": False, "status": 0,
-               "detail": f"Network error: {type(e).__name__}: {e}",
-               "provider": p, "transient": True}
+        out = await _with_retry(_attempt, provider=p, model=(model or _DEFAULT_MODELS.get(p, "")))
     except Exception as e:  # noqa: BLE001
         # Generic exceptions are NOT marked transient — they're
         # usually code bugs (NameError / TypeError / JSON decode
@@ -984,7 +987,12 @@ async def ask_provider(
 # JSON-format compliance — better to return the original transient
 # failure than serve a hallucinated answer from a less-capable provider.
 # ---------------------------------------------------------------------------
-_FALLBACK_RETRY_STATUSES = (429, 502, 503, 504)
+
+
+def spent_tokens(results: list) -> dict:
+    """Tokens used by every call behind one reply: a lookup takes two or three."""
+    used = [r.get("tokens") or {} for r in results if isinstance(r, dict)]
+    return {k: sum(int(u.get(k) or 0) for u in used) for k in ("prompt", "completion")}
 
 
 async def ask_provider_with_fallback(
@@ -1076,7 +1084,7 @@ async def ask_provider_with_fallback(
     # because their status was 0, not 429/502/503/504 — defeating the
     # configured fallback for the most common failure mode.
     is_transient_primary = (
-        primary_status in _FALLBACK_RETRY_STATUSES
+        primary_status in TRANSIENT_STATUSES
         or bool(primary_out.get("transient"))
     )
     if not is_transient_primary:
@@ -1108,11 +1116,9 @@ async def ask_provider_with_fallback(
 
     # Walk the chain — first success wins. Cap by max_depth so a multi-
     # provider outage doesn't cascade.
-    for hop, alt_provider in enumerate(fallback_chain[:max_depth], start=1):
-        if alt_provider == primary:
-            continue  # don't re-try the primary
-        if alt_provider not in provider_creds:
-            continue  # caller filtered it out (disabled / no API key)
+    # Entries that can't be tried don't count against the depth.
+    usable = [x for x in fallback_chain if x != primary and x in provider_creds]
+    for hop, alt_provider in enumerate(usable[:max_depth], start=1):
         print(f"[ai] fallback-attempt-{hop} warning — primary={primary} HTTP={primary_status} "
               f"trying-fallback={alt_provider} upstream-overloaded")
         alt_out = await _attempt(alt_provider)
@@ -1632,7 +1638,7 @@ PALETTE_SYSTEM_PROMPT: str = (
     " - get_recent_logs(args: {severity_min='WARN', tag_prefix?, hours=1, line_cap=100}) — recent persistent-log lines filtered by severity floor (DEBUG / INFO / WARN / ERROR) + optional log-tag prefix (e.g. 'snmp' / 'beszel' / 'gather' / 'portainer'). Use this when the operator asks 'any errors in the last hour' / 'what's in the snmp logs' / 'show me recent warnings'.\n"
     " - get_host_detail(args: {host_id}) — the FULL record for ONE host: live CPU / memory / per-mount disk, OS + kernel + hardware identity, uptime, network interfaces, temperatures, UPS / battery, package updates, detected ports, and per-provider state INCLUDING why a provider is paused and its last error, plus that host's recent failure transitions. **The `hosts` block in your context is CAPPED and carries only a summary, so USE THIS TOOL whenever the operator asks about a SPECIFIC host by name** — 'tell me about <host>', 'what's wrong with <host>', 'why is <host> paused', 'how much disk does <host> have left', 'is <host> healthy'. It is the ONLY way to see a host that is beyond the context cap, and the only way to get drawer-level depth for one that is in it. Read-only and cheap — prefer calling it over answering from the summary, and NEVER say you have no data about a host before trying it. `host_id` matches the curated id, label, or any provider alias.\n"
     " - get_failure_events(args: {host_id?, hours=24, limit=50}) — recent rows from the `host_failure_events` table — state transitions for provider availability per host (provider paused / resumed / recovered). Use this when the operator asks 'how often does X go offline' / 'which providers are flapping on this host' / 'show me the recent failure events'.\n"
-    " - get_host_metrics_recent(args: {host_id, metric='cpu_percent', hours=6, limit=200}) — recent rows from `host_metrics_samples` for ONE host + ONE metric (whitelisted: cpu_percent / mem_percent / disk_percent / load_1m / load_5m / load_15m / host_uptime_s / host_swap_percent). Use this when the operator asks 'show me the cpu spike at 02:00' / 'has memory been creeping up on this host all week' — chart-level questions where the raw samples matter more than the chart.\n"
+    " - get_host_metrics_recent(args: {host_id, metric='cpu_percent', hours=6, limit=150}) — lowest / highest / average over the window plus readings spread across it, for ONE host + ONE metric (whitelisted: cpu_percent / mem_percent / disk_percent / load_1m / load_5m / load_15m / host_uptime_s / host_swap_percent). Use this when the operator asks 'show me the cpu spike at 02:00' / 'has memory been creeping up on this host all week' — chart-level questions where the raw samples matter more than the chart.\n"
     " - get_container_events(args: {name_prefix?, hours=1}) — container state / health transitions from the live gather cache. Filters items by name prefix (e.g. 'omnigrid_' / 'auth' / etc.) and reports state / health / replicas / desired / error. Use this when the operator asks 'is X still restarting' / 'when did this container go unhealthy' — most-recent gather is authoritative.\n"
     " - upcoming_releases(args: {days=14, media_type?, title?}) — aggregate UPCOMING releases across every configured Radarr (movies) / Sonarr (TV episodes) / Lidarr (albums) / Readarr (books) instance over the next `days` (1..90, default 14), with the SAME rich detail the release-calendar shows: per item title, subtitle (episode code 'S02E05 · Ep title' for TV, album for music), type ('movie' / 'episode' / 'album' / 'book'), release date, air time (HH:MM when not midnight), synopsis (`overview`), and runtime_min. `media_type` filters to one kind (accepts 'movie' / 'series' / 'tv' / 'album' / 'music' / 'book' and their synonyms); `title` filters to a substring (e.g. 'when does Dune release'). Use this when the operator asks 'what movies are coming this week', 'what's airing soon', 'when does the new season of X air', 'any new albums / books releasing', 'what's on the calendar', 'upcoming releases'. The result's `items` carry everything you need to answer — when you reply, give the operator the title, the release date (and air time when present), the runtime, and a one-line synopsis from `overview`; group by date or by service when the list is long. If `configured` is false, no *arr service is set up — say so instead of inventing releases. NEVER fabricate a release not present in the returned items.\n"
     " - ssh_diag(args: {host_id, preset, unit?}) — run a WHITELISTED read-only diagnostic command on the target host via SSH. Presets: 'journalctl_docker_last_hour' (docker.service journal, last hour), 'journalctl_containerd_last_hour' (containerd.service journal), 'ps_failed' (`docker ps -a` filtered to exited / dead containers), 'df_h' (disk usage on the host filesystem), 'dmesg_tail' (kernel ring buffer tail), 'uptime' (`uptime` output), 'docker_system_df' (`docker system df -v` — total disk used by images / containers / volumes / build cache on this host), 'docker_ps_with_sizes' (`docker ps -a -s` — per-container writable-layer size + status, ranked when piped through sort), 'du_root_top' (`du -sh /var/lib/docker /var/log /home /opt /tmp` — top consumers under common system paths). **HOST-STATS-PROVIDER agent diagnostics** — when a provider chip (Beszel / node_exporter / Webmin) is red / paused on a host, the agent is OFTEN a NATIVE SYSTEMD SERVICE on that host, not a container. USE THESE PRESETS to autonomously inspect the agent's state instead of dispensing manual shell commands: 'systemctl_status_beszel' (`systemctl status beszel-agent`), 'journalctl_beszel_recent' (Beszel agent journal, last hour), 'systemctl_status_node_exporter' (status of node_exporter / prometheus-node-exporter unit), 'journalctl_node_exporter_recent' (node_exporter journal, last hour), 'systemctl_status_webmin', 'journalctl_webmin_recent', 'beszel_agent_env' (drop-in override.conf + resolved Environment for the Beszel agent — answers 'did my NICS=eth0 setting land?'), 'listening_ports' (`ss -tlnp` — confirms the agent is bound to the expected port), 'failed_services' (`systemctl list-units --type=service --state=failed` — sweep of every unit currently in the failed state). For ANY OTHER systemd unit the operator names, the GENERIC parameterised presets 'systemctl_status_unit' + 'journalctl_unit_recent' accept an additional `unit` arg (systemd unit name, regex `[A-Za-z0-9._@-]+`). DESTRUCTIVE-ADJACENT — touches the actual machine so this routes through the SPA's inline-confirm chip BEFORE the SSH session opens. Example: 'why is Beszel failing on docker?' → emit ssh_diag with `{host_id:'docker', preset:'systemctl_status_beszel'}` AND `{host_id:'docker', preset:'journalctl_beszel_recent'}` AND `{host_id:'docker', preset:'listening_ports'}` — backend dispatches all three, returns results, you compose the diagnosis from actual output. Example: 'is myservice running on web01?' → emit `{host_id:'web01', preset:'systemctl_status_unit', unit:'myservice'}`. NEVER emit free-form `command` strings; only the whitelisted presets are accepted.\n"

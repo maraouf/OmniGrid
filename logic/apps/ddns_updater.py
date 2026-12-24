@@ -50,6 +50,7 @@ from typing import Any, Optional
 import httpx
 
 from logic.apps._common import (
+    AppClient, is_web_page,
     cache_key, fetch_preamble, peek_cache, resolve_base_url, resolve_cache_ttl)
 from logic.coerce import as_list, safe_int
 
@@ -211,6 +212,17 @@ def _parse_records(html_text: Any) -> list[dict]:
     return out
 
 
+_NOT_DDNS = ("this address answered, but not with the ddns-updater page; check that the "
+             "chip points at its web UI")
+
+
+def _is_ddns_page(html_text: Any) -> bool:
+    """Whether a page is ddns-updater's own. A sign-in page or another app also
+    answers 200, and has no records either: that isn't "0 records"."""
+    text = str(html_text or "").lower()
+    return "<table" in text or "ddns" in text
+
+
 def _shape(records: list[dict]) -> dict:
     """Roll records into the card shape: totals + the public IP + failing
     domains."""
@@ -292,8 +304,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, *,
     if not base:
         return {"ok": False, "detail": "no upstream URL configured", "status": 0}
     try:
-        async with httpx.AsyncClient(verify=False, timeout=10.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=10.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(base + "/")
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "detail": f"{type(e).__name__}: {e}", "status": 0}
@@ -303,6 +315,8 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, *,
         records = _parse_records(r.text)
     except (ValueError, TypeError):
         records = []
+    if not records and not _is_ddns_page(r.text):
+        return {"ok": False, "detail": _NOT_DDNS, "status": 502}
     n = len(records)
     return {"ok": True, "detail": f"OK ({n} record{'s' if n != 1 else ''})",
             "status": 200}
@@ -324,8 +338,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
     url = base + "/"
     print(f"[ddns] INFO fetch host={host_id} svc_idx={service_idx} url={url}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=15.0,
+                             follow_redirects=True) as cli:
             r = await cli.get(url)
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         print(f"[ddns] error: fetch host={host_id} url={url} failed — {type(e).__name__}: {e}")
@@ -339,6 +353,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
         records = _parse_records(r.text)
     except (ValueError, TypeError):  # noqa: BLE001
         records = []
+    if not records and not _is_ddns_page(r.text):
+        raise RuntimeError(_NOT_DDNS)
     shaped = _shape(records)
     out: dict[str, Any] = {"available": True, "fetched_at": int(now), **shaped}
     # Embed the public-IP-change timeline + fail-count sparkline from the
@@ -503,9 +519,9 @@ async def _update_skill(host_row: dict, chip: dict, *,
     last_err: Optional[Exception] = None
     for attempt in range(2):
         try:
-            async with httpx.AsyncClient(verify=False, timeout=30.0,
-                                         follow_redirects=True,
-                                         limits=limits) as cli:
+            async with AppClient(verify=False, timeout=30.0,
+                                 follow_redirects=True,
+                                 limits=limits) as cli:
                 r = await cli.get(url)
         except httpx.RemoteProtocolError as e:  # transient — retry once
             last_err = e
@@ -515,6 +531,8 @@ async def _update_skill(host_row: dict, chip: dict, *,
         except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
             print(f"[ddns] warning: update host={host_id} failed — {type(e).__name__}: {e}")
             return {"ok": False, "status": 0, "detail": f"update failed: {type(e).__name__}: {e}"}
+        if is_web_page(r) and not _is_ddns_page(r.text):
+            return {"ok": False, "status": 502, "detail": _NOT_DDNS}
         if 200 <= r.status_code < 400:
             return {"ok": True, "status": r.status_code,
                     "detail": "🔄 Triggered a DNS update — ddns-updater is refreshing "

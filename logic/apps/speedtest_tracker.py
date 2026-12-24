@@ -30,6 +30,7 @@ from typing import Any, Optional
 import httpx
 
 from logic.apps._common import (
+    AppClient,
     cache_key, fetch_preamble, resolve_base_url, resolve_cache_ttl,
     resolve_credential_target)
 from logic.coerce import safe_int
@@ -117,7 +118,7 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, **_kw)
         "Accept": "application/json",
     }
     try:
-        async with httpx.AsyncClient(verify=False, timeout=10.0) as cli:
+        async with AppClient(verify=False, timeout=10.0) as cli:
             r = await cli.get(url, headers=headers)
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         return {"ok": False, "detail": f"{type(e).__name__}: {e}", "status": 0}
@@ -245,7 +246,7 @@ async def fetch_data(host_row: dict, chip: dict, *,
     # api_key is NEVER logged.
     print(f"[speedtest] INFO fetch host={host_id} svc_idx={service_idx} url={list_url}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=15.0) as cli:
+        async with AppClient(verify=False, timeout=15.0) as cli:
             r = await cli.get(list_url, headers=headers, params={"perPage": 60})
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         print(f"[speedtest] error: fetch host={host_id} url={list_url} "
@@ -712,7 +713,7 @@ async def _trigger_speedtest(host_row: dict, chip: dict, *,
     last_status = 0
     last_detail = ""
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0) as cli:
+        async with AppClient(verify=False, timeout=20.0) as cli:
             # POST first — Speedtest Tracker's on-demand trigger is POST-only on
             # current builds (a GET returns 405 Method Not Allowed). GET stays as
             # a fallback for older forks that accepted it. Intermediate
@@ -774,8 +775,8 @@ async def _trigger_speedtest_server(host_row: dict, chip: dict, *,
     headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
     print(f"[speedtest] INFO run_speedtest_server host={host_id} target={needle!r}")
     try:
-        async with httpx.AsyncClient(verify=False, timeout=20.0,
-                                     follow_redirects=True) as cli:
+        async with AppClient(verify=False, timeout=20.0,
+                             follow_redirects=True) as cli:
             # Resolve the server id. A bare numeric arg is used directly; else
             # match the term against each server's name / location / sponsor /
             # host from GET /api/v1/servers.

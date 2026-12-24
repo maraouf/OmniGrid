@@ -16,6 +16,7 @@ table on first boot, cache the values in-process, invalidate the cache
 on UI writes. No env-var reads for these settings — env is only used as
 a transitional bootstrap for Portainer, and never for OIDC.
 """
+import asyncio
 import base64
 import hmac
 import hashlib
@@ -37,7 +38,7 @@ from logic import oidc_providers as _oidc_providers
 # ----------------------------------------------------------------------------
 SESSION_LIFETIME = 8 * 3600  # 8h hard cap
 SESSION_SLIDE_WITHIN = 3600  # re-issue cookie if less than 1h left
-# Throttle for the per-request `last_seen_at` write. Pre-fix EVERY
+# Throttle for the per-request `last_seen_at` / `last_used_at` write. Pre-fix EVERY
 # authenticated request issued an `UPDATE sessions SET last_seen_at`, which
 # takes the DB write lock — so the SPA's steady-state polls + the per-host
 # fan-out serialized against each other AND the samplers, making clicks feel
@@ -1649,59 +1650,61 @@ def get_active_session(conn: sqlite3.Connection, token_id: str) -> Optional[sqli
     return r
 
 
-def slide_session_if_needed(
-    conn: sqlite3.Connection, token_id: str, current_expires_at: int
-) -> Optional[tuple[str, int]]:
-    """If within SESSION_SLIDE_WITHIN of expiry, extend by SESSION_LIFETIME.
+# Session ids whose expiry is being extended right now, so a burst of requests
+# near the end of a session extends it once.
+_SLIDING: set[str] = set()
 
-    Returns (new_cookie_value, new_expires_at) when a reissue happened, else None.
-    """
+
+def _seen_is_due(key: str) -> bool:
+    """True when the "last seen" time of ``key`` should be written again, at most
+    once per _LAST_SEEN_THROTTLE_SECONDS (see the constant's comment)."""
     now = int(time.time())
-    if current_expires_at - now > SESSION_SLIDE_WITHIN:
-        # Throttle the last_seen_at write to at most once per
-        # _LAST_SEEN_THROTTLE_SECONDS per session (see the constant's
-        # comment). Skipping it just leaves last_seen_at up to the throttle
-        # window stale, which is fine for the UI. 0 = write every request.
-        last_write = _LAST_SEEN_WRITE_TS.get(token_id, 0)
-        if _LAST_SEEN_THROTTLE_SECONDS <= 0 or (now - last_write) >= _LAST_SEEN_THROTTLE_SECONDS:
-            conn.execute("UPDATE sessions SET last_seen_at=? WHERE token_id=?", (now, token_id))
-            _LAST_SEEN_WRITE_TS[token_id] = now
-            # Bound the map's memory — drop entries for sessions older than
-            # the hard lifetime cap (expired / revoked) when it grows large.
-            if len(_LAST_SEEN_WRITE_TS) > 4096:
-                cutoff = now - SESSION_LIFETIME
-                for tid in [k for k, v in _LAST_SEEN_WRITE_TS.items() if v < cutoff]:
-                    del _LAST_SEEN_WRITE_TS[tid]
-        return None
-    new_expires_at = now + SESSION_LIFETIME
-    conn.execute(
-        "UPDATE sessions SET last_seen_at=?, expires_at=? WHERE token_id=?",
-        (now, new_expires_at, token_id),
-    )
-    # Keep the throttle map consistent — we just wrote last_seen_at here, so
-    # the next common-path request won't immediately re-write it.
-    _LAST_SEEN_WRITE_TS[token_id] = now
-    # publish a session:renewed event so the SPA tab
-    # can update its "session expires in X" tooltip in real time
-    # without polling. Best-effort: never let a publish failure block
-    # the slide. Resolve the user_id from the session row so the SPA
-    # can filter to "is this MY session?" (operators rarely have two
-    # tabs as different users on the same browser, but worth doing
-    # right).
+    if _LAST_SEEN_THROTTLE_SECONDS > 0 and now - _LAST_SEEN_WRITE_TS.get(key, 0) < _LAST_SEEN_THROTTLE_SECONDS:
+        return False
+    _LAST_SEEN_WRITE_TS[key] = now
+    # Bound the map's memory: drop entries older than the longest session.
+    if len(_LAST_SEEN_WRITE_TS) > 4096:
+        cutoff = now - SESSION_LIFETIME
+        for old in [k for k, v in _LAST_SEEN_WRITE_TS.items() if v < cutoff]:
+            del _LAST_SEEN_WRITE_TS[old]
+    return True
+
+
+def _write_quietly(db_conn_factory, sql: str, params: tuple, forget: str = "") -> bool:
+    """Run one housekeeping write in a worker thread. A busy database costs this
+    write, never the request it belongs to; ``forget`` makes the next one retry."""
     try:
-        from logic import events as _events
-        row = conn.execute(
-            "SELECT user_id FROM sessions WHERE token_id=?", (token_id,),
-        ).fetchone()
-        user_id = row["user_id"] if row else None
-        _events.publish("session:renewed", {
-            "user_id": user_id,
-            "expires_at": new_expires_at,
-            "ts": now,
-        })
-    except Exception as e: # noqa: BLE001
-        print(f"[auth] session:renewed publish failed: {e}")
-    return issue_session_cookie(token_id, new_expires_at), new_expires_at
+        with db_conn_factory() as c:
+            c.execute(sql, params)
+        return True
+    except sqlite3.Error as e:
+        _LAST_SEEN_WRITE_TS.pop(forget, None)
+        print(f"[auth] note: a sign-in record was not updated, trying again later ({e})")
+        return False
+
+
+async def _slide_session(db_conn_factory, token_id: str, user_id: int) -> Optional[tuple[str, int]]:
+    """Extend a session that is close to its end. Returns (cookie, expires_at),
+    or None when the database was busy: the session is still valid and the next
+    request tries again."""
+    if token_id in _SLIDING:
+        return None
+    _SLIDING.add(token_id)
+    try:
+        now = int(time.time())
+        expires_at = now + SESSION_LIFETIME
+        if not await asyncio.to_thread(
+            _write_quietly, db_conn_factory,
+            "UPDATE sessions SET last_seen_at=?, expires_at=? WHERE token_id=?",
+            (now, expires_at, token_id)):
+            return None
+    finally:
+        _SLIDING.discard(token_id)
+    _LAST_SEEN_WRITE_TS[token_id] = now
+    # Lets the open tabs correct their "session expires in" text.
+    from logic import events as _events
+    _events.publish("session:renewed", {"user_id": user_id, "expires_at": expires_at, "ts": now})
+    return issue_session_cookie(token_id, expires_at), expires_at
 
 
 def delete_session(conn: sqlite3.Connection, token_id: str) -> None:
@@ -1756,7 +1759,6 @@ def verify_api_token(conn: sqlite3.Connection, raw: str) -> Optional[dict]:
     ).fetchone()
     if not r:
         return None
-    conn.execute("UPDATE api_tokens SET last_used_at=? WHERE id=?", (int(time.time()), r["id"]))
     return {"id": r["id"], "name": r["name"], "role": r["role"]}
 
 
@@ -1925,7 +1927,19 @@ def client_ip(request: Request) -> str:
 _client_ip = client_ip
 
 
-def _resolve_user(request: Request, db_conn_factory) -> tuple[Optional[User], Optional[tuple[str, int]]]:
+def _token_user(tok: dict) -> User:
+    """The caller behind an API token."""
+    return User(
+        id=-tok["id"],  # negative marker so it can't collide with a real user id
+        username=f"token:{tok['name']}",
+        email=None,
+        role=tok["role"],
+        auth_source="local",
+        disabled=False,
+    )
+
+
+async def _resolve_user(request: Request, db_conn_factory) -> tuple[Optional[User], Optional[tuple[str, int]]]:
     """Try each identity source in priority order.
 
     Returns (user, session_reissue). session_reissue is (cookie_value, expires_at)
@@ -1934,52 +1948,45 @@ def _resolve_user(request: Request, db_conn_factory) -> tuple[Optional[User], Op
     OIDC SSO users arrive here via the standard ``og_session`` cookie —
     the OIDC callback mints one after validating the id_token, so the
     middleware doesn't need a dedicated branch for them.
+
+    This runs on the event loop for EVERY request, so it only READS here, which
+    never waits for a writer. Each write goes to a worker thread: a write waits
+    for the database's one writer lock, and waiting here froze every page.
     """
-    # 1. API bearer token (highest precedence — machine clients)
+    in_background = asyncio.get_running_loop().run_in_executor
     auth_h = request.headers.get("authorization", "")
     if auth_h.startswith("Bearer "):
-        raw = auth_h[7:].strip()
-        # defensive try/except so a transient SQLite
-        # BUSY / OperationalError doesn't escape the middleware as a
-        # 500. Treat any DB failure as "auth failed" — the caller's
-        # request gets a clean 401 (or proceeds anonymously if the
-        # path is auth-optional). Mirrors the cookie branch's pattern
-        # via `get_active_session`'s exception swallowing below.
-        try:
-            with db_conn_factory() as c:
-                tok = verify_api_token(c, raw)
-        except Exception as e: # noqa: BLE001
-            print(f"[auth] bearer-token DB read failed: {e} — treating as auth-failed")
-            tok = None
+        with db_conn_factory() as c:
+            tok = verify_api_token(c, auth_h[7:].strip())
         if tok:
-            return (
-                User(
-                    id=-tok["id"],  # negative marker so it can't collide with a real user id
-                    username=f"token:{tok['name']}",
-                    email=None,
-                    role=tok["role"],
-                    auth_source="local",
-                    disabled=False,
-                ),
-                None,
-            )
+            key = f"api-token:{tok['id']}"
+            if _seen_is_due(key):
+                in_background(None, _write_quietly, db_conn_factory,
+                              "UPDATE api_tokens SET last_used_at=? WHERE id=?",
+                              (int(time.time()), tok["id"]), key)
+            return _token_user(tok), None
 
-    # 2. Local session cookie (covers local logins AND OIDC SSO users)
     cookie = request.cookies.get(COOKIE_NAME)
-    if cookie:
-        token_id = parse_session_cookie(cookie)
-        if token_id:
-            with db_conn_factory() as c:
-                sess = get_active_session(c, token_id)
-                if sess:
-                    u = get_user(c, sess["user_id"])
-                    if u and not u.disabled:
-                        reissue = slide_session_if_needed(c, token_id, sess["expires_at"])
-                        return u, reissue
-                    # Stale (user deleted/disabled): drop session.
-                    delete_session(c, token_id)
-
-    return None, None
+    token_id = parse_session_cookie(cookie) if cookie else None
+    if not token_id:
+        return None, None
+    with db_conn_factory() as c:
+        sess = get_active_session(c, token_id)
+        user = get_user(c, sess["user_id"]) if sess else None
+    if not sess:
+        return None, None
+    if not user or user.disabled:
+        # User deleted or disabled — kill the session
+        in_background(None, _write_quietly, db_conn_factory,
+                      "DELETE FROM sessions WHERE token_id=?", (token_id,))
+        return None, None
+    if sess["expires_at"] - int(time.time()) <= SESSION_SLIDE_WITHIN:
+        return user, await _slide_session(db_conn_factory, token_id, user.id)
+    if _seen_is_due(token_id):
+        in_background(None, _write_quietly, db_conn_factory,
+                      "UPDATE sessions SET last_seen_at=? WHERE token_id=?",
+                      (int(time.time()), token_id), token_id)
+    return user, None
 
 
 def make_auth_middleware(db_conn_factory):
@@ -1998,7 +2005,16 @@ def make_auth_middleware(db_conn_factory):
         path = request.url.path
         if _is_fully_public(path):
             return await call_next(request)
-        user, reissue = _resolve_user(request, db_conn_factory)
+        try:
+            user, reissue = await _resolve_user(request, db_conn_factory)
+        except sqlite3.Error as e:
+            # Not a 401: the page would throw a signed-in user out to the login
+            # form because the database had a bad moment.
+            print(f"[auth] error: could not read the sign-in data: {e}")
+            return JSONResponse(
+                {"detail": "The database is busy, try again in a moment"},
+                status_code=503, headers={"Retry-After": "2"},
+            )
         request.state.user = user
         # Auth enforcement: missing identity on a non-optional /api path → 401.
         # Auth-optional paths (/api/me, /api/local-auth/*) still run so the

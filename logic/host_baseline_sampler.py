@@ -92,6 +92,9 @@ async def _baseline_tick(tick: int) -> None:
                     raise
                 except Exception as exc:  # noqa: BLE001
                     failures.append((hid, str(exc)))
+                # Per host: one transaction for the whole walk kept every other
+                # writer waiting for seconds ("database is locked").
+                conn.commit()
             conn.commit()
         return failures
 

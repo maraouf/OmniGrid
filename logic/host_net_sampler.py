@@ -38,30 +38,17 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any, Optional
+from typing import Any
 
 import httpx
 
 from logic import node_exporter as _ne
 from logic import tuning
+from logic.counter_rate import pair_rate
 from logic.tuning import Tunable
 from logic.db import WriteBatch, db_conn, prune_rows_older_than
 from logic.host_resume import node_exporter_paused
 from logic.sampler_loop import lifespan_sampler_loop
-
-# Sanity bounds for accepting a counter delta as a valid rate.
-# - ``delta_seconds`` between 60s and 900s catches clock skew (negative or
-# near-zero) and long outages (missed ticks where a "rate" would smear
-# hours of traffic over one sample).
-# - ``delta_bytes`` between 0 (monotonic) and 10 GB filters counter
-# rollovers (negative deltas on a restart) and implausible spikes that
-# almost always mean the kernel counter wrapped. 10 GB over 5 minutes
-# is ~34 MB/s — well above any realistic homelab link — so any sample
-# above that is almost certainly a rollover, not real traffic.
-_MIN_DELTA_SECONDS = 60
-_MAX_DELTA_SECONDS = 900
-_MIN_DELTA_BYTES = 0
-_MAX_DELTA_BYTES = 10 * 1024 * 1024 * 1024  # 10 GB
 
 # Active-providers parser + curated-hosts walker live in logic/db.py —
 # single source of truth shared with main.py / gather.py / both
@@ -72,28 +59,13 @@ from logic.db import (  # noqa: E402
 )
 
 
-def _previous_sample(host_id: str) -> Optional[dict]:
-    """Most recent ``host_net_samples`` row for one host, or None."""
-    with db_conn() as c:
-        r = c.execute(
-            "SELECT ts, rx_bytes_per_s, tx_bytes_per_s "
-            "FROM host_net_samples WHERE host_id=? "
-            "ORDER BY ts DESC LIMIT 1",
-            (host_id,),
-        ).fetchone()
-    if not r:
-        return None
-    return {"ts": int(r["ts"]),
-            "rx_bytes_per_s": float(r["rx_bytes_per_s"]),
-            "tx_bytes_per_s": float(r["tx_bytes_per_s"])}
-
 
 # Previous RAW counter totals per host. The DB stores derived rates, not
 # absolute counters, so we cache the last absolute reading in-process for
 # delta math on the NEXT tick. Survives the lifetime of the sampler task;
 # reset on container restart (which is correct — counter may have reset
 # too, and the first post-restart delta should be SKIPPED).
-_last_counters: dict[str, tuple[float, int, int]] = {}  # host_id → (ts, rx, tx)
+_last_counters: dict[str, tuple[float, float, float]] = {}  # host_id → (ts, rx, tx)
 
 # Per-host log-dedup state — when a host fails N times in a row with the
 # SAME error signature, downgrade subsequent log lines from ERROR to WARN
@@ -114,16 +86,6 @@ _failure_streak: dict[str, dict[str, Any]] = {}
 # min interval = 25 min). Operators can spot a freshly-down host in the
 # first log line; the auto-pause then takes over for the long term.
 _FAILURE_VERBOSE_THRESHOLD = 2
-
-
-def _sanity_ok(delta_seconds: float, delta_rx: int, delta_tx: int) -> bool:
-    """Return True iff the delta pair should be stored as a rate."""
-    if not (_MIN_DELTA_SECONDS <= delta_seconds <= _MAX_DELTA_SECONDS):
-        return False
-    for d in (delta_rx, delta_tx):
-        if d < _MIN_DELTA_BYTES or d > _MAX_DELTA_BYTES:
-            return False
-    return True
 
 
 async def _probe_one(client: httpx.AsyncClient, host: dict) -> None:
@@ -285,42 +247,20 @@ async def _probe_one(client: httpx.AsyncClient, host: dict) -> None:
     # NEXT failure (if any) re-logs verbosely with the full diagnosis.
     # Mirrors the pattern in stats.py's _per_node_unreachable.pop(h).
     _failure_streak.pop(hid, None)
-    rx = int(stats.get("host_net_rx_total") or 0)
-    tx = int(stats.get("host_net_tx_total") or 0)
-
+    rx, tx = stats.get("host_net_rx_total"), stats.get("host_net_tx_total")
     prev = _last_counters.get(hid)
-    # Always update the cached counter before deciding — a counter we
-    # reject as out-of-bounds should still become the next "previous" so
-    # the following tick computes a fresh delta instead of forever
-    # re-diffing against a stale baseline.
-    _last_counters[hid] = (now, rx, tx)
-
-    if prev is None:
-        # Include resolved ne_url so the operator can verify WHICH
-        # exporter URL the sampler is establishing a baseline against
-        # — the curated `id` is often a short alias and a wrong
-        # `ne_url` will silently produce wrong counters from a
-        # completely different host.
+    # A reading that gives no rate (first one, restart, long gap) still becomes
+    # the next baseline, so the following tick starts fresh. No row is stored:
+    # a zero would read as an idle link.
+    rx_rate, tx_rate = pair_rate(_last_counters, hid, now, rx, tx)
+    if rx_rate is None or tx_rate is None:
+        why = ("first reading" if prev is None
+               else f"{now - prev[0]:.0f}s after rx={prev[1]:.0f} tx={prev[2]:.0f}")
+        # Include the resolved ne_url: a wrong one silently gives another
+        # machine's counters.
         print(f"[host_net_sampler] {hid!r} target={ne_url} "
-              f"first sample (rx={rx} tx={tx}); "
-              f"skipping INSERT — delta needs a predecessor")
+              f"no rate from rx={rx} tx={tx} ({why}); skipping INSERT")
         return
-    prev_ts, prev_rx, prev_tx = prev
-    delta_s = now - prev_ts
-    delta_rx = rx - prev_rx
-    delta_tx = tx - prev_tx
-    if not _sanity_ok(delta_s, delta_rx, delta_tx):
-        # Counter rollover / host reboot / clock skew / long outage →
-        # SKIP, don't synthesize. Storing 0 here would blend an hours-
-        # long outage into the series as a flat zero (which is exactly
-        # what the fallback is supposed to fix); storing a negative
-        # would break every downstream chart assumption.
-        print(f"[host_net_sampler] {hid!r} target={ne_url} "
-              f"out-of-bounds delta "
-              f"(Δs={delta_s:.1f} Δrx={delta_rx} Δtx={delta_tx}); skipping INSERT")
-        return
-    rx_rate = delta_rx / delta_s
-    tx_rate = delta_tx / delta_s
     try:
         # Worker thread — a commit on the event loop stalls every request.
         _batch = WriteBatch()

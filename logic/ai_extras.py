@@ -34,6 +34,7 @@ specific detail is surfaced verbatim so admins can fix typos directly
 from the toast.
 """
 
+import inspect
 import re as _re
 import time
 from typing import Optional, TypeVar
@@ -299,7 +300,7 @@ def parse_palette_tool_calls(text: str) -> tuple[list[dict], str]:
     # two-line pairing.
     tool_re = _re.compile(
         r"(?:^|\n)[\s`*]*TOOL\s*:\s*(?P<name>[A-Za-z_][A-Za-z0-9_]*)[ \t]*"
-        r"(?:\n[\s`*]*TOOL_ARGS\s*:\s*(?P<args>\{.+?}))?",
+        r"(?:\n[\s`*]*TOOL_ARGS\s*:\s*(?P<args>\{.*?}))?",
         _re.IGNORECASE | _re.DOTALL,
     )
     tool_calls: list[dict] = []
@@ -358,7 +359,7 @@ def parse_palette_tool_calls(text: str) -> tuple[list[dict], str]:
     # orphans are stripped from the prose so they don't leak into the
     # user-visible reply but no call fires.
     orphan_re = _re.compile(
-        r"(?:^|\n)[\s`*]*TOOL_ARGS\s*:\s*(?P<args>\{.+?})",
+        r"(?:^|\n)[\s`*]*TOOL_ARGS\s*:\s*(?P<args>\{.*?})",
         _re.IGNORECASE | _re.DOTALL,
     )
     cleaned = _consume_matches(cleaned, orphan_re, _on_orphan_match)
@@ -430,48 +431,65 @@ def _tool_get_recent_logs(args: dict, _ctx: dict) -> dict:
     window. `recent_lines` only takes `(levels, limit)`; the
     `_window` variant adds time-range support.
     """
-    from logic.logs import recent_lines_window
+    from logic.logs import recent_lines_window, redact_secrets
     hours = max(1, min(168, int(args.get("hours") or 1)))
     line_cap = max(1, min(500, int(args.get("line_cap") or 100)))
     severity_min = (args.get("severity_min") or "WARN").upper()
     tag_prefix = (args.get("tag_prefix") or "").strip()
-    severity_order = {"DEBUG": 0, "INFO": 1, "WARN": 2, "ERROR": 3}
-    sev_floor = severity_order.get(severity_min, 2)
+    levels = {"DEBUG": None, "INFO": None, "ERROR": ["error"]}.get(severity_min, ["warn", "error"])
     try:
-        lines = recent_lines_window(hours=hours, limit=line_cap * 4)  # over-fetch then filter
+        # The reader does the filtering: picking from the newest few hundred
+        # lines covers minutes on a busy fleet and answers "no errors".
+        lines = recent_lines_window(hours=hours, levels=levels, limit=line_cap, tag_prefix=tag_prefix)
     except Exception as e:  # noqa: BLE001
         return {"error": f"logs read failed: {e}", "lines": []}
     out = []
-    for ln in lines:
+    # Newest first: a long result is cut at the end before the model sees it.
+    for ln in reversed(lines):
         # `recent_lines_window` returns `{ts, level, text}`. Level is
         # lowercase (`error` / `warn` / `info` / `success`) per the
         # in-memory ring buffer schema; uppercase here for parity with
         # the `severity_min` user-facing arg. Tag is embedded in the
-        # text as a leading `[tag] ` prefix; extract on the fly for
-        # the `tag_prefix` filter so callers don't need to know the
-        # storage format.
+        # text as a leading `[tag] ` prefix.
         sev = (ln.get("level") or "info").upper()
-        if severity_order.get(sev, 1) < sev_floor:
-            continue
-        text = ln.get("text") or ""
-        # Extract `[tag]` prefix if present so the filter matches
-        # what operators see in Admin → Logs (tag colouring there
-        # also keys off the bracketed prefix).
+        text = redact_secrets(ln.get("text") or "")
         tag = ""
         if text.startswith("[") and "]" in text:
             tag = text[1:text.index("]")]
-        if tag_prefix and not tag.startswith(tag_prefix):
-            continue
         out.append({
             "ts": int(ln.get("ts") or 0),
             "severity": sev,
             "tag": tag,
             "message": text[:500],
         })
-        if len(out) >= line_cap:
-            break
-    return {"lines": out, "count": len(out), "window_hours": hours,
+    # Counts first: the model sees only the start of a long result.
+    return {"count": len(out), "lines": out, "window_hours": hours,
             "filters": {"severity_min": severity_min, "tag_prefix": tag_prefix}}
+
+
+def _find_curated(name: str, curated: list) -> dict | None:
+    """The curated host the model means: an exact id, label, alias or address,
+    else a part of the name that fits only one host."""
+    keys = ("id", "label", "beszel_name", "pulse_name", "webmin_name", "snmp_name", "address")
+    needle = name.strip().lower()
+    rows = [h for h in curated if isinstance(h, dict)]
+    for h in rows:
+        if any(str(h.get(k) or "").strip().lower() == needle for k in keys):
+            return h
+    hits = [h for h in rows if any(needle in str(h.get(k) or "").lower() for k in keys[:-1])]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _curated_id(name: str) -> str:
+    """The id a host's rows are stored under, from whatever the model called it."""
+    if not name:
+        return ""
+    try:
+        from main_pkg.hosts_routes import _load_hosts_config  # noqa: PLC0415
+        host = _find_curated(name, _load_hosts_config())
+    except (ImportError, RuntimeError, ValueError):
+        host = None
+    return str((host or {}).get("id") or "") or name
 
 
 # noinspection DuplicatedCode
@@ -484,7 +502,7 @@ def _tool_get_failure_events(args: dict, _ctx: dict) -> dict:
     """
     from logic.db import db_conn
     hours = max(1, min(720, int(args.get("hours") or 24)))
-    host_id = (args.get("host_id") or "").strip()
+    host_id = _curated_id((args.get("host_id") or "").strip())
     limit = max(1, min(200, int(args.get("limit") or 50)))
     cutoff = int(time.time() - hours * 3600)
     sql = ("SELECT ts, host_id, provider, kind, error, actor "
@@ -510,22 +528,42 @@ def _tool_get_failure_events(args: dict, _ctx: dict) -> dict:
             "reason": (r[4] or "")[:300],
             "actor": r[5] or "",
         })
-    return {"rows": out, "count": len(out), "window_hours": hours,
+    return {"count": len(out), "rows": out, "window_hours": hours,
             "filters": {"host_id": host_id}}
 
 
+# Where a host's history lives depends on what monitors it: the first table with
+# readings for this host answers.
+_SAMPLE_TABLES = ("host_metrics_samples", "host_beszel_samples", "host_snmp_samples",
+                  "host_pulse_samples", "host_webmin_samples")
+
+
+def _metric_column(metric: str, table: str) -> str:
+    """The SQL for one metric in one sample table, "" when it isn't kept there."""
+    if metric in ("mem_percent", "disk_percent"):
+        kind = metric.split("_", 1)[0]
+        return f"{kind}_used * 100.0 / NULLIF({kind}_total, 0)"
+    if metric == "cpu_percent":
+        return "cpu_used_pct" if table == "host_snmp_samples" else "cpu_percent"
+    if metric in ("load_1m", "load_5m", "load_15m"):
+        return metric if table in ("host_beszel_samples", "host_snmp_samples") else ""
+    if metric == "host_swap_percent":
+        return "swap_percent" if table == "host_beszel_samples" else ""
+    return "uptime_s" if metric == "host_uptime_s" and table == "host_snmp_samples" else ""
+
+
 def _tool_get_host_metrics_recent(args: dict, _ctx: dict) -> dict:
-    """Return recent time-series points from `host_metrics_samples` for
-    a specific host + metric. Used for 'show me the cpu spike at
-    02:00' / 'has memory been creeping up on this host all week?'
+    """Return recent time-series points for a specific host + metric, thinned
+    evenly to ``limit`` so the whole window is covered; the lowest, highest
+    and average are of every reading. Used for 'show me the cpu spike at 02:00' / 'has memory been creeping up on this host all week?'
     type questions where a chart isn't sufficient and the AI needs
     raw samples to reason from.
     """
     from logic.db import db_conn
     hours = max(1, min(720, int(args.get("hours") or 6)))
-    host_id = (args.get("host_id") or "").strip()
+    host_id = _curated_id((args.get("host_id") or "").strip())
     metric = (args.get("metric") or "cpu_percent").strip()
-    limit = max(1, min(500, int(args.get("limit") or 200)))
+    limit = max(1, min(150, int(args.get("limit") or 150)))  # what fits in the prompt
     if not host_id:
         return {"error": "host_id is required", "samples": []}
     # Whitelist the column name so a malicious metric arg can't
@@ -539,16 +577,31 @@ def _tool_get_host_metrics_recent(args: dict, _ctx: dict) -> dict:
         return {"error": f"metric '{metric}' not in whitelist — valid: "
                          + ", ".join(sorted(allowed_metrics)), "samples": []}
     cutoff = int(time.time() - hours * 3600)
-    sql = (f"SELECT ts, {metric} FROM host_metrics_samples "
-           f"WHERE host_id = ? AND ts >= ? ORDER BY ts DESC LIMIT ?")
+    rows, source = [], ""
     try:
         with db_conn() as c:
-            rows = c.execute(sql, (host_id, cutoff, limit)).fetchall()
+            for table in _SAMPLE_TABLES:
+                column = _metric_column(metric, table)
+                if not column:
+                    continue
+                rows = c.execute(
+                    f"SELECT ts, {column} AS value FROM {table} WHERE host_id = ? AND ts >= ? "
+                    "AND value IS NOT NULL ORDER BY ts DESC", (host_id, cutoff)).fetchall()
+                if rows:
+                    source = table
+                    break
     except Exception as e:  # noqa: BLE001
         return {"error": f"host_metrics query failed: {e}", "samples": []}
-    samples = [{"ts": int(r[0] or 0), "value": r[1]} for r in rows]
-    return {"samples": samples, "count": len(samples),
-            "host_id": host_id, "metric": metric, "window_hours": hours}
+    step = -(-len(rows) // limit) or 1
+    samples = [{"ts": int(r[0] or 0), "value": round(float(r[1]), 2)} for r in rows[::step]]
+    out = {"host_id": host_id, "metric": metric, "window_hours": hours,
+           "source": source, "readings_in_window": len(rows), "count": len(samples)}
+    if rows:
+        top = max(rows, key=lambda r: r[1])
+        out.update(min=round(min(float(r[1]) for r in rows), 2),
+                   max=round(float(top[1]), 2), max_ts=int(top[0]),
+                   avg=round(sum(float(r[1]) for r in rows) / len(rows), 2))
+    return {**out, "samples": samples}
 
 
 def _tool_get_container_events(args: dict, _ctx: dict) -> dict:
@@ -611,13 +664,15 @@ SSH_DIAG_PRESETS: dict[str, str] = {
     "journalctl_containerd_last_hour": "journalctl -u containerd.service --since '1 hour ago' --no-pager | tail -200",
     "ps_failed": "docker ps -a --filter 'status=exited' --filter 'status=dead' --format 'table {{.Names}}\\t{{.Image}}\\t{{.Status}}\\t{{.Command}}' | head -50",
     "df_h": "df -h | head -30",
-    "dmesg_tail": "dmesg --time-format=iso 2>/dev/null | tail -100 || dmesg | tail -100",
+    # A fallback goes INSIDE the braces: `a | head || b` never runs b, because
+    # the exit status of a pipeline is the one of `head`.
+    "dmesg_tail": "{ dmesg --time-format=iso 2>/dev/null || dmesg; } | tail -100",
     "uptime": "uptime",
     # Disk-usage diagnostics — operators ask "why is X growing?" /
     # "which container is eating disk?" routinely. These let the AI
     # gather the actual data instead of dispensing shell commands.
-    "docker_system_df": "docker system df -v 2>/dev/null | head -200 || sudo docker system df -v | head -200",
-    "docker_ps_with_sizes": "docker ps -a -s --format 'table {{.Names}}\\t{{.Size}}\\t{{.Status}}\\t{{.Image}}' 2>/dev/null | head -80 || sudo docker ps -a -s --format 'table {{.Names}}\\t{{.Size}}\\t{{.Status}}\\t{{.Image}}' | head -80",
+    "docker_system_df": "{ docker system df -v 2>/dev/null || sudo docker system df -v; } | head -200",
+    "docker_ps_with_sizes": "{ docker ps -a -s --format 'table {{.Names}}\\t{{.Size}}\\t{{.Status}}\\t{{.Image}}' 2>/dev/null || sudo docker ps -a -s --format 'table {{.Names}}\\t{{.Size}}\\t{{.Status}}\\t{{.Image}}'; } | head -80",
     "du_root_top": "du -sh /var/lib/docker /var/log /home /opt /tmp 2>/dev/null | sort -rh | head -20",
     # Systemd-agent diagnostics — when a host-stats provider chip
     # goes red (Beszel / node_exporter / Webmin) the agent is OFTEN
@@ -628,10 +683,10 @@ SSH_DIAG_PRESETS: dict[str, str] = {
     # manually. Each preset tolerates the agent NOT being installed
     # (the systemctl / journalctl exit non-zero → captured into
     # stderr, AI reads the error and reports "service not present").
-    "systemctl_status_beszel": "systemctl status beszel-agent --no-pager 2>&1 | head -60 || systemctl status beszel --no-pager 2>&1 | head -60",
-    "journalctl_beszel_recent": "journalctl -u beszel-agent --since '1 hour ago' --no-pager 2>&1 | tail -200 || journalctl -u beszel --since '1 hour ago' --no-pager 2>&1 | tail -200",
-    "systemctl_status_node_exporter": "systemctl status node_exporter --no-pager 2>&1 | head -60 || systemctl status prometheus-node-exporter --no-pager 2>&1 | head -60",
-    "journalctl_node_exporter_recent": "journalctl -u node_exporter --since '1 hour ago' --no-pager 2>&1 | tail -200 || journalctl -u prometheus-node-exporter --since '1 hour ago' --no-pager 2>&1 | tail -200",
+    "systemctl_status_beszel": "systemctl status beszel-agent beszel --no-pager 2>&1 | head -60",
+    "journalctl_beszel_recent": "journalctl -u beszel-agent -u beszel --since '1 hour ago' --no-pager 2>&1 | tail -200",
+    "systemctl_status_node_exporter": "systemctl status node_exporter prometheus-node-exporter --no-pager 2>&1 | head -60",
+    "journalctl_node_exporter_recent": "journalctl -u node_exporter -u prometheus-node-exporter --since '1 hour ago' --no-pager 2>&1 | tail -200",
     "systemctl_status_webmin": "systemctl status webmin --no-pager 2>&1 | head -60",
     "journalctl_webmin_recent": "journalctl -u webmin --since '1 hour ago' --no-pager 2>&1 | tail -200",
     # Generic-but-bounded systemd queries — when the AI knows a unit
@@ -645,7 +700,7 @@ SSH_DIAG_PRESETS: dict[str, str] = {
     # on the expected port?" without operator intervention. The two
     # variants cover hosts where ss requires sudo vs. where it
     # doesn't; AI tries the unprivileged form first then escalates.
-    "listening_ports": "ss -tlnp 2>/dev/null | head -80 || sudo ss -tlnp 2>&1 | head -80 || netstat -tlnp 2>/dev/null | head -80",
+    "listening_ports": "{ ss -tlnp 2>/dev/null || sudo ss -tlnp 2>&1 || netstat -tlnp 2>/dev/null; } | head -80",
     # Failed-services sweep — useful BEFORE drilling into a specific
     # unit, because it surfaces every systemd unit currently in the
     # `failed` state, not just the one the operator named.
@@ -855,24 +910,7 @@ async def _tool_get_host_detail(args: dict, _ctx: dict) -> dict:
     except Exception as e:  # noqa: BLE001
         return {"error": f"host lookup unavailable: {e}"}
     curated = _lhc()
-    needle = host_id.strip().lower()
-
-    def _match(cand: dict) -> bool:
-        for k in ("id", "label", "beszel_name", "pulse_name",
-                  "webmin_name", "snmp_name", "address"):
-            if str(cand.get(k) or "").strip().lower() == needle:
-                return True
-        return False
-
-    _h = next((x for x in curated if isinstance(x, dict) and _match(x)), None)
-    if _h is None:
-        # Unambiguous substring fallback — "dns01" for "debian13dns01".
-        hits = [x for x in curated if isinstance(x, dict) and any(
-            needle in str(x.get(k) or "").strip().lower()
-            for k in ("id", "label", "beszel_name", "pulse_name",
-                      "webmin_name", "snmp_name"))]
-        if len(hits) == 1:
-            _h = hits[0]
+    _h = _find_curated(host_id, curated)
     if _h is None:
         known = [str(x.get("id") or "") for x in curated if isinstance(x, dict)]
         return {"error": f"no curated host matches {host_id!r}",
@@ -897,7 +935,7 @@ async def _tool_get_host_detail(args: dict, _ctx: dict) -> dict:
     try:
         detail["recent_failure_events"] = _tool_get_failure_events(
             {"host_id": str(_h.get("id") or ""), "hours": 48, "limit": 20}, _ctx,
-        ).get("events", [])
+        ).get("rows", [])
     except Exception:  # noqa: BLE001
         detail["recent_failure_events"] = []
     return {"host": detail}
@@ -1015,9 +1053,10 @@ async def dispatch_palette_tool(call: dict, ctx: Optional[dict] = None) -> dict:
                        f"in the AI sidebar before this fires."),
         }
     try:
-        result = handler(args, ctx or {})
-        if _asyncio.iscoroutine(result):
-            result = await result
+        if inspect.iscoroutinefunction(handler):
+            result = await handler(args, ctx or {})
+        else:  # reads the database or the log files
+            result = await _asyncio.to_thread(handler, args, ctx or {})
         if not isinstance(result, dict):
             result = {"value": result}
     except Exception as e:  # noqa: BLE001
@@ -1940,9 +1979,12 @@ def build_palette_user_prompt(query: str, ctx: dict | None,
                 "answer 'show me the latest <app>' from it WITHOUT running a new "
                 "skill; if there is no `last`, say so and offer to run a fresh one:"
             ]
-            for ent in app_skills[:30]:
+            for n, ent in enumerate(app_skills):
                 if not isinstance(ent, dict):
                     continue
+                # Every app is named; past 30 only its actions are listed, or
+                # the model says an app it can't see isn't set up.
+                full = n < 30
                 _sk = ent.get("skills") or []
                 # Each skill renders as `id (name) [matches: phrase, phrase]` —
                 # the ai_phrases give the model disambiguation hints so a
@@ -1950,7 +1992,7 @@ def build_palette_user_prompt(query: str, ctx: dict | None,
                 # right skill_id without relying on the id/name alone.
                 sk_ids = "; ".join(
                     (f"{s.get('id')} ({s.get('name')})"
-                     + (f" [matches: {s.get('ai_phrases')}]" if s.get("ai_phrases") else "")
+                     + (f" [matches: {s.get('ai_phrases')}]" if full and s.get("ai_phrases") else "")
                      + (f" [arg: {s.get('arg_hint') or 'a free-form argument'} — "
                         f"supply it in ACTION_DATA's \"arg\" field]"
                         if s.get("arg") else ""))
@@ -1961,7 +2003,7 @@ def build_palette_user_prompt(query: str, ctx: dict | None,
                        f"host={ent.get('host')} service_idx={ent.get('service_idx')} "
                        f"skills=[{sk_ids}]")
                 _last = ent.get("last")
-                if isinstance(_last, dict) and _last:
+                if full and isinstance(_last, dict) and _last:
                     try:
                         _enc = _json_sk.dumps(_last, default=str)
                     except (TypeError, ValueError):
@@ -2090,7 +2132,7 @@ def log_ai_outcome(*, kind: str, provider: str, model: str,
     # ERROR-stamped outcomes the system already retried + recovered
     # from. Now: HTTP=0 OR 429/502/503/504 → WARN; everything else
     # (4xx auth/model errors, 5xx that aren't transient) → ERROR.
-    transient = s in (0, 429, 502, 503, 504)
+    transient = s in (0, 429, 502, 503, 504, 529)
     if transient:
         # Word "warning" + no "failed/error" → classifier picks WARN.
         why = "upstream-overloaded (transient, retry later)" if s != 0 else "network/timeout (transient, retry later)"
