@@ -1284,7 +1284,7 @@ async def api_add_ignore(
             message=f"ignore added pattern={ig.pattern!r} kind={ig.kind} "
                     f"reason={(ig.reason or '').strip()[:120]!r}",
         )
-    _cache["ts"] = 0
+    _gather_mod.mark_cache_stale()
     return {"status": "ok"}
 
 
@@ -1309,7 +1309,7 @@ async def api_del_ignore(
             actor=_admin.username or schedules.UNKNOWN_ACTOR,
             message=f"ignore deleted pattern={pattern!r}",
         )
-    _cache["ts"] = 0
+    _gather_mod.mark_cache_stale()
     return {"status": "ok"}
 
 
@@ -1591,8 +1591,8 @@ class SettingsIn(BaseModel):
     # (0 = Standard/Shafi, 1 = Hanafi). `prayer_times_default_*` is the
     # fallback location used when no per-user weather location is set.
     # The master enable toggle is the plain `prayer_times_enabled` setting
-    # (like `weather_enabled`); only the cache TTL + fetch timeout are
-    # TUNABLES (tuning_prayer_times_*). `prayer_times_api_base_url` is the
+    # (like `weather_enabled`); every number is a tunable
+    # (tuning_prayer_times_*). `prayer_times_api_base_url` is the
     # AlAdhan REST base override (blank = the documented default).
     prayer_times_enabled: Optional[bool] = None
     prayer_times_method: Optional[str] = None
@@ -1601,6 +1601,12 @@ class SettingsIn(BaseModel):
     prayer_times_default_lat: Optional[str] = None
     prayer_times_default_lon: Optional[str] = None
     prayer_times_api_base_url: Optional[str] = None
+    tuning_prayer_times_reminder_lead_minutes: Optional[str] = None
+    tuning_prayer_times_reminder_check_interval_seconds: Optional[str] = None
+    tuning_prayer_times_cache_ttl_seconds: Optional[str] = None
+    tuning_prayer_times_fetch_timeout_seconds: Optional[str] = None
+    tuning_prayer_times_sampler_interval_seconds: Optional[str] = None
+    tuning_prayer_times_history_retention_days: Optional[str] = None
     # Host grouping — JSON array of {name, range_start, range_end, order}
     # that buckets curated hosts into collapsible sections in the Hosts
     # view by their custom_number. Operator-managed under Admin → Hosts.
@@ -1764,6 +1770,8 @@ class SettingsIn(BaseModel):
     tuning_stats_cache_ttl_seconds: Optional[str] = None
     tuning_registry_concurrency: Optional[str] = None
     tuning_registry_digest_cache_ttl_seconds: Optional[str] = None
+    tuning_registry_check_timeout_seconds: Optional[str] = None
+    tuning_registry_keep_result_hours: Optional[str] = None
     tuning_stats_concurrency: Optional[str] = None
     tuning_stats_targeted_timeout_seconds: Optional[str] = None
     tuning_stats_untargeted_timeout_seconds: Optional[str] = None
@@ -1802,6 +1810,8 @@ class SettingsIn(BaseModel):
     tuning_service_probe_failure_pause_rounds: Optional[str] = None
     tuning_host_baseline_recompute_interval_seconds: Optional[str] = None
     tuning_host_baseline_first_tick_delay_seconds: Optional[str] = None
+    tuning_host_baseline_window_days: Optional[str] = None
+    tuning_host_baseline_min_samples: Optional[str] = None
     tuning_kick_gather_timeout_seconds: Optional[str] = None
     tuning_portainer_op_timeout_short_seconds: Optional[str] = None
     tuning_portainer_op_timeout_medium_seconds: Optional[str] = None

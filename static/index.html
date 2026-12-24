@@ -11692,6 +11692,9 @@
                      :class="drawerItem.status==='update' ? 'text-[var(--warning)]' : 'text-[var(--text-dim)]'"
                      x-text="drawerItem.remote_digest"></div>
               </div>
+              <div x-show="drawerItem.digest_check_error" class="fs-xs text-[var(--warning)]"
+                   x-text="t(drawerItem.status === 'error' ? 'drawer.digest_check_failed' : 'drawer.digest_check_kept',
+                             { reason: drawerItem.digest_check_error, time: fmtDateTimeShort(drawerItem.digest_checked_ts) })"></div>
               <div x-show="drawerItem.updated">
                 <div class="fs-3xs text-[var(--text-faint)] uppercase tracking-wider" x-text="t('drawer.last_updated')"></div>
                 <div class="mt-1 fs-sm mono" x-text="drawerItem.updated"></div>

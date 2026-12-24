@@ -2635,6 +2635,9 @@ def bootstrap_swarm_agent_health_schedule(conn: sqlite3.Connection) -> dict:
         # name was deleted then immediately re-created — treat as
         # already-exists for latch purposes.
         pass
+    # `set_setting` opens its own connection, so the row must be committed
+    # first: while this one holds the write lock, the flag can't be stored.
+    conn.commit()
     set_setting(Settings.SWARM_AUTOHEAL_BOOTSTRAP_DONE, "true")
     return {"status": "created", "name": name}
 
@@ -2906,28 +2909,19 @@ def seed_default_schedules(conn: sqlite3.Connection, nodes: list[str]) -> None:
             except sqlite3.IntegrityError:
                 pass
 
-    # Set the one-shot flag only AFTER the prune-node row exists too,
-    # so the lifespan-time call (when nodes is still empty) doesn't
-    # latch the flag prematurely and prevent the deferred gather-time
-    # call from seeding the prune-node row.
-    if nodes or _schedule_name_exists(conn, "Refresh fleet cache"):
-        # We've at least had a chance to seed the prune row (either it
-        # exists now, or we're past the point where it ever could).
-        # On the lifespan-only path (nodes empty + cache row missing)
-        # we deliberately leave the flag UNSET so the deferred gather
-        # call gets a turn.
-        if nodes:
-            set_setting(Settings.DEFAULT_SCHEDULES_SEEDED, "true")
-            if seeded:
-                print("[scheduler] default schedules seeded; flag latched")
+    # Close the BEGIN IMMEDIATE transaction before the flag is stored:
+    # `set_setting` opens its own connection, which can't write while this one
+    # holds the lock. A second caller that gets in between finds both rows by
+    # name and adds nothing.
+    conn.commit()
 
-    # close the BEGIN IMMEDIATE transaction. Commit
-    # whether seeded or not so the flag write (if any) lands and the
-    # write lock is released for the other concurrent caller.
-    try:
-        conn.commit()
-    except sqlite3.Error:
-        pass
+    # Set the one-shot flag only once the prune-node row exists too. The
+    # boot-time call runs before any node is known, so it leaves the flag
+    # unset for the first refresh that finds one.
+    if nodes:
+        set_setting(Settings.DEFAULT_SCHEDULES_SEEDED, "true")
+        if seeded:
+            print("[scheduler] default schedules seeded; flag latched")
 
 
 # ----------------------------------------------------------------------------

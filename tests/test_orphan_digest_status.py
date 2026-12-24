@@ -114,11 +114,13 @@ async def test_the_ordinary_outcomes_are_unchanged():
     assert (await _classify(_item(img, ignored=True), remote=same))[0] == "ignored"
 
 
-def test_the_portainer_enrich_step_uses_the_same_rule():
-    """Both backends decide this through ONE function, so they cannot drift."""
+def test_both_backends_use_the_same_classifier():
+    """Portainer and direct Docker decide this through ONE function, so they
+    cannot drift."""
     import inspect
     src = inspect.getsource(gather)
-    assert src.count("_status_without_registry(") == 3     # the definition + the two call sites
+    assert src.count("_classify_item_status(") == 3        # the definition + the two call sites
+    assert src.count("registry.lookup_remote_digest(") == 1
 
 
 @pytest.fixture(autouse=True)

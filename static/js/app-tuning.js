@@ -38,6 +38,9 @@ export default {
     'tuning_cache_ttl_seconds',
     'tuning_stats_cache_ttl_seconds',
     'tuning_registry_concurrency',
+    'tuning_registry_digest_cache_ttl_seconds',
+    'tuning_registry_check_timeout_seconds',
+    'tuning_registry_keep_result_hours',
     'tuning_stats_concurrency',
     'tuning_stats_targeted_timeout_seconds',
     'tuning_stats_untargeted_timeout_seconds',
@@ -61,6 +64,9 @@ export default {
     'tuning_image_proxy_cache_max_entries',
     'tuning_host_baseline_recompute_interval_seconds',
     'tuning_host_baseline_first_tick_delay_seconds',
+    'tuning_backend_unreachable_threshold_seconds',
+    'tuning_host_baseline_window_days',
+    'tuning_host_baseline_min_samples',
     'tuning_kick_gather_timeout_seconds',
     // permanent-fail window (was a separate card with its own
     // Save button until the operator asked for it to be a regular

@@ -56,6 +56,7 @@ from main import (  # noqa: E402,F401 — explicit for IDE; runtime via the * ab
     Settings,
     Tunable,
     _cache,
+    _gather_mod,
     _coerce_int_local,
     _events,
     _ops_mod,
@@ -2042,7 +2043,7 @@ async def api_hosts_config_set(
     _carry_stored_host_fields(hosts, stored)
     saved = _save_hosts_config(hosts)
     changes = _hosts_config_changes(stored, saved)
-    _cache["ts"] = 0  # force next gather to pick up new mappings
+    _gather_mod.mark_cache_stale()  # the next gather picks up new mappings
     # Host-config rows feed provider name resolution (beszel_name /
     # pulse_name / webmin_name aliases). Drop the provider state cache
     # so /api/hosts/one/{id} doesn't serve up to 10s of stale results
@@ -2247,7 +2248,7 @@ async def api_docker_nodes_set(body: dict, _u: AdminUser):
     if "stats_fallback_enabled" in body:
         set_setting(Settings.DOCKER_STATS_FALLBACK_ENABLED,
                     "true" if body.get("stats_fallback_enabled") else "false")
-    _cache["ts"] = 0  # force next gather to pick up / drop the backend
+    _gather_mod.mark_cache_stale()  # the next gather picks up / drops the backend
     try:
         with db_conn() as c:
             _ops_mod.write_admin_audit(

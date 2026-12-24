@@ -223,6 +223,8 @@ class Tunable(str, Enum):
     RATE_LIMIT_WINDOW_SECONDS = "tuning_rate_limit_window_seconds"
     REGISTRY_CONCURRENCY = "tuning_registry_concurrency"
     REGISTRY_DIGEST_CACHE_TTL_SECONDS = "tuning_registry_digest_cache_ttl_seconds"
+    REGISTRY_CHECK_TIMEOUT_SECONDS = "tuning_registry_check_timeout_seconds"
+    REGISTRY_KEEP_RESULT_HOURS = "tuning_registry_keep_result_hours"
     RUNDECK_HISTORY_DAYS = "tuning_rundeck_history_days"
     RUNDECK_SAMPLE_INTERVAL_SECONDS = "tuning_rundeck_sample_interval_seconds"
     RUSTDESK_HISTORY_DAYS = "tuning_rustdesk_history_days"
@@ -307,6 +309,10 @@ TUNABLES: dict[str, tuple[str, int, int, int]] = {
     "tuning_stats_cache_ttl_seconds": ("STATS_CACHE_TTL_SECONDS", 30, 5, 3600),
     "tuning_registry_concurrency": ("REGISTRY_CONCURRENCY", 8, 1, 64),
     "tuning_registry_digest_cache_ttl_seconds": ("REGISTRY_DIGEST_CACHE_TTL_SECONDS", 600, 0, 86400),
+    # One update check: how long a registry gets to answer (asked twice), and
+    # how long the last result stands in when it doesn't.
+    "tuning_registry_check_timeout_seconds": ("REGISTRY_CHECK_TIMEOUT_SECONDS", 10, 2, 120),
+    "tuning_registry_keep_result_hours": ("REGISTRY_KEEP_RESULT_HOURS", 24, 0, 168),
     "tuning_stats_concurrency": ("STATS_CONCURRENCY", 16, 1, 128),
     # Per-container stats fetch timeouts. `_one_container_stats` makes
     # up to two HTTP calls per running container per gather:

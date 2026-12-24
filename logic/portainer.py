@@ -304,8 +304,8 @@ async def portainer_health_loop() -> None:
                 transitioned = mark_reachable(ok)
                 if transitioned and ok:
                     # Recovered — force the next gather to repopulate from live.
-                    from logic.gather import _cache as _gather_cache
-                    _gather_cache["ts"] = 0
+                    from logic.gather import mark_cache_stale
+                    mark_cache_stale()
                     print("[portainer] reachable again — invalidated cache to refresh")
                 elif transitioned and not ok:
                     print("[portainer] unreachable — /api/status probe failed")

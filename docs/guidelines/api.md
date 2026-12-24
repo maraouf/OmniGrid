@@ -307,6 +307,12 @@ resolves to; `update` means a newer one exists; `unknown` means OmniGrid
 couldn't resolve either side; `error` means the registry probe failed;
 `ignored` means the image / stack matched an entry in the ignore list.
 
+`digest_checked_ts` is when the registry last answered for the item, and
+`digest_check_error` says why the latest check got no result (empty when it
+did). A registry that doesn't answer leaves the status of the last check in
+place, for up to `REGISTRY_KEEP_RESULT_HOURS`, so a row can be `up-to-date`
+or `update` and carry an error text. One that refuses always gives `error`.
+
 For a **multi-arch tag**, `up-to-date` is not simply "the two digests are
 equal". A multi-arch tag has one top-level (manifest-list) digest covering
 every architecture, so it changes whenever *any* of them is rebuilt —

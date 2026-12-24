@@ -11,7 +11,7 @@ import asyncio
 import contextlib
 import re
 import time
-from typing import Optional
+from typing import Awaitable, Callable, NamedTuple, Optional
 
 import httpx
 
@@ -579,6 +579,8 @@ async def _get_bearer(client: httpx.AsyncClient, www_auth: str, repo: str,
     except (asyncio.CancelledError, KeyboardInterrupt):
         raise
     except Exception as e: # noqa: BLE001
+        if _no_answer(e):
+            raise    # not a refusal, so the caller may ask again
         # Some httpx/SSL/auth exceptions stringify to empty — fall
         # back to the class name so the log line carries SOMETHING
         # actionable. Same pattern as the telegram_listener fix for
@@ -1155,15 +1157,61 @@ async def warm_release_notes(targets: list[tuple[str, str]]) -> int:
     return n
 
 
-# noinspection DuplicatedCode
+class DigestLookup(NamedTuple):
+    """What a registry said about one tag.
+
+    ``no_answer`` separates "it didn't reply" (a timeout, a dropped
+    connection, HTTP 429 / 5xx) from "it said no" (a missing credential, an
+    unknown tag). Only the first may be covered by an earlier result.
+    """
+    digest: Optional[str]
+    checked_ts: float = 0.0
+    error: str = ""
+    no_answer: bool = False
+
+
+def _no_answer(e: BaseException) -> bool:
+    """True when a call failed without the registry deciding anything."""
+    if isinstance(e, httpx.HTTPStatusError):
+        return e.response.status_code == 429 or e.response.status_code >= 500
+    # A certificate this server refuses stays refused, and needs the admin.
+    if isinstance(e, httpx.ConnectError) and ("SSL" in str(e) or "CERTIFICATE" in str(e).upper()):
+        return False
+    return isinstance(e, (TimeoutError, httpx.TransportError))
+
+
+async def _ask_twice[T](ask: Callable[[], Awaitable[T]]) -> T:
+    """Run one registry exchange with its own time limit, and once more when
+    nothing came back. Without the limit a hung request holds the whole
+    refresh for the Portainer client's timeout."""
+    from logic.tuning import tuning_int, Tunable  # noqa: PLC0415
+    limit = tuning_int(Tunable.REGISTRY_CHECK_TIMEOUT_SECONDS)
+    for last in (False, True):
+        try:
+            async with asyncio.timeout(limit):
+                return await ask()
+        except (TimeoutError, httpx.TransportError) as e:
+            if last or not _no_answer(e):
+                if isinstance(e, TimeoutError):
+                    raise TimeoutError(f"no answer within {limit} s, asked twice") from e
+                raise
+    raise AssertionError("unreachable")
+
+
 async def get_remote_digest(client: httpx.AsyncClient, image: str) -> Optional[str]:
+    """The digest a tag points at now, or None. See ``lookup_remote_digest``."""
+    return (await lookup_remote_digest(client, image)).digest
+
+
+# noinspection DuplicatedCode
+async def lookup_remote_digest(client: httpx.AsyncClient, image: str) -> DigestLookup:
     """HEAD (fallback GET) the registry's manifest endpoint and return the
-    ``Docker-Content-Digest`` header.
+    ``Docker-Content-Digest`` header, or why there is none. Never raises.
 
     Records per-registry latency and error counters for Prometheus.
     """
     if is_digest_only_ref(image):
-        return None    # no repository to ask — see is_digest_only_ref
+        return DigestLookup(None)    # no repository to ask — see is_digest_only_ref
     # Parse OUTSIDE the timed block — we need the registry host for the
     # histogram label, and we shouldn't charge parse-only failures to
     # registry latency.
@@ -1171,7 +1219,7 @@ async def get_remote_digest(client: httpx.AsyncClient, image: str) -> Optional[s
         reg, repo, tag = parse_image_ref(image)
     except Exception as e: # noqa: BLE001
         print(f"[digest] parse {image}: {e}")
-        return None
+        return DigestLookup(None, error=_reason(e))
     # serve a recently-resolved digest from the result cache (see
     # _digest_cache). Lazy import keeps registry.py a leaf at module load; the
     # value is read per-use (no module-import caching) per the no-static-config
@@ -1182,9 +1230,8 @@ async def get_remote_digest(client: httpx.AsyncClient, image: str) -> Optional[s
     if _ttl > 0:
         _hit = _digest_cache.get(_ck)
         if _hit is not None and (time.time() - _hit[1]) < _ttl:
-            return _hit[0]
+            return DigestLookup(_hit[0], _hit[1])
     _t0 = time.monotonic()
-    digest: Optional[str] = None
     # A registry whose row turns verification OFF gets its own short-lived
     # client: the one passed in is the PORTAINER client, whose `verify` comes
     # from the Portainer TLS setting and has nothing to do with this registry.
@@ -1193,7 +1240,9 @@ async def get_remote_digest(client: httpx.AsyncClient, image: str) -> Optional[s
     if not verify_tls_for(reg):
         _own_client = httpx.AsyncClient(verify=False, timeout=client.timeout)  # noqa: S501
         client = _own_client
-    try:
+
+    async def _exchange() -> tuple[Optional[str], int]:
+        """The whole challenge / token / manifest exchange, once."""
         accept = ", ".join([
             "application/vnd.docker.distribution.manifest.v2+json",
             "application/vnd.docker.distribution.manifest.list.v2+json",
@@ -1220,26 +1269,29 @@ async def get_remote_digest(client: httpx.AsyncClient, image: str) -> Optional[s
                 if _basic:
                     h["Authorization"] = _basic
                     r = await client.head(url, headers=h, follow_redirects=True)
-        if r.status_code == 200:
-            digest = r.headers.get("docker-content-digest")
-        elif r.status_code in (404, 405):
+        if r.status_code in (404, 405):
             r = await client.get(url, headers=h, follow_redirects=True)
-            if r.status_code == 200:
-                digest = r.headers.get("docker-content-digest")
+        found = r.headers.get("docker-content-digest") if r.status_code == 200 else None
+        return found, r.status_code
+
+    try:
+        digest, code = await _ask_twice(_exchange)
+        now = time.time()
         if digest is None:
             metrics.REGISTRY_ERRORS.labels(registry=_classify_registry(reg)).inc()
-            print(f"[digest] warning: {image}: the registry answered HTTP {r.status_code}"
-                  + (" without a digest" if r.status_code == 200 else ""))
-        elif _ttl > 0:
+            why = f"the registry answered HTTP {code}" + (" without a digest" if code == 200 else "")
+            print(f"[digest] warning: {image}: {why}")
+            return DigestLookup(None, error=why, no_answer=code == 429 or code >= 500)
+        if _ttl > 0:
             # Cache SUCCESS only — never store a None (transient failure).
-            _digest_cache[_ck] = (digest, time.time())
-        return digest
+            _digest_cache[_ck] = (digest, now)
+        return DigestLookup(digest, now)
     except (asyncio.CancelledError, KeyboardInterrupt):
         raise
     except Exception as e: # noqa: BLE001
         metrics.REGISTRY_ERRORS.labels(registry=_classify_registry(reg)).inc()
         print(f"[digest] warning: {image}: {_reason(e)}")
-        return None
+        return DigestLookup(None, error=_reason(e), no_answer=_no_answer(e))
     finally:
         if _own_client is not None:
             await _own_client.aclose()
@@ -1247,7 +1299,10 @@ async def get_remote_digest(client: httpx.AsyncClient, image: str) -> Optional[s
 
 
 def _reason(e: BaseException) -> str:
-    """Why a registry call failed. A timeout carries no text of its own."""
+    """Why a registry call failed. A library timeout carries no text of its
+    own; the one from `_ask_twice` is already a sentence."""
+    if isinstance(e, TimeoutError) and str(e):
+        return str(e)
     return f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
 
 
@@ -1296,7 +1351,8 @@ async def _index_platform_map(client: "httpx.AsyncClient", reg: str, repo: str,
     ])
     url = f"https://{reg}/v2/{repo}/manifests/{digest}"
     h = {"Accept": accept}
-    try:
+
+    async def _exchange() -> Optional[dict]:
         r = await client.get(url, headers=h, follow_redirects=True)
         if r.status_code == 401:
             tok = await _get_bearer(client, r.headers.get("www-authenticate", ""), repo, reg)
@@ -1304,9 +1360,12 @@ async def _index_platform_map(client: "httpx.AsyncClient", reg: str, repo: str,
                 return None
             h["Authorization"] = f"Bearer {tok}"
             r = await client.get(url, headers=h, follow_redirects=True)
-        if r.status_code != 200:
+        return r.json() if r.status_code == 200 else None
+
+    try:
+        body = await _ask_twice(_exchange)
+        if body is None:
             return None
-        body = r.json()
     except (asyncio.CancelledError, KeyboardInterrupt):
         raise
     except Exception as e:  # noqa: BLE001

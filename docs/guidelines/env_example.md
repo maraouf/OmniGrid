@@ -108,6 +108,14 @@ REGISTRY_CONCURRENCY = 8
 # to disable. Default 600 (10 min). Only successful digests are cached.
 REGISTRY_DIGEST_CACHE_TTL_SECONDS = 600
 
+# How long a registry gets to answer one update check, in seconds. It is asked
+# a second time when nothing comes back.
+REGISTRY_CHECK_TIMEOUT_SECONDS = 10
+
+# When a registry doesn't answer, an item keeps the result of its last check
+# for up to this many hours instead of showing an error. 0 = always an error.
+REGISTRY_KEEP_RESULT_HOURS = 24
+
 # Parallel /stats calls.
 STATS_CONCURRENCY = 16
 
@@ -1220,6 +1228,8 @@ Quick index of every env var OmniGrid reads, grouped by scope:
 | `STATS_CACHE_TTL_SECONDS`                      | Runtime    | `30`                    | Stats cache TTL.                                                                                                                                                                                                                                                                                                                                                                              |
 | `REGISTRY_CONCURRENCY`                         | Runtime    | `8`                     | Parallel remote-digest fetches.                                                                                                                                                                                                                                                                                                                                                               |
 | `REGISTRY_DIGEST_CACHE_TTL_SECONDS`            | Runtime    | `600`                   | Reuse a resolved manifest digest for N s before re-HEADing (`0` disables).                                                                                                                                                                                                                                                                                                                    |
+| `REGISTRY_CHECK_TIMEOUT_SECONDS`               | Runtime    | `10`                    | How long a registry gets to answer one update check; asked twice.                                                                                                                                                                                                                                                                                                                             |
+| `REGISTRY_KEEP_RESULT_HOURS`                   | Runtime    | `24`                    | Keep the last result this long when a registry does not answer (`0` = show an error).                                                                                                                                                                                                                                                                                                         |
 | `STATS_CONCURRENCY`                            | Runtime    | `16`                    | Parallel `/stats` calls.                                                                                                                                                                                                                                                                                                                                                                      |
 | `STATS_HISTORY_DAYS`                           | Runtime    | `7`                     | Retention window for `stats_samples`.                                                                                                                                                                                                                                                                                                                                                         |
 | `STATS_SAMPLE_INTERVAL_SECONDS`                | Runtime    | `300`                   | Sampler cadence.                                                                                                                                                                                                                                                                                                                                                                              |

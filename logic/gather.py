@@ -2,7 +2,8 @@
 
 Owns ``_cache``, the single source of truth for "what OmniGrid saw
 on its last poll". Other logic modules read via :func:`get_cache` and
-mutate via :func:`invalidate_cache` so nobody else has to import the
+mark it out of date via :func:`invalidate_cache` / :func:`mark_cache_stale`,
+so nobody else has to import the
 dict directly (easier to change the storage later if needed).
 
 ``_gather()`` fans out five parallel Portainer reads, builds items and
@@ -12,6 +13,8 @@ correctness matters most, and splitting it across modules would just
 add import gymnastics without reducing real complexity.
 """
 import asyncio
+import contextlib
+import itertools
 import json
 import sqlite3
 import time
@@ -59,6 +62,15 @@ _cache: dict = {
     "task_node_by_id": {},
     "container_node_by_id": {},
 }
+
+
+# Replaced whenever something OmniGrid shows has changed. A refresh compares it
+# before its reads and after its store, so a change in between is not lost.
+_change_token = object()
+
+# Refreshes are numbered as they start; the number of the last one stored.
+_refresh_numbers = itertools.count(1)
+_stored_refresh = 0
 
 
 def get_cache() -> dict:
@@ -135,6 +147,24 @@ def _match_hosts_row(host: str, hosts_cfg: list[dict]) -> Optional[dict]:
     return None
 
 
+def mark_cache_stale() -> None:
+    """Make the next request rebuild the list, also when a refresh is running
+    right now: it may have read the containers before the change, so what it
+    stores must not count as fresh. Safe from any thread."""
+    global _change_token
+    _change_token = object()  # before the timestamp, see _stamp_cache
+    _cache["ts"] = 0
+
+
+def _stamp_cache(token_at_start: object) -> None:
+    """Record the list just stored as fresh, unless something changed after
+    this refresh started. Stamp first, then compare: the other order could miss
+    a change made by another thread in between."""
+    _cache["ts"] = time.time()
+    if _change_token is not token_at_start:
+        _cache["ts"] = 0
+
+
 def invalidate_cache(reason: Optional[str] = None) -> None:
     """Mark the cache stale so the next gather request rebuilds it.
 
@@ -142,7 +172,7 @@ def invalidate_cache(reason: Optional[str] = None) -> None:
     event payload so the SPA can log "post-op refresh" / "settings save"
     / etc. without sprinkling extra publish() calls at every caller.
     """
-    _cache["ts"] = 0
+    mark_cache_stale()
     # SSE — tell live SPA clients the items dataset is stale. They
     # react with a /api/items?force=true refresh. Imported lazily to
     # keep this hot path independent of the events module's load
@@ -358,7 +388,7 @@ _snapshots_cache: dict = {"map": None, "ts": 0.0}
 
 def forget_cached_snapshots() -> None:
     """Make the next reader go back to Portainer and to the database."""
-    _cache["ts"] = 0
+    mark_cache_stale()
     _snapshots_cache.update(map=None, ts=0.0)
 
 
@@ -815,6 +845,7 @@ def seed_items_cache_from_snapshot() -> int:
     for it in items:
         if isinstance(it, dict):
             it["_stale"] = True
+            _remember_check(it)
     for st in stacks:
         if isinstance(st, dict):
             st["_stale"] = True
@@ -1163,45 +1194,92 @@ def service_network_issue(spec: dict, stack_name: Optional[str]) -> str:
     return "no_network"
 
 
+# The last result a registry really gave for each item, by item id. It stands in
+# when the registry doesn't answer — see `_keep_last_result`.
+_CHECK_FIELDS = ("image", "current_digest", "remote_digest", "status",
+                 "digest_checked_ts", "digest_differs_other_arch")
+_last_checks: dict[str, dict] = {}
+
+
+def _remember_check(item: dict) -> None:
+    """Keep an item's update check for a later one that gets no answer."""
+    if (item.get("id") and item.get("digest_checked_ts")
+            and item.get("status") in ("up-to-date", "update")):
+        _last_checks[item["id"]] = {k: item.get(k) for k in _CHECK_FIELDS}
+
+
+def _drop_old_checks() -> None:
+    """Forget results past the age the admin allows, items since removed
+    included."""
+    from logic.tuning import tuning_int, Tunable  # noqa: PLC0415
+    oldest = time.time() - tuning_int(Tunable.REGISTRY_KEEP_RESULT_HOURS) * 3600
+    for key in [k for k, v in _last_checks.items() if v["digest_checked_ts"] <= oldest]:
+        del _last_checks[key]
+
+
+def _keep_last_result(item: dict) -> bool:
+    """Give an item the result of its last answered check. False when there is
+    none that still applies: the image or the running digest changed since, or
+    it is too old."""
+    _drop_old_checks()
+    last = _last_checks.get(item.get("id") or "")
+    if (not last or last["image"] != item.get("image")
+            or last["current_digest"] != item.get("current_digest")):
+        return False
+    item.update({k: last[k] for k in _CHECK_FIELDS if last[k] is not None})
+    return True
+
+
 async def _classify_item_status(reg_client: "httpx.AsyncClient", item: dict,
-                                node_platforms: Optional[dict] = None) -> None:
-    """Resolve ``remote_digest`` + ``status`` for one direct-Docker item — the
-    same digest-comparison rules as the Portainer enrich step (the registry
-    probe is transport-agnostic).
+                                node_platforms: Optional[dict] = None,
+                                sem: Optional[asyncio.Semaphore] = None) -> None:
+    """Resolve ``remote_digest`` + ``status`` for one item, from either
+    backend. A registry that says no is an ``error``; one that doesn't answer
+    leaves the last result in place, with the reason in
+    ``digest_check_error``.
 
     ``node_platforms`` maps hostname -> ``os/arch`` so the multi-arch
     index -> sub-manifest check behaves identically on both backends; without
     it the same image would report differently depending on which backend
     surfaced it, which is its own drift class.
     """
-    try:
-        remote = await registry.get_remote_digest(reg_client, item["image"])
-    except (httpx.HTTPError, OSError, ValueError):
-        remote = None
+    cap = sem or contextlib.nullcontext()
+    async with cap:
+        found = await registry.lookup_remote_digest(reg_client, item["image"])
+    remote = found.digest
     item["remote_digest"] = remote
+    item["digest_checked_ts"] = found.checked_ts
+    item["digest_check_error"] = ""
     pre = _status_without_registry(item)
     if pre:
         item["status"] = pre
     elif not remote:
-        item["status"] = "error"
+        item["digest_check_error"] = found.error
+        if not (found.no_answer and _keep_last_result(item)):
+            item["status"] = "error"
     elif item["current_digest"] == remote:
         item["status"] = "up-to-date"
     else:
+        # The digests differ — but for a multi-arch tag that also happens when
+        # an architecture this fleet does not run gets republished. Resolve
+        # both indexes to the sub-manifest for every platform this item
+        # ACTUALLY runs on before calling it an update. Only reached on rows
+        # that would otherwise report one, so the common case pays nothing.
         plats = sorted({(node_platforms or {}).get(p.get("node") or "", "")
                         for p in (item.get("placements") or [])
                         if (node_platforms or {}).get(p.get("node") or "", "")})
         same = False
         if plats:
-            try:
+            async with cap:
                 same = await registry.same_image_for_platforms(
                     reg_client, item["image"], item["current_digest"], remote, plats)
-            except (httpx.HTTPError, OSError, ValueError):
-                same = False
         if same:
             item["status"] = "up-to-date"
             item["digest_differs_other_arch"] = True
         else:
             item["status"] = "update"
+    if remote:
+        _remember_check(item)
 
 
 # noinspection DuplicatedCode
@@ -1559,13 +1637,17 @@ async def _gather_one_docker_node(node: dict, ignores: list) -> "tuple[list, str
 
 
 async def merge_docker_nodes_into_cache() -> None:
-    """Append every enabled direct-Docker node's containers to the gather cache
-    (tagged ``backend="docker:<id>"``), synthesize each node's Node card entry,
-    and re-group the COMBINED item list into stacks. Always stamps
+    """Replace the direct-Docker part of the cache: every enabled node's
+    containers (tagged ``backend="docker:<id>"``) and Node cards, with the
+    COMBINED item list re-grouped into stacks. Always stamps
     ``backend="portainer"`` on the pre-existing Portainer items / nodes. Best-
     effort per node — a down / unreachable node is logged + skipped, never
-    failing the whole gather. A no-op (beyond the backend stamp) when no Docker
-    node is configured."""
+    failing the whole gather.
+
+    The nodes are read first and the cache is changed once, at the end, with no
+    ``await`` in between: until then the entries of the last refresh stay, so
+    nobody sees a list without them, and two overlapping refreshes can't add
+    them twice."""
     for it in _cache.get("items") or []:
         if isinstance(it, dict):
             it.setdefault("backend", "portainer")
@@ -1574,6 +1656,7 @@ async def merge_docker_nodes_into_cache() -> None:
             ni.setdefault("backend", "portainer")
     nodes_cfg = _load_docker_nodes_cfg()
     if not nodes_cfg:
+        _store_docker_part([], {}, {})
         return
     try:
         with db_conn() as c:
@@ -1586,7 +1669,8 @@ async def merge_docker_nodes_into_cache() -> None:
     except (ImportError, KeyError, ValueError, TypeError):
         reg_to = 60.0
     new_items: list = []
-    nodes_info = _cache.setdefault("nodes_info", {})
+    cards: dict = {}
+    down_cards: dict = {}
     # Read once for the whole loop rather than once per node — the
     # fallback below would otherwise re-read the same table for every
     # configured direct node.
@@ -1595,6 +1679,7 @@ async def merge_docker_nodes_into_cache() -> None:
     except Exception as e:  # noqa: BLE001
         print(f"[docker] could not read host snapshots: {type(e).__name__}: {e}")
         _snapshots = {}
+    reg_sem = asyncio.Semaphore(portainer.registry_concurrency())
     async with httpx.AsyncClient(timeout=reg_to) as reg_client:
         for node in nodes_cfg:
             try:
@@ -1615,7 +1700,7 @@ async def merge_docker_nodes_into_cache() -> None:
                           or str(node.get("address") or "").strip()
                           or str(node.get("id") or "").strip()
                           or "docker-node")
-                nodes_info.setdefault(_label, {
+                down_cards.setdefault(_label, {
                     "id": str(node.get("id") or _label),
                     "role": "standalone",
                     "state": "down",
@@ -1642,12 +1727,12 @@ async def merge_docker_nodes_into_cache() -> None:
                 for _h, _c in (ninfo_map or {}).items() if isinstance(_c, dict)
             }
             _dplats = {k: v for k, v in _dplats.items() if v}
-            await asyncio.gather(*(_classify_item_status(reg_client, it, _dplats)
+            await asyncio.gather(*(_classify_item_status(reg_client, it, _dplats, reg_sem)
                                    for it in node_items))
             new_items.extend(node_items)
             # nodes_info_map carries the manager/standalone card + (for a Swarm
             # manager) one card per other Swarm node — merge them all in.
-            nodes_info.update(ninfo_map)
+            cards.update(ninfo_map)
             # These cards arrive AFTER every host-stats provider has merged
             # (this runs at the tail of the gather, once nodes_info is
             # already published), so nothing upstream ever populates their
@@ -1670,28 +1755,36 @@ async def merge_docker_nodes_into_cache() -> None:
                   f"{len(node_items)} container(s) running="
                   f"{_primary.get('containers_running')} engine={_primary.get('engine') or '-'} "
                   f"cards={len(ninfo_map)}")
-    if not new_items:
-        return
-    combined = (_cache.get("items") or []) + new_items
-    combined.sort(key=lambda i: (i.get("name") or "").lower())
-    _cache["items"] = combined
-    _cache["stacks"] = _group_items_into_stacks(combined)
+    _store_docker_part(new_items, cards, down_cards)
 
 
-def _strip_docker_backed() -> None:
-    """Drop direct-Docker-backed items + their synthesized Node cards from the
-    cache so a re-merge that reuses the prior ``_cache["items"]`` (the
-    Portainer-unreachable keep-last-good path) doesn't DUPLICATE them. The normal
-    gather path doesn't need this (it rebuilds ``_cache["items"]`` from scratch
-    before merging), but the keep-last-good path reuses the old combined list."""
-    _cache["items"] = [
-        it for it in (_cache.get("items") or [])
-        if not str((it or {}).get("backend") or "").startswith("docker:")
-    ]
-    ni = _cache.get("nodes_info") or {}
-    for k in [k for k, v in ni.items()
-              if str((v or {}).get("backend") or "").startswith("docker:")]:
-        ni.pop(k, None)
+def _docker_backed(row: object) -> bool:
+    """True for an item or Node card that came from a direct-Docker node."""
+    return isinstance(row, dict) and str(row.get("backend") or "").startswith("docker:")
+
+
+def _store_docker_part(new_items: list, cards: dict, down_cards: dict) -> None:
+    """Swap the direct-Docker items and Node cards for these, in one step. An
+    offline card (``down_cards``) never replaces another node's card."""
+    old = _cache.get("items") or []
+    if new_items or any(_docker_backed(it) for it in old):
+        combined = [it for it in old if not _docker_backed(it)] + new_items
+        combined.sort(key=lambda i: (i.get("name") or "").lower())
+        _cache["items"] = combined
+        _cache["stacks"] = _group_items_into_stacks(combined)
+    kept = {k: v for k, v in (_cache.get("nodes_info") or {}).items() if not _docker_backed(v)}
+    _cache["nodes_info"] = {**down_cards, **kept, **cards}
+
+
+def _with_docker_part(items: list, nodes_info: dict) -> tuple[list, dict]:
+    """A fresh Portainer list plus the direct-Docker entries of the last
+    refresh, which stand in until ``merge_docker_nodes_into_cache`` has read
+    those nodes again."""
+    docker_items = [it for it in _cache.get("items") or [] if _docker_backed(it)]
+    if docker_items:
+        items = sorted(items + docker_items, key=lambda i: (i.get("name") or "").lower())
+    docker_cards = {k: v for k, v in (_cache.get("nodes_info") or {}).items() if _docker_backed(v)}
+    return items, {**docker_cards, **nodes_info}
 
 
 async def _safe_merge_docker(label: str) -> None:
@@ -1804,20 +1897,21 @@ async def gather() -> None:
 
 async def _gather_impl() -> None:
     """Core gather: fan out the Portainer reads, build items + stack rollups, enrich each with its remote-digest status, and repopulate the cache."""
+    global _stored_refresh
+    token_at_start = _change_token
+    refresh_number = next(_refresh_numbers)
     # Short-circuit on empty Portainer config — brand-new deploys where the
     # admin hasn't set URL + API key yet. Produces an empty snapshot
     # instead of a pile of connection errors; the UI renders its "go to
     # Settings → Portainer" banner off the empty items list.
     if not portainer.is_configured():
-        _cache["items"] = []
-        _cache["stacks"] = []
+        _cache["items"], _cache["nodes_info"] = _with_docker_part([], {})
+        _cache["stacks"] = _group_items_into_stacks(_cache["items"])
         _cache["nodes"] = {}
-        _cache["nodes_info"] = {}
         _cache["task_node_by_id"] = {}
-        _cache["ts"] = time.time()
+        _stamp_cache(token_at_start)
         # Portainer not configured — direct-Docker nodes (if any) are the SOLE
-        # backend. Merge them into the (otherwise empty) cache so the operator
-        # still sees their containers / Node card.
+        # backend, so the operator still sees their containers / Node card.
         await _safe_merge_docker("no-portainer path")
         return
     # Per-use TUNABLE read so a Save in Admin → Portainer takes
@@ -1887,9 +1981,6 @@ async def _gather_impl() -> None:
             _cache["_portainer_unreachable_since"] = _since
             print("[gather] Portainer unreachable — keeping last-good snapshot "
                   f"(unreachable since {_since})")
-            # Reuse the prior combined list but strip the old docker items first
-            # so the re-merge doesn't duplicate them.
-            _strip_docker_backed()
             await _safe_merge_docker("portainer-unreachable path")
             return
         # Reachable — clear any prior stale markers so the cache reads fresh.
@@ -3053,42 +3144,9 @@ async def _gather_impl() -> None:
         # --- Enrich with remote digests ---
         sem = asyncio.Semaphore(portainer.registry_concurrency())
 
-        async def enrich(enrich_item):
-            """Resolve remote digest for one item + classify update status."""
-            async with sem:
-                remote = await registry.get_remote_digest(client, enrich_item["image"])
-            enrich_item["remote_digest"] = remote
-            pre = _status_without_registry(enrich_item)
-            if pre:
-                enrich_item["status"] = pre
-            elif not remote:
-                enrich_item["status"] = "error"
-            elif enrich_item["current_digest"] == remote:
-                enrich_item["status"] = "up-to-date"
-            else:
-                # The digests differ — but for a multi-arch tag that also
-                # happens when an architecture this fleet does not run gets
-                # republished. Resolve both indexes to the sub-manifest for
-                # every platform this item ACTUALLY runs on before calling it
-                # an update. Only reached on rows that would otherwise report
-                # one, so the common case pays nothing.
-                _plats = sorted({node_platforms.get(p.get("node") or "", "")
-                                 for p in (enrich_item.get("placements") or [])
-                                 if node_platforms.get(p.get("node") or "", "")})
-                _same = False
-                if _plats:
-                    async with sem:
-                        _same = await registry.same_image_for_platforms(
-                            client, enrich_item["image"],
-                            enrich_item["current_digest"], remote, _plats)
-                if _same:
-                    enrich_item["status"] = "up-to-date"
-                    enrich_item["digest_differs_other_arch"] = True
-                else:
-                    enrich_item["status"] = "update"
-            return enrich_item
-
-        items = list(await asyncio.gather(*(enrich(i) for i in items)))
+        _drop_old_checks()
+        await asyncio.gather(*(_classify_item_status(client, i, node_platforms, sem)
+                               for i in items))
 
         # Stack-grouped view — the per-stack roll-up counts (`updates` =
         # actionable live updates only; `updates_offline` for stale-but-offline
@@ -3123,23 +3181,26 @@ async def _gather_impl() -> None:
             raise
         except Exception as e:  # noqa: BLE001
             print(f"[gather] save_host_snapshots failed: {e}")
-        _cache["items"] = items
+        # Two refreshes can overlap (a schedule and a page). The one that
+        # started last read last, so an older one must not replace its list.
+        if refresh_number < _stored_refresh:
+            print("[gather] skipped storing: a refresh that started later is already in")
+            return
+        _stored_refresh = refresh_number
+        _cache["items"], _cache["nodes_info"] = _with_docker_part(items, nodes_info)
         _cache["nodes"] = node_map
-        _cache["nodes_info"] = nodes_info
         _cache["task_node_by_id"] = task_node_by_id
         _cache["container_node_by_id"] = container_node_by_id
-        _cache["stacks"] = _group_items_into_stacks(items)
-        _cache["ts"] = time.time()
+        _cache["stacks"] = _group_items_into_stacks(_cache["items"])
+        _stamp_cache(token_at_start)
         # Fresh gather just landed — drop the boot-time stale marker so
         # the cache reads as authoritative. Per-row `_stale` flags on
         # `items` / `stacks` items are NOT carried over since the cache
         # was wholesale-replaced above.
         _cache.pop("_stale", None)
-        # Direct-Docker nodes — append any Portainer-less
-        # Docker node's containers + Node card, tagged backend="docker:<id>",
-        # and re-group the combined item list. Runs BEFORE the items-snapshot
-        # write so the instant-paint snapshot includes them. No-op (beyond the
-        # backend stamp) when no Docker node is configured.
+        # Direct-Docker nodes — read them and swap their containers + Node
+        # cards, tagged backend="docker:<id>". Runs BEFORE the items-snapshot
+        # write so the instant-paint snapshot includes them.
         await _safe_merge_docker("main path")
         # Persist the just-built cache so a container restart can boot
         # with a fully populated `_cache` and serve the FIRST

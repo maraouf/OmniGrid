@@ -15930,6 +15930,11 @@ a.apps-port-pill--link:hover .apps-port-num {
     max-width: calc(100% - 96px);
   }
 
+  /* Only the icon shares the line here; a stack also has its item count. */
+  .ptable-list tr:not(.group-row) > .cell-main > .flex:has(> span > .og-op-phase:not([style*='none'])) > .row-open-btn {
+    max-width: calc(100% - 24px);
+  }
+
   .ptable-list .cell-main > .flex > span:has(> .og-op-phase:not([style*='none'])) {
     flex: 1 0 100%;
     order: 1;
@@ -15943,6 +15948,7 @@ a.apps-port-pill--link:hover .apps-port-num {
   /* The percentage is in the text. */
   .og-op-bar,
   .ptable-list tr:has(.og-op-phase.pill-info:not([style*='none'])) .cell-action,
+  .ptable-list tr:has(.og-op-phase.pill-info:not([style*='none'])) .cell-state,
   .node-item:has(.og-op-phase:not([style*='none'])) > .pill {
     display: none;
   }
