@@ -59,6 +59,7 @@ Endpoints:
 # FastAPI's Depends() injection). Real bugs OUTSIDE these noise classes are
 # fixed inline.
 from main import *  # noqa: E402,F401,F403
+from logic import disk_history  # noqa: E402
 from logic.writes import in_turn  # noqa: E402
 # IDE contract: PyCharm/Pyright can't trace `from X import *`, so
 # every name resolved through the wildcard above would be flagged as
@@ -514,9 +515,8 @@ def api_hosts_disk_projection(
 ):
     """Linear-projection disk-fill forecast for one curated host.
 
-    Reads `disk_used` / `disk_total` history from whichever sampler
-    table has rows for this host (priority: ``host_metrics_samples``
-    → ``host_pulse_samples`` → ``host_webmin_samples``). Computes
+    Reads the `disk_used` / `disk_total` history of the disk the host's
+    page shows (``logic.disk_history``). Computes
     ordinary-least-squares linear regression of ``used_pct`` over time;
     projects forward by the same window as the lookback. Confidence
     pill derives from R² + sample density:
@@ -533,55 +533,19 @@ def api_hosts_disk_projection(
     if not hid:
         return {"error": "host_id required"}
     since = int(time.time() - h * 3600)
-    # Pick the sampler source whose latest `disk_total` is LARGEST
-    # — that matches the canonical "this is what my pool looks like"
-    # value the operator (and the AI palette context) sees on the
-    # host row, rather than picking a root-disk-only NE slice when
-    # the host's primary surface is a multi-TB Pulse-reported pool.
-    # Pre-fix the priority order was (NE → Pulse → Webmin) first-wins
-    # on count ≥ 5, which silently chose NE's root-disk view on a
-    # PVE host whose actual storage is the ZFS pool reported via Pulse.
-    # Operator-facing symptom: "AI says 96% / 975 GB but the chart
-    # says 12% / 195 GB" — different sources, same host.
-    sources = (
-        ("host_metrics_samples", "node_exporter"),
-        ("host_pulse_samples", "pulse"),
-        ("host_webmin_samples", "webmin"),
-    )
-    candidates: list[tuple[str, list]] = []  # (label, rows) for each source with ≥ 5 rows
-    try:
-        with db_conn() as c:
-            for table, label in sources:
-                cur = c.execute(
-                    f"SELECT ts, disk_used, disk_total FROM {table} "
-                    f"WHERE host_id=? AND ts>=? AND disk_used IS NOT NULL "
-                    f"  AND disk_total IS NOT NULL AND disk_total > 0 "
-                    f"ORDER BY ts ASC",
-                    (hid, since),
-                )
-                fetched = cur.fetchall()
-                if len(fetched) >= 5:
-                    candidates.append((label, fetched))
-    except Exception as e:  # noqa: BLE001
-        return {"error": f"db read failed: {e}", "samples": [], "projection": []}
+    # The readings of the disk the page shows, whichever provider they are from.
     rows: list = []
     source_used = None
-    if candidates:
-        # Pick by largest most-recent `disk_total` — the "biggest pool"
-        # heuristic. Tie-break by sample count (more samples = more
-        # signal). The previous source-priority list is the final
-        # fallback when totals + counts are identical.
-        priority_order = {src_label: i for i, (_, src_label) in enumerate(sources)}
-
-        def _rank(c_label_rows):
-            """Sort key for candidate (label, rows) tuples — bigger
-            latest total first, then more samples, then source-priority."""
-            rank_label, rs = c_label_rows
-            latest_total = int(rs[-1][2] or 0)
-            return -latest_total, -len(rs), priority_order.get(rank_label, 999)
-
-        candidates.sort(key=_rank)
-        source_used, rows = candidates[0]
+    try:
+        with db_conn() as c:
+            table = disk_history.disk_table(c, hid, since)
+            if table:
+                rows = disk_history.readings(c, hid, table, since)
+                source_used = disk_history.TABLES[table]
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"db read failed: {e}", "samples": [], "projection": []}
+    if len(rows) < 5:
+        rows = []
     if not rows:
         return {
             "host_id": hid,

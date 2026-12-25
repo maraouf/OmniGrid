@@ -310,7 +310,7 @@ GET                          /api/hosts/{host_id}/snmp/iface_history?hours=N    
 GET                          /api/hosts/{host_id}/snmp/temp_history?hours=N      per-temperature-probe sensors
 GET                          /api/hosts/{host_id}/http-probe/history             per-host HTTP probe samples
 POST                         /api/hosts/{host_id}/http-probe/test                run one HTTP / TLS / DNS probe synchronously
-GET                          /api/hosts/{host_id}/disk-projection?days_ahead=N   linear-regression "days until full" with confidence band
+GET                          /api/hosts/{host_id}/disk-projection?hours=N        linear-regression "days until full" with confidence band
 GET                          /api/hosts/{host_id}/triage                         similar-incident grouping for failures
 GET                          /api/hosts/{host_id}/timeline?hours=N               unified per-host event timeline
 GET                          /api/hosts/{host_id}/beszel/services                per-(host, systemd unit) snapshot from the Beszel agent

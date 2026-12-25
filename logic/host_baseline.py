@@ -25,6 +25,7 @@ import time
 from typing import Optional
 
 from logic.db import db_conn
+from logic.disk_history import current_since as _current_since, disk_table
 from logic.tuning import Tunable, tuning_int
 
 # Curated metric roster — the set we compute baselines for. Keeping it
@@ -121,12 +122,6 @@ _SOURCES: dict[str, dict[str, str]] = {
 _PER_TABLE_LIMIT = 20000
 
 
-def _current_since() -> int:
-    """Readings older than this are not the host's present state: three
-    sampling rounds, and never less than an hour."""
-    return int(time.time()) - max(3600, 3 * tuning_int(Tunable.STATS_SAMPLE_INTERVAL_SECONDS))
-
-
 def _fetch_host_metric_samples(c, host_id: str, since_ts: int
                                ) -> tuple[dict[str, list[float]], dict[str, str]]:
     """One host's readings per metric, and the table each came from.
@@ -138,8 +133,15 @@ def _fetch_host_metric_samples(c, host_id: str, since_ts: int
     out: dict[str, list[float]] = {m: [] for m in METRICS}
     source: dict[str, str] = {}
     enough, current = _min_samples(), _current_since()
+    try:
+        page_disk = disk_table(c, host_id, since_ts)
+    except sqlite3.Error as e:
+        print(f"[host_baseline] error choosing the disk readings of {host_id}: {e}")
+        page_disk = None
     for table, columns in _SOURCES.items():
-        wanted = [m for m in columns if len(out[m]) < enough]
+        # Disk comes from the one table that holds the disk the page shows.
+        wanted = [m for m in columns if len(out[m]) < enough
+                  and (m != "disk_pct" or table == page_disk)]
         if not wanted:
             continue
         try:

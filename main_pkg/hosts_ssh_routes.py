@@ -59,6 +59,7 @@ Endpoints:
 # FastAPI's Depends() injection). Real bugs OUTSIDE these noise classes are
 # fixed inline.
 from main import *  # noqa: E402,F401,F403
+from logic import disk_history  # noqa: E402
 from logic.writes import run_write  # noqa: E402
 # Explicit re-imports for PyCharm static analysis — the star-import
 # above propagates these at runtime but PyCharm cannot trace `from X
@@ -2159,8 +2160,19 @@ def _bucket_drawer_series(series: list, hours: int, target_points: int = 120) ->
     return out
 
 
+def _with_page_disk(series: list, host_id: str, own_table: str, hours: int) -> list:
+    """The series with its disk line from the provider the page shows."""
+    try:
+        with db_conn() as c:
+            return disk_history.use_page_disk(
+                c, host_id, series, own_table, int(time.time()) - hours * 3600)
+    except Exception as e:  # noqa: BLE001
+        print(f"[hosts] error reading disk history for {host_id!r}: {e}")
+        return series
+
+
 @app.get("/api/hosts/history")
-async def api_hosts_history(system_id: str = "", hours: int = 1, host_id: str = ""):
+def api_hosts_history(system_id: str = "", hours: int = 1, host_id: str = ""):
     """Return time-series stats for one host.
 
     Powers the Hosts tab's per-row charts (CPU / Memory / Disk / Net).
@@ -2231,7 +2243,8 @@ async def api_hosts_history(system_id: str = "", hours: int = 1, host_id: str = 
                     return {"series": [], "error": f"host_pulse_sampler: {e}"}
                 if pseries:
                     return {
-                        "series": _bucket_drawer_series(pseries, h),
+                        "series": _bucket_drawer_series(
+                            _with_page_disk(pseries, hid, "host_pulse_samples", h), h),
                         "collectors": {"cpu": True, "mem": True, "fs": True, "net": True, "disk_io": False},
                         "source": "pulse",
                         "error": None,
@@ -2256,13 +2269,15 @@ async def api_hosts_history(system_id: str = "", hours: int = 1, host_id: str = 
                     return {"series": [], "error": f"host_webmin_sampler: {e}"}
                 if wseries:
                     return {
-                        "series": _bucket_drawer_series(wseries, h),
+                        "series": _bucket_drawer_series(
+                            _with_page_disk(wseries, hid, "host_webmin_samples", h), h),
                         "collectors": {"cpu": True, "mem": True, "fs": True, "net": True, "disk_io": False},
                         "source": "webmin",
                         "error": None,
                     }
         if ne_err:
             return {"series": [], "error": ne_err}
+        series = _with_page_disk(series, hid, "host_metrics_samples", h)
         return {"series": _bucket_drawer_series(series, h), "collectors": collectors, "error": None}
 
     if not sid:
@@ -2312,7 +2327,8 @@ async def api_hosts_history(system_id: str = "", hours: int = 1, host_id: str = 
     except Exception as e:  # noqa: BLE001
         return {"series": [], "error": f"host_beszel_sampler: {e}"}
     return {
-        "series": _bucket_drawer_series(local_series, h),
+        "series": _bucket_drawer_series(
+            _with_page_disk(local_series, hid, "host_beszel_samples", h), h),
         "source": "beszel_local",
         "error": None,
     }
