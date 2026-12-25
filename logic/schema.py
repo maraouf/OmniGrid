@@ -367,6 +367,7 @@ def init_db():
             iqr         REAL,
             sample_count INTEGER,
             computed_ts INTEGER NOT NULL,
+            source      TEXT,   -- the table the readings came from
             PRIMARY KEY (host_id, metric)
         );
         CREATE INDEX IF NOT EXISTS idx_host_baselines_computed_ts
@@ -1624,6 +1625,8 @@ def init_db():
                 # phantom rows (dd-wrt's `/opt`) don't pollute history.
                 "ALTER TABLE host_snmp_samples ADD COLUMN disk_total INTEGER",
                 "ALTER TABLE host_snmp_samples ADD COLUMN disk_used INTEGER",
+                # A value is only compared with readings of its own provider.
+                "ALTER TABLE host_baselines ADD COLUMN source TEXT",
                 # APC UPS power-quality scalars — input / output voltage
                 # (VAC), input mains frequency (Hz), the reason for the
                 # last transfer to battery, a 0/1 battery-replace flag,

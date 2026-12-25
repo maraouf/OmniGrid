@@ -15,7 +15,7 @@ we don't know what "normal" is yet, and no arrow is shown.
 
 Hourly recompute via the lifespan-managed
 `host_baseline_sampler`; per-host enrichment in `_merge_one_host`
-reads the cached baseline + the LIVE metric value and returns
+compares the newest stored reading with the cached baseline and returns
 ``drift: {<metric>: '▲'|'▼'|'━'|null, ...}`` on the API row.
 """
 from __future__ import annotations
@@ -101,47 +101,80 @@ def _baseline_for(values: list[float]) -> Optional[tuple[float, float, int]]:
     return median, iqr, n
 
 
-# Every table a host's CPU / memory / disk readings can land in, with the
-# name of its CPU column. Ping RTT has a table and a shape of its own.
-_SAMPLE_TABLES = (
-    ("host_metrics_samples", "cpu_percent"),
-    ("host_beszel_samples", "cpu_percent"),
-    ("host_pulse_samples", "cpu_percent"),
-    ("host_webmin_samples", "cpu_percent"),
-    ("host_snmp_samples", "cpu_used_pct"),
-)
+# What each table can say about a host, as SQL. The order is the preference: a
+# metric is taken from the FIRST table that has current readings of it, and
+# judged against that table alone. Two providers rarely measure the same thing:
+# on one host node-exporter counts every disk (76 %) and Beszel one of them
+# (14 %), so a shared normal value flagged a disk that hadn't changed.
+_MEM = "mem_used * 100.0 / NULLIF(mem_total, 0)"
+_DISK = "disk_used * 100.0 / NULLIF(disk_total, 0)"
+_SOURCES: dict[str, dict[str, str]] = {
+    "host_metrics_samples": {"cpu_pct": "cpu_percent", "mem_pct": _MEM, "disk_pct": _DISK},
+    "host_beszel_samples": {"cpu_pct": "cpu_percent", "mem_pct": _MEM, "disk_pct": _DISK},
+    "host_snmp_samples": {"cpu_pct": "cpu_used_pct", "mem_pct": _MEM, "disk_pct": _DISK},
+    "host_pulse_samples": {"cpu_pct": "cpu_percent", "mem_pct": _MEM, "disk_pct": _DISK},
+    "host_webmin_samples": {"cpu_pct": "cpu_percent", "mem_pct": _MEM, "disk_pct": _DISK},
+    "ping_samples": {"ping_rtt_ms": "rtt_ms"},
+}
 # The newest rows kept per table: bounds memory, and is far more than the
 # window holds at any normal sampling rate.
 _PER_TABLE_LIMIT = 20000
 
 
-def _fetch_host_metric_samples(c, host_id: str, since_ts: int) -> dict[str, list[float]]:
-    """Every reading of one host inside the window, as percentages (ping: ms).
+def _current_since() -> int:
+    """Readings older than this are not the host's present state: three
+    sampling rounds, and never less than an hour."""
+    return int(time.time()) - max(3600, 3 * tuning_int(Tunable.STATS_SAMPLE_INTERVAL_SECONDS))
 
-    One plain SELECT per table. This used to be a single UNION ALL whose
-    parts each had their own ORDER BY / LIMIT, which SQLite refuses outright;
-    the refusal was swallowed, so CPU, memory and disk never had a baseline.
-    A failing table is logged here and costs only its own rows.
+
+def _fetch_host_metric_samples(c, host_id: str, since_ts: int
+                               ) -> tuple[dict[str, list[float]], dict[str, str]]:
+    """One host's readings per metric, and the table each came from.
+
+    One plain SELECT per table: a UNION ALL whose parts carry their own
+    ORDER BY / LIMIT is refused by SQLite. A failing table is logged and
+    costs only its own rows.
     """
     out: dict[str, list[float]] = {m: [] for m in METRICS}
-    queries: list[tuple[tuple[str, ...], str, str]] = [
-        (("cpu_pct", "mem_pct", "disk_pct"), table,
-         f"SELECT {cpu}, mem_used * 100.0 / NULLIF(mem_total, 0), "
-         f"disk_used * 100.0 / NULLIF(disk_total, 0) FROM {table}")
-        for table, cpu in _SAMPLE_TABLES
-    ]
-    queries.append((("ping_rtt_ms",), "ping_samples", "SELECT rtt_ms FROM ping_samples"))
-    for metrics, table, select in queries:
+    source: dict[str, str] = {}
+    enough, current = _min_samples(), _current_since()
+    for table, columns in _SOURCES.items():
+        wanted = [m for m in columns if len(out[m]) < enough]
+        if not wanted:
+            continue
         try:
             rows = c.execute(
-                f"{select} WHERE host_id = ? AND ts >= ? ORDER BY ts DESC LIMIT ?",
+                f"SELECT ts, {', '.join(columns[m] for m in wanted)} FROM {table} "
+                "WHERE host_id = ? AND ts >= ? ORDER BY ts DESC LIMIT ?",
                 (host_id, since_ts, _PER_TABLE_LIMIT),
             ).fetchall()
         except sqlite3.Error as e:
             print(f"[host_baseline] error reading {table} for {host_id}: {e}")
             continue
+        if not rows or rows[0][0] < current:
+            continue
+        for k, metric in enumerate(wanted, start=1):
+            values = [float(r[k]) for r in rows if r[k] is not None]
+            if len(values) > len(out[metric]):
+                out[metric], source[metric] = values, table
+    return out, source
+
+
+def _latest_readings(c, host_id: str, baselines: dict[str, dict]) -> dict[str, float]:
+    """The newest reading of each metric, from the table its baseline is from."""
+    out: dict[str, float] = {}
+    for table, columns in _SOURCES.items():
+        metrics = [m for m in columns if (baselines.get(m) or {}).get("source") == table]
+        if not metrics:
+            continue
+        row = c.execute(
+            f"SELECT {', '.join(columns[m] for m in metrics)} FROM {table} "
+            "WHERE host_id = ? AND ts >= ? ORDER BY ts DESC LIMIT 1",
+            (host_id, _current_since()),
+        ).fetchone()
         for k, metric in enumerate(metrics):
-            out[metric].extend(float(r[k]) for r in rows if r[k] is not None)
+            if row is not None and row[k] is not None:
+                out[metric] = float(row[k])
     return out
 
 
@@ -159,7 +192,7 @@ def _compute_baselines_with_conn(c, host_id: str, target: str,
     Same SQL + same per-host log line as the self-opened path. Does
     NOT commit -- the caller commits after walking every host."""
     try:
-        samples = _fetch_host_metric_samples(c, host_id, since_ts)
+        samples, source = _fetch_host_metric_samples(c, host_id, since_ts)
         counts = " ".join(
             f"{m}={len(samples.get(m, []))}" for m in METRICS
         )
@@ -179,12 +212,12 @@ def _compute_baselines_with_conn(c, host_id: str, target: str,
             median, iqr, n = bl
             c.execute(
                 "INSERT OR REPLACE INTO host_baselines "
-                "(host_id, metric, median, iqr, sample_count, computed_ts) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (host_id, metric, median, iqr, n, int(time.time())),
+                "(host_id, metric, median, iqr, sample_count, computed_ts, source) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (host_id, metric, median, iqr, n, int(time.time()), source[metric]),
             )
             out[metric] = {
-                "median": median, "iqr": iqr, "sample_count": n,
+                "median": median, "iqr": iqr, "sample_count": n, "source": source[metric],
             }
     except (KeyboardInterrupt, SystemExit):
         raise
@@ -240,36 +273,16 @@ def compute_baselines(host_id: str, target: str = "", conn=None) -> dict[str, di
     return out
 
 
-def load_baselines(host_id: str) -> dict[str, dict]:
-    """Read the cached baseline for one host. Returns
-    `{metric: {median, iqr, sample_count, computed_ts}}` — empty when
-    no baselines exist yet (fresh deploy / sampler hasn't run).
-    """
-    if not host_id:
-        return {}
-    out: dict[str, dict] = {}
-    try:
-        with db_conn() as c:
-            rows = c.execute(
-                "SELECT metric, median, iqr, sample_count, computed_ts "
-                "  FROM host_baselines WHERE host_id = ?",
-                (host_id,),
-            ).fetchall()
-            for r in rows:
-                out[r[0]] = {
-                    "median": _safe_float(r[1]) if r[1] is not None else None,
-                    "iqr": _safe_float(r[2]) if r[2] is not None else None,
-                    "sample_count": _safe_int(r[3]),
-                    "computed_ts": _safe_int(r[4]),
-                }
-    except (KeyboardInterrupt, SystemExit):
-        # See note in `compute_baselines` — propagate interpreter-
-        # control exceptions so the asyncio caller's cancellation
-        # contract still holds.
-        raise
-    except (sqlite3.Error, RuntimeError, OSError) as e:
-        print(f"[host_baseline] {host_id} load failed: {e}")
-    return out
+def load_baselines(c, host_id: str) -> dict[str, dict]:
+    """The stored baselines of one host: `{metric: {median, iqr,
+    sample_count, computed_ts, source}}`, empty when there are none yet."""
+    return {
+        r[0]: {"median": r[1], "iqr": r[2], "sample_count": _safe_int(r[3]),
+               "computed_ts": _safe_int(r[4]), "source": r[5]}
+        for r in c.execute(
+            "SELECT metric, median, iqr, sample_count, computed_ts, source "
+            "  FROM host_baselines WHERE host_id = ?", (host_id,)).fetchall()
+    }
 
 
 def drift_indicator(value: Optional[float], baseline: dict,
@@ -304,50 +317,26 @@ def drift_indicator(value: Optional[float], baseline: dict,
     return "━"
 
 
-def host_drift_for_api(host_id: str, live_metrics: dict) -> dict:
-    """Compose the `drift` dict that `_shape_host_api_row` forwards
-    to the SPA. `live_metrics` is the merged host dict (host_*
-    fields). Output keys mirror `METRICS` so the SPA helper indexes
-    cleanly.
+def host_drift_for_api(host_id: str) -> dict:
+    """Compose the `drift` dict that `_shape_host_api_row` forwards to the
+    SPA, keyed by metric. The value judged is the newest stored reading, not
+    the merged one on the row: that one can come from another provider.
     """
     if not host_id:
         return {}
-    bl = load_baselines(host_id)
-    if not bl:
+    try:
+        with db_conn() as c:
+            bl = load_baselines(c, host_id)
+            latest = _latest_readings(c, host_id, bl) if bl else {}
+    except sqlite3.Error as e:
+        print(f"[host_baseline] {host_id} load failed: {e}")
         return {}
-    # Compute LIVE metric values from the merged dict in the same
-    # shape the baseline computer used.
-    cpu = live_metrics.get("host_cpu_percent")
-    mem_used = live_metrics.get("host_mem_used")
-    mem_total = live_metrics.get("host_mem_total")
-    disk_used = live_metrics.get("host_disk_used")
-    disk_total = live_metrics.get("host_disk_total")
-    ping_rtt = live_metrics.get("host_ping_rtt_ms")
-    mem_total_f = _safe_float(mem_total)
-    disk_total_f = _safe_float(disk_total)
-    live = {
-        "cpu_pct": _safe_float(cpu) if cpu is not None else None,
-        "mem_pct": (_safe_float(mem_used) / mem_total_f * 100.0)
-        if mem_used is not None and mem_total_f > 0 else None,
-        "disk_pct": (_safe_float(disk_used) / disk_total_f * 100.0)
-        if disk_used is not None and disk_total_f > 0 else None,
-        "ping_rtt_ms": _safe_float(ping_rtt) if ping_rtt is not None else None,
-    }
     out: dict[str, dict] = {}
     min_delta_pct = float(tuning_int(Tunable.HOST_BASELINE_MIN_DELTA_PCT))
-    for metric in METRICS:
+    for metric, value in latest.items():
         # The minimum is in percentage points, so it doesn't apply to ping.
-        ind = drift_indicator(live.get(metric), bl.get(metric, {}),
+        ind = drift_indicator(value, bl[metric],
                               0.0 if metric == "ping_rtt_ms" else min_delta_pct)
-        if ind is None:
-            continue
-        b = bl.get(metric, {})
-        out[metric] = {
-            "indicator": ind,
-            "value": live.get(metric),
-            "median": b.get("median"),
-            "iqr": b.get("iqr"),
-            "sample_count": b.get("sample_count"),
-            "computed_ts": b.get("computed_ts"),
-        }
+        if ind is not None:
+            out[metric] = {"indicator": ind, "value": value, **bl[metric]}
     return out

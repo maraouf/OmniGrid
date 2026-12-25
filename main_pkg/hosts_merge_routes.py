@@ -1985,7 +1985,7 @@ def _finish_merge(h: dict, merged: dict) -> None:
         merged["provider_sample_newest_ts"] = {}
 
     # Drift-from-baseline enrichment. Reads the cached
-    # `host_baselines` row for THIS host and classifies each live
+    # `host_baselines` row for THIS host and classifies the newest reading of each
     # metric (CPU% / mem% / disk% / ping RTT) as ▲ / ▼ / ━ vs the
     # 30-day rolling median ± IQR. Returns {} when no baseline has
     # been computed yet (<50 samples in the window OR sampler hasn't
@@ -1993,7 +1993,7 @@ def _finish_merge(h: dict, merged: dict) -> None:
     # (single SELECT keyed on host_id); failures swallowed.
     try:
         from logic import host_baseline as _baseline
-        merged["drift"] = _baseline.host_drift_for_api(h["id"], merged)
+        merged["drift"] = _baseline.host_drift_for_api(h["id"])
     except Exception as e:  # noqa: BLE001
         print(f"[hosts] drift compute failed for {h.get('id')!r}: {e}")
         merged["drift"] = {}
