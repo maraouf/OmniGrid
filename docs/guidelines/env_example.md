@@ -656,10 +656,12 @@ SEERR_SUGGEST_COOLDOWN_HOURS = 12
 # IQR floor below which a metric stays unbaselined (drift chip hidden);
 # default 20 = practical Tukey IQR floor, ~1.5 h at 5-min sample cadence.
 # `window_days` is the rolling-window lookback (lower for high-churn,
-# raise to smooth seasonal patterns).
+# raise to smooth seasonal patterns). `min_delta_pct` is the smallest
+# difference from normal (percentage points) that lights an arrow.
 HOST_BASELINE_RECOMPUTE_INTERVAL_SECONDS = 3600
 HOST_BASELINE_FIRST_TICK_DELAY_SECONDS = 60
 HOST_BASELINE_MIN_SAMPLES = 20
+HOST_BASELINE_MIN_DELTA_PCT = 5
 HOST_BASELINE_WINDOW_DAYS = 30
 
 # Public-IP lookup module — admin-opt-in fetch from ifconfig.co for the
@@ -1364,6 +1366,7 @@ Quick index of every env var OmniGrid reads, grouped by scope:
 | `HOST_BASELINE_RECOMPUTE_INTERVAL_SECONDS`     | Runtime    | `3600`                  | Cadence for the host-baseline drift sampler. Range 60..86400.                                                                                                                                                                                                                                                                                                                                 |
 | `HOST_BASELINE_FIRST_TICK_DELAY_SECONDS`       | Runtime    | `60`                    | Delay before the first baseline pass after lifespan start. Range 5..600.                                                                                                                                                                                                                                                                                                                      |
 | `HOST_BASELINE_MIN_SAMPLES`                    | Runtime    | `20`                    | Minimum sample count before a metric gets an IQR baseline (drift chip is hidden below this). Range 5..500.                                                                                                                                                                                                                                                                                    |
+| `HOST_BASELINE_MIN_DELTA_PCT`                  | Runtime    | `5`                     | Smallest difference from a host's normal CPU / memory / disk value, in percentage points, that lights the ▲ / ▼ arrow. 0 flags everything outside the normal range. Range 0..50. |
 | `HOST_BASELINE_WINDOW_DAYS`                    | Runtime    | `30`                    | Rolling-window lookback (days) for the baseline computation. Range 1..365.                                                                                                                                                                                                                                                                                                                    |
 | `PUBLIC_IP_CACHE_TTL_SECONDS`                  | Runtime    | `600`                   | In-process cache TTL for Public-IP lookups. Range 60..3600.                                                                                                                                                                                                                                                                                                                                   |
 | `PUBLIC_IP_FETCH_TIMEOUT_SECONDS`              | Runtime    | `8`                     | HTTP timeout for the Public-IP fetch against ifconfig.co. Range 2..60.                                                                                                                                                                                                                                                                                                                        |

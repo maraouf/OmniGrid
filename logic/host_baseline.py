@@ -4,15 +4,14 @@ Drift-from-baseline indicator. For each curated
 host, computes the 30-day rolling median + IQR (interquartile range)
 of four metrics — CPU% (`cpu_pct`), memory% (`mem_pct`), disk-fill%
 (`disk_pct`), ping RTT in milliseconds (`ping_rtt_ms`). The Hosts
-view renders a ▲ (above baseline) / ▼ (below) / ━ (within baseline)
-chip next to each metric so operators can spot "is web01's CPU at
+view renders a ▲ (above baseline) / ▼ (below) arrow, and nothing for
+a usual value (━), next to CPU, memory and disk so operators can spot "is web01's CPU at
 60% normal or abnormal?" at a glance — anomaly detection without ML
 complexity, just statistics.
 
-**Skip-don't-synthesize discipline.** When a host has < 50 samples in
-the 30-day window, the baseline isn't computed — we don't know what
-"normal" is yet. The frontend renders no chip in that case (instead
-of a misleading ━ that could be confused with "within baseline").
+**Skip-don't-synthesize discipline.** When a host has too few
+samples in the window (`_min_samples`), the baseline isn't computed —
+we don't know what "normal" is yet, and no arrow is shown.
 
 Hourly recompute via the lifespan-managed
 `host_baseline_sampler`; per-host enrichment in `_merge_one_host`
@@ -102,121 +101,47 @@ def _baseline_for(values: list[float]) -> Optional[tuple[float, float, int]]:
     return median, iqr, n
 
 
+# Every table a host's CPU / memory / disk readings can land in, with the
+# name of its CPU column. Ping RTT has a table and a shape of its own.
+_SAMPLE_TABLES = (
+    ("host_metrics_samples", "cpu_percent"),
+    ("host_beszel_samples", "cpu_percent"),
+    ("host_pulse_samples", "cpu_percent"),
+    ("host_webmin_samples", "cpu_percent"),
+    ("host_snmp_samples", "cpu_used_pct"),
+)
+# The newest rows kept per table: bounds memory, and is far more than the
+# window holds at any normal sampling rate.
+_PER_TABLE_LIMIT = 20000
+
+
 def _fetch_host_metric_samples(c, host_id: str, since_ts: int) -> dict[str, list[float]]:
-    """Pull every baseline-eligible sample for one host within the
-    rolling window. Returns the per-metric values dict ready for
-    `_baseline_for` to consume.
+    """Every reading of one host inside the window, as percentages (ping: ms).
 
-    One UNION ALL across the 5 CPU/mem/disk source tables plus one
-    SELECT against `ping_samples`. Column-name alignment normalises
-    SNMP's `cpu_used_pct` to a uniform `cpu` alias so a single SELECT
-    against the union materialises the union in one pass. Per-table
-    `LIMIT 20000` caps row count so a worst-case host (all 5 tables
-    active, 30-day window, sub-minute sampling) can't OOM Python's
-    list-append-then-sort path. ORDER BY ts DESC inside each
-    sub-select keeps the NEWEST samples when the cap fires (most
-    representative of current workload).
-
-    Resilience: each sub-select is wrapped in its own try/except. A
-    missing table (fresh deploy / provider never enabled) raises
-    `sqlite3.OperationalError` during query compile; we exclude that
-    table from the UNION and retry with the remaining tables. A
-    poisoned-by-one-table UNION would otherwise mean Beszel-only or
-    SNMP-only hosts get zero baseline because a sibling provider
-    table doesn't exist.
+    One plain SELECT per table. This used to be a single UNION ALL whose
+    parts each had their own ORDER BY / LIMIT, which SQLite refuses outright;
+    the refusal was swallowed, so CPU, memory and disk never had a baseline.
+    A failing table is logged here and costs only its own rows.
     """
     out: dict[str, list[float]] = {m: [] for m in METRICS}
-    # Per-table sample-row cap — 20000 ≈ 70 days at 5-min cadence per
-    # table; the 30-day window can't hit it under normal sampling.
-    _PER_TABLE_LIMIT = 20000
-
-    # Table set for the CPU/mem/disk UNION. `cpu_col_expr` aligns
-    # SNMP's column name to the same `cpu` alias so the union is
-    # column-shape-uniform. `table_label` is the partition tag emitted
-    # in the SELECT so per-table sample-count diagnostics could be
-    # reconstructed downstream if needed (currently unused but
-    # cheap — one extra column at SELECT time).
-    _union_sources = [
-        ("host_metrics_samples", "cpu_percent"),
-        ("host_beszel_samples", "cpu_percent"),
-        ("host_pulse_samples", "cpu_percent"),
-        ("host_webmin_samples", "cpu_percent"),
-        ("host_snmp_samples", "cpu_used_pct"),
+    queries: list[tuple[tuple[str, ...], str, str]] = [
+        (("cpu_pct", "mem_pct", "disk_pct"), table,
+         f"SELECT {cpu}, mem_used * 100.0 / NULLIF(mem_total, 0), "
+         f"disk_used * 100.0 / NULLIF(disk_total, 0) FROM {table}")
+        for table, cpu in _SAMPLE_TABLES
     ]
-
-    def _table_exists(table_name: str) -> bool:
-        try:
-            row = c.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-                (table_name,),
-            ).fetchone()
-            return row is not None
-        except sqlite3.Error:
-            return False
-
-    # Drop tables that don't exist BEFORE building the UNION so a
-    # missing sibling can't poison the whole query. Common on fresh
-    # deploys (Beszel-only operator has no host_pulse_samples yet) or
-    # after disabling a provider.
-    live_sources = [(t, c_col) for (t, c_col) in _union_sources if _table_exists(t)]
-
-    if live_sources:
-        # Build one UNION ALL — each sub-select normalises its CPU
-        # column to the `cpu` alias and tags the row with its table
-        # name so a future per-table sample-count diagnostic is
-        # one-line away. `ORDER BY ts DESC LIMIT N` inside each
-        # sub-select bounds memory per source.
-        subqueries = []
-        params: list = []
-        for tbl, cpu_col in live_sources:
-            subqueries.append(
-                f"SELECT {cpu_col} AS cpu, mem_used, mem_total, "
-                f"       disk_used, disk_total, '{tbl}' AS src "
-                f"  FROM {tbl} "
-                f" WHERE host_id = ? AND ts >= ? "
-                f" ORDER BY ts DESC LIMIT ?"
-            )
-            params.extend([host_id, since_ts, _PER_TABLE_LIMIT])
-        sql = " UNION ALL ".join(subqueries)
-        try:
-            rows = c.execute(sql, params).fetchall()
-            for r in rows:
-                cpu_v = _safe_float(r[0], default=float('nan'))
-                if cpu_v == cpu_v:  # NaN-guard (NaN != NaN)
-                    out["cpu_pct"].append(cpu_v)
-                mu = _safe_float(r[1])
-                mt = _safe_float(r[2])
-                if r[1] is not None and mt > 0:
-                    out["mem_pct"].append(mu / mt * 100.0)
-                du = _safe_float(r[3])
-                dt = _safe_float(r[4])
-                if r[3] is not None and dt > 0:
-                    out["disk_pct"].append(du / dt * 100.0)
-        except sqlite3.Error:
-            # Defensive — `_table_exists` should have filtered every
-            # missing table, but a column-schema mismatch (e.g. legacy
-            # deploy that never ran the additive ALTER TABLE for
-            # disk_used/disk_total) could still raise here. Skip
-            # silently rather than dropping the ping branch below.
-            pass
-
-    # Ping RTT — separate table with its own column shape; a UNION
-    # with the CPU/mem/disk set would require padding columns and
-    # complicates the result-tuple unpack. Kept as its own SELECT.
-    if _table_exists("ping_samples"):
+    queries.append((("ping_rtt_ms",), "ping_samples", "SELECT rtt_ms FROM ping_samples"))
+    for metrics, table, select in queries:
         try:
             rows = c.execute(
-                "SELECT rtt_ms FROM ping_samples "
-                " WHERE host_id = ? AND ts >= ? AND rtt_ms IS NOT NULL "
-                " ORDER BY ts DESC LIMIT ?",
+                f"{select} WHERE host_id = ? AND ts >= ? ORDER BY ts DESC LIMIT ?",
                 (host_id, since_ts, _PER_TABLE_LIMIT),
             ).fetchall()
-            for r in rows:
-                v = r[0]
-                if v is not None:
-                    out["ping_rtt_ms"].append(_safe_float(v))
-        except sqlite3.Error:
-            pass
+        except sqlite3.Error as e:
+            print(f"[host_baseline] error reading {table} for {host_id}: {e}")
+            continue
+        for k, metric in enumerate(metrics):
+            out[metric].extend(float(r[k]) for r in rows if r[k] is not None)
     return out
 
 
@@ -347,12 +272,17 @@ def load_baselines(host_id: str) -> dict[str, dict]:
     return out
 
 
-def drift_indicator(value: Optional[float], baseline: dict) -> Optional[str]:
+def drift_indicator(value: Optional[float], baseline: dict,
+                    min_delta: float = 0.0) -> Optional[str]:
     """Classify ONE metric's drift state vs. the baseline. Returns:
       - '▲' when value > median + 1 × IQR
       - '▼' when value < median - 1 × IQR
       - '━' when within 1 IQR of median
-      - None when value or baseline is missing / IQR is degenerate
+      - None when value or baseline is missing / the band has no width
+
+    ``min_delta`` is the smallest difference that counts. A host that always
+    sits at 16.8 % memory has an IQR of 0.3, and without it 17.2 % is a red
+    arrow: on a real fleet one arrow in five was lit at any moment.
     """
     if value is None or not isinstance(baseline, dict):
         return None
@@ -361,15 +291,15 @@ def drift_indicator(value: Optional[float], baseline: dict) -> Optional[str]:
     if median_raw is None or iqr_raw is None:
         return None
     median = _safe_float(median_raw)
-    iqr = _safe_float(iqr_raw)
-    # Degenerate IQR (all samples identical) → can't classify drift
-    # meaningfully. Returning None hides the chip.
-    if iqr <= 0:
+    band = max(_safe_float(iqr_raw), min_delta)
+    # Identical samples and no minimum difference → nothing to measure
+    # against. Returning None hides the chip.
+    if band <= 0:
         return None
     delta = _safe_float(value) - median
-    if delta > iqr:
+    if delta > band:
         return "▲"
-    if delta < -iqr:
+    if delta < -band:
         return "▼"
     return "━"
 
@@ -404,8 +334,11 @@ def host_drift_for_api(host_id: str, live_metrics: dict) -> dict:
         "ping_rtt_ms": _safe_float(ping_rtt) if ping_rtt is not None else None,
     }
     out: dict[str, dict] = {}
+    min_delta_pct = float(tuning_int(Tunable.HOST_BASELINE_MIN_DELTA_PCT))
     for metric in METRICS:
-        ind = drift_indicator(live.get(metric), bl.get(metric, {}))
+        # The minimum is in percentage points, so it doesn't apply to ping.
+        ind = drift_indicator(live.get(metric), bl.get(metric, {}),
+                              0.0 if metric == "ping_rtt_ms" else min_delta_pct)
         if ind is None:
             continue
         b = bl.get(metric, {})

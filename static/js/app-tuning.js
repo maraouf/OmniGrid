@@ -67,6 +67,7 @@ export default {
     'tuning_backend_unreachable_threshold_seconds',
     'tuning_host_baseline_window_days',
     'tuning_host_baseline_min_samples',
+    'tuning_host_baseline_min_delta_pct',
     'tuning_kick_gather_timeout_seconds',
     // permanent-fail window (was a separate card with its own
     // Save button until the operator asked for it to be a regular

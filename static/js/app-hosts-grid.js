@@ -1958,18 +1958,13 @@ export default {
     return Math.round(100 * down / total);
   },
   // -------------------- Drift-from-baseline indicator --------------------
-  // Reads the backend-stamped `h.drift` dict and returns a small
-  // `{indicator, title, tone}` descriptor for one metric, or null when
-  // no baseline exists. ``indicator`` is the ▲/▼/━ glyph; ``tone``
-  // drives the CSS chip colour (`drift-above` / `drift-below` /
-  // `drift-normal`); ``title`` is the localised hover-title with the
-  // median + IQR + sample-count detail so the operator can verify
-  // the baseline state without opening the drawer.
+  // Reads the backend-stamped `h.drift` dict and returns
+  // `{indicator, title, tone}` for one metric, or null when there is nothing
+  // to point out: no baseline yet, or the value is about what it always is.
+  // A usual value carries no mark — a badge on every row said nothing and
+  // read as a missing value.
   //
   // Metric keys: 'cpu_pct' | 'mem_pct' | 'disk_pct' | 'ping_rtt_ms'.
-  // Returns null when (a) `h.drift` is missing/empty, (b) the metric
-  // isn't in the dict (insufficient samples / degenerate IQR), or
-  // (c) the indicator field is missing — caller hides the chip.
   // Canonical accessor for the baseline metric roster. Reads from
   // `/api/me`'s `client_config.baseline_metrics` so the SPA iterates
   // the API contract instead of a hardcoded list. Falls back to the
@@ -2015,13 +2010,10 @@ export default {
       return null;
     }
     const ind = String(m.indicator);
-    const tone = ind === '▲' ? 'drift-above'
-      : ind === '▼' ? 'drift-below'
-        : 'drift-normal';
-    // Localised hover-title — operator sees the median + IQR detail
-    // and the sample count so they know the baseline isn't being
-    // computed from 3 stray samples. `t()` resolves the
-    // i18n key with the metric name + numeric fills.
+    if (ind !== '▲' && ind !== '▼') {
+      return null;
+    }
+    const above = ind === '▲';
     const formatVal = (v) => {
       if (v === null || v === undefined || !Number.isFinite(+v)) {
         return '—';
@@ -2031,25 +2023,12 @@ export default {
       }
       return (+v).toFixed(1) + '%';
     };
-    const liveLabel = formatVal(m.value);
-    const medLabel = formatVal(m.median);
-    const iqrLabel = formatVal(m.iqr);
-    const titleKey = 'hosts_extra.drift.title_' + tone.replace('drift-', '');
-    let title = (ind === '▲' ? 'Above baseline'
-        : ind === '▼' ? 'Below baseline'
-          : 'Within baseline')
-      + ` — current ${liveLabel}, median ${medLabel}, IQR ±${iqrLabel}`
-      + ` (n=${m.sample_count || 0})`;
-    if (typeof this.t === 'function') {
-      const tr = this.t(titleKey, {
-        live: liveLabel, median: medLabel, iqr: iqrLabel,
-        count: m.sample_count || 0,
-      });
-      if (tr && tr !== titleKey) {
-        title = tr;
-      }
-    }
-    return {indicator: ind, tone, title};
+    return {
+      indicator: ind,
+      tone: above ? 'drift-above' : 'drift-below',
+      title: this.t(above ? 'hosts_extra.drift.title_above' : 'hosts_extra.drift.title_below',
+        {live: formatVal(m.value), median: formatVal(m.median)}),
+    };
   },
   async loadHostTriage(hostId) {
     const id = (hostId || '').toString();

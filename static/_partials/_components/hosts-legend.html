@@ -41,7 +41,7 @@
       </ul>
       <h3 x-text="t('hosts_extra.legend.trend')"></h3>
       <ul>
-        <template x-for="d in [['above', '▲'], ['below', '▼'], ['normal', '━']]" :key="d[0]">
+        <template x-for="d in [['above', '▲'], ['below', '▼']]" :key="d[0]">
           <li>
             <span class="hosts-legend-sample"><span class="host-drift-chip" :class="'drift-' + d[0]" x-text="d[1]"></span></span>
             <span x-text="t('hosts_extra.legend.drift_' + d[0])"></span>

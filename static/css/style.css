@@ -6416,11 +6416,9 @@ body.ai-pinned > .og-app-shell--ai-pinned {
   clear: both;
 }
 
-/* Drift-from-baseline chip. Renders a small ▲/▼/━ glyph
-   next to the host's CPU / Mem / Disk percent label. Three tone
-   variants map to the indicator: ▲ = above baseline (potentially
-   over-utilised), ▼ = below baseline (under-utilised vs the host's
-   own 30-day median), ━ = within ± 1 IQR (normal range). Tokens flip
+/* Drift-from-baseline chip. Renders a small ▲/▼ glyph
+   next to the host's CPU / Mem / Disk percent label. ▲ = higher than
+   this host's own normal, ▼ = lower; a usual value has no chip. Tokens flip
    automatically with the operator's theme. The chip is intentionally
    small (font-size: var(--fs-3xs)) so it doesn't compete with the
    numeric percent for visual weight — drift is contextual signal,
@@ -6437,7 +6435,7 @@ body.ai-pinned > .og-app-shell--ai-pinned {
   font-weight: 600;
   font-family: var(--font-sans);
   vertical-align: middle;
-  /* Min-width keeps the three single-glyph chips (▲ ▼ ━) the same
+  /* Min-width keeps the two single-glyph chips (▲ ▼) the same
        visual size — without it ▼ looks narrower than ▲ and the chip
        row gets visually noisy. */
   min-width: 18px;
@@ -6456,10 +6454,14 @@ body.ai-pinned > .og-app-shell--ai-pinned {
   border: 1px solid var(--pill-info-br);
 }
 
-.host-drift-chip.drift-normal {
-  color: var(--text-faint);
+/* A phone card's metric column is ~90px wide: the bare arrow fits beside
+   the value, the pill dropped to a line of its own and pushed the bar down. */
+.host-mobile-card-metric .host-drift-chip {
+  min-width: 0;
+  margin-inline-start: 0;
+  padding: 0;
+  border: 0;
   background: transparent;
-  border: 1px solid var(--border);
 }
 
 .host-mobile-providers {

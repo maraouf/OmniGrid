@@ -106,6 +106,7 @@ class Tunable(str, Enum):
     GATHER_CLIENT_TIMEOUT_SECONDS = "tuning_gather_client_timeout_seconds"
     GATHER_ORPHAN_PROBE_TIMEOUT_SECONDS = "tuning_gather_orphan_probe_timeout_seconds"
     HOST_BASELINE_FIRST_TICK_DELAY_SECONDS = "tuning_host_baseline_first_tick_delay_seconds"
+    HOST_BASELINE_MIN_DELTA_PCT = "tuning_host_baseline_min_delta_pct"
     HOST_BASELINE_MIN_SAMPLES = "tuning_host_baseline_min_samples"
     HOST_BASELINE_RECOMPUTE_INTERVAL_SECONDS = "tuning_host_baseline_recompute_interval_seconds"
     HOST_BASELINE_WINDOW_DAYS = "tuning_host_baseline_window_days"
@@ -446,6 +447,10 @@ TUNABLES: dict[str, tuple[str, int, int, int]] = {
     # tighter statistical confidence can raise (50 was the original).
     # Range 5..500.
     "tuning_host_baseline_min_samples": ("HOST_BASELINE_MIN_SAMPLES", 20, 5, 500),
+    # Smallest difference from the host's normal value (percentage points,
+    # CPU / memory / disk) that lights an arrow. Steady hosts have a band a
+    # fraction of a point wide, so without it noise reads as an anomaly.
+    "tuning_host_baseline_min_delta_pct": ("HOST_BASELINE_MIN_DELTA_PCT", 5, 0, 50),
     # Rolling-window lookback (days) for the baseline computer. Default
     # 30 days. Lower for high-churn workloads where "normal" shifts
     # weekly; raise to smooth seasonal patterns. Range 1..365.

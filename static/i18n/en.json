@@ -2130,7 +2130,7 @@
         },
         "tuning_host_baseline_recompute_interval_seconds": {
           "label": "Host baseline recompute interval (seconds)",
-          "help": "Cadence at which the lifespan `host_baseline_sampler` walks every curated host and refreshes its rolling 30-day median + IQR baseline for drift detection (▲ / ▼ / ━ chips on each Hosts row). Default 3600s (hourly). Baselines move SLOWLY (30-day window — yesterday's data shifts the median by ~3% in a steady fleet) so finer cadence wastes DB cycles. High-churn fleets (workload changes weekly) may want 1800s; stable fleets (workload monotonic) may dial up to 21600s (6h) to free DB cycles for other samplers. Range 60..86400. Takes effect on the next tick after Save (current sleep finishes first)."
+          "help": "Cadence at which the lifespan `host_baseline_sampler` walks every curated host and refreshes its rolling 30-day median + IQR baseline for drift detection (▲ / ▼ arrows on the Hosts page). Default 3600s (hourly). Baselines move SLOWLY (30-day window — yesterday's data shifts the median by ~3% in a steady fleet) so finer cadence wastes DB cycles. High-churn fleets (workload changes weekly) may want 1800s; stable fleets (workload monotonic) may dial up to 21600s (6h) to free DB cycles for other samplers. Range 60..86400. Takes effect on the next tick after Save (current sleep finishes first)."
         },
         "tuning_host_baseline_first_tick_delay_seconds": {
           "label": "Host baseline first-tick delay (seconds)",
@@ -2138,7 +2138,11 @@
         },
         "tuning_host_baseline_min_samples": {
           "label": "Host baseline min samples",
-          "help": "Minimum sample count required before the rolling baseline (median + IQR) is published for a metric. Below this, the drift chip (▲ / ▼ / ━) stays hidden on Hosts rows. Default 20 — the practical floor for a meaningful IQR (Tukey); ≈ 1.5h to surface on a fresh deploy at the default 5-min sampler cadence. Operators wanting tighter statistical confidence can raise (50 was the original); lower to surface chips even sooner at the cost of noisier baselines. Range 5..500. Takes effect on the next baseline-sampler tick (default hourly)."
+          "help": "Minimum sample count required before the rolling baseline (median + IQR) is published for a metric. Below this, the drift arrow (▲ / ▼) stays hidden on Hosts rows. Default 20 — the practical floor for a meaningful IQR (Tukey); ≈ 1.5h to surface on a fresh deploy at the default 5-min sampler cadence. Operators wanting tighter statistical confidence can raise (50 was the original); lower to surface chips even sooner at the cost of noisier baselines. Range 5..500. Takes effect on the next baseline-sampler tick (default hourly)."
+        },
+        "tuning_host_baseline_min_delta_pct": {
+          "label": "Host baseline minimum difference (points)",
+          "help": "How far CPU, memory or disk must be from this host's normal value, in percentage points, before the arrow beside it turns to ▲ or ▼. Without a minimum, a host that always sits at 16.8% memory would be flagged at 17.2%. Default 5. 0 flags every difference outside the host's normal range. Range 0..50. Takes effect right away."
         },
         "tuning_host_baseline_window_days": {
           "label": "Host baseline window (days)",
@@ -4254,9 +4258,8 @@
     "subline_host_os": "{host} · {os}",
     "subline_axis": "{label} · {detail}",
     "drift": {
-      "title_above": "Above baseline — current {live}, 30-day median {median}, IQR ±{iqr} (n={count})",
-      "title_below": "Below baseline — current {live}, 30-day median {median}, IQR ±{iqr} (n={count})",
-      "title_normal": "Within baseline — current {live}, 30-day median {median}, IQR ±{iqr} (n={count})"
+      "title_above": "Higher than usual for this host: {live} now, normally about {median}",
+      "title_below": "Lower than usual for this host: {live} now, normally about {median}"
     },
     "bulk": {
       "bar_aria": "Bulk host actions",
@@ -4402,10 +4405,9 @@
       "values": "Values and bars",
       "stale": "Last known value: the live reading is missing",
       "bars": "Bars turn amber at {warn}% and red at {crit}%",
-      "trend": "Arrow beside a value",
+      "trend": "Arrow beside a value (no arrow: about the same as usual)",
       "drift_above": "Higher than usual for this host",
       "drift_below": "Lower than usual for this host",
-      "drift_normal": "About the same as usual",
       "chips": "The small source badges have their own key: the ? beside them."
     },
     "chip_legend": {

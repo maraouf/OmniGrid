@@ -1816,6 +1816,7 @@ class SettingsIn(BaseModel):
     tuning_host_baseline_first_tick_delay_seconds: Optional[str] = None
     tuning_host_baseline_window_days: Optional[str] = None
     tuning_host_baseline_min_samples: Optional[str] = None
+    tuning_host_baseline_min_delta_pct: Optional[str] = None
     tuning_kick_gather_timeout_seconds: Optional[str] = None
     tuning_portainer_op_timeout_short_seconds: Optional[str] = None
     tuning_portainer_op_timeout_medium_seconds: Optional[str] = None
