@@ -1,7 +1,7 @@
 <!--suppress HtmlUnknownAttribute -->
 <template x-if="statsTab==='incidents'">
 <div class="space-y-4">
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md overflow-hidden"
+  <section class="panel overflow-hidden"
            :aria-busy="_loadBusy.stats_incidents === true ? 'true' : 'false'">
     <div class="p-5 border-b border-[var(--border)]">
       <div class="flex items-center gap-2 mb-2">
@@ -125,7 +125,7 @@
         <p class="fs-xs text-[var(--text-faint)] mb-2" x-text="t('stats.incidents.per_provider.hint')"></p>
         <div class="overflow-x-auto scrollbar">
           <table class="w-full fs-sm">
-            <thead class="bg-[var(--surface-2)] fs-2xs uppercase tracking-wider text-[var(--text-faint)]">
+            <thead class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)]">
             <tr>
               <th class="text-start px-4 py-2" x-text="t('stats.incidents.per_provider.col_provider')"></th>
               <th class="text-end px-4 py-2" x-text="t('stats.incidents.per_provider.col_failures')"></th>
@@ -137,7 +137,7 @@
             <template x-for="row in (statsIncidents.per_provider || [])" :key="row.provider">
               <tr class="border-t border-[var(--border)]">
                 <td class="px-4 py-2 fs-xs">
-                          <span class="chip pill-custom fs-3xs uppercase"
+                          <span class="chip pill-custom fs-3xs"
                                 :style="providerChipStyle(row.provider)"
                                 x-text="tOr('settings.host_stats.source_' + row.provider, row.provider)"></span>
                 </td>
@@ -162,7 +162,7 @@
         <p class="fs-xs text-[var(--text-faint)] mb-2" x-text="t('stats.incidents.top_hosts.hint')"></p>
         <div class="overflow-x-auto scrollbar">
           <table class="w-full fs-sm">
-            <thead class="bg-[var(--surface-2)] fs-2xs uppercase tracking-wider text-[var(--text-faint)]">
+            <thead class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)]">
             <tr>
               <th class="text-start px-4 py-2" x-text="t('stats.incidents.top_hosts.col_host')"></th>
               <th class="text-end px-4 py-2" x-text="t('stats.incidents.top_hosts.col_transitions')"></th>

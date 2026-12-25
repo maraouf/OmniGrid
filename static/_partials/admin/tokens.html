@@ -1,6 +1,6 @@
 <!--suppress HtmlUnknownAttribute, HtmlFormInputWithoutLabel -->
 <div x-show="adminTab==='tokens'" class="space-y-4">
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5">
+  <section class="panel p-5">
     <div class="flex items-center gap-2 mb-2">
       <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
         <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-key"/>
@@ -20,7 +20,7 @@
     </div>
   </section>
 
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md overflow-hidden">
+  <section class="panel overflow-hidden">
     <div class="p-4 border-b border-[var(--border)] flex justify-between items-center">
       <div class="flex items-center gap-2">
         <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
@@ -41,25 +41,25 @@
     </div>
     <div class="overflow-x-auto scrollbar" x-show="tokensLoaded">
       <table class="w-full fs-sm">
-        <thead class="bg-[var(--surface-2)] fs-2xs uppercase tracking-wider text-[var(--text-faint)]">
+        <thead class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)]">
         <tr>
           <th class="text-start px-4 py-2" :aria-sort="_sortAria('name', tokensSort.col, tokensSort.dir)">
-            <button type="button" @click="_sortToggle(tokensSort, 'name')" class="uppercase tracking-wider hover:text-[var(--text)]">
+            <button type="button" @click="_sortToggle(tokensSort, 'name')" class="hover:text-[var(--text)]">
               <span x-text="t('columns.name')"></span><span x-text="_sortIndicator('name', tokensSort.col, tokensSort.dir)"></span>
             </button>
           </th>
           <th class="text-start px-4 py-2" :aria-sort="_sortAria('role', tokensSort.col, tokensSort.dir)">
-            <button type="button" @click="_sortToggle(tokensSort, 'role')" class="uppercase tracking-wider hover:text-[var(--text)]">
+            <button type="button" @click="_sortToggle(tokensSort, 'role')" class="hover:text-[var(--text)]">
               <span x-text="t('columns.role')"></span><span x-text="_sortIndicator('role', tokensSort.col, tokensSort.dir)"></span>
             </button>
           </th>
           <th class="text-start px-4 py-2" :aria-sort="_sortAria('created_by', tokensSort.col, tokensSort.dir)">
-            <button type="button" @click="_sortToggle(tokensSort, 'created_by')" class="uppercase tracking-wider hover:text-[var(--text)]">
+            <button type="button" @click="_sortToggle(tokensSort, 'created_by')" class="hover:text-[var(--text)]">
               <span x-text="t('columns.created_by')"></span><span x-text="_sortIndicator('created_by', tokensSort.col, tokensSort.dir)"></span>
             </button>
           </th>
           <th class="text-start px-4 py-2" :aria-sort="_sortAria('last_used_at', tokensSort.col, tokensSort.dir)">
-            <button type="button" @click="_sortToggle(tokensSort, 'last_used_at')" class="uppercase tracking-wider hover:text-[var(--text)]">
+            <button type="button" @click="_sortToggle(tokensSort, 'last_used_at')" class="hover:text-[var(--text)]">
               <span x-text="t('columns.last_used')"></span><span x-text="_sortIndicator('last_used_at', tokensSort.col, tokensSort.dir)"></span>
             </button>
           </th>

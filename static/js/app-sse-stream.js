@@ -611,7 +611,7 @@ export default {
     // half but Beszel data still needs polling). Interval modes
     // use the picker cadence regardless. Off → no timer.
     const dh = this.drawerHost;
-    if (dh && (dh.beszel_id || dh.ne_url) && seconds !== 0) {
+    if (dh && (dh.beszel_id || dh.beszel_name || dh.ne_url) && seconds !== 0) {
       const liveMode = seconds === -1;
       const pushOnly = liveMode && dh.ne_url && !dh.beszel_id;
       if (!pushOnly) {

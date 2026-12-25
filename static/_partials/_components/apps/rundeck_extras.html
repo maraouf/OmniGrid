@@ -72,7 +72,7 @@
          flakiest first; failed projects are danger-tinted. -->
     <template x-if="(typeof appsExtrasInDrawer !== 'undefined' && appsExtrasInDrawer) && rundeckPerProjectFailure(inst).length > 0">
       <div class="mt-2">
-        <div class="fs-3xs text-[var(--text-faint)] mb-1 uppercase tracking-wide"
+        <div class="fs-3xs text-[var(--text-faint)] mb-1"
              x-text="t('apps.rundeck.per_project_title') || 'Failure rate by project'"></div>
         <template x-for="p in rundeckPerProjectFailure(inst)" :key="p.name">
           <div class="flex items-center justify-between gap-2 fs-3xs py-0.5">

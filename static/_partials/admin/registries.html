@@ -1,5 +1,5 @@
 <!--suppress HtmlUnknownAttribute -->
-<section x-show="adminTab==='registries'" class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5">
+<section x-show="adminTab==='registries'" class="panel p-5">
   <!-- Title row + count pill — same shape as every other admin tab.
        There's no master toggle here: a registry either has credentials
        or it doesn't, and the anonymous path stays the default. -->
@@ -25,7 +25,7 @@
        spells it — `git.example.com`, optionally with a port. -->
   <div class="space-y-3">
     <template x-for="(row, idx) in registryRows" :key="idx">
-      <div class="bg-[var(--surface-2)] border border-[var(--border)] rounded-md p-3">
+      <div class="well p-3">
         <div class="grid gap-3 md:grid-cols-3">
           <div>
             <label class="block fs-xs text-[var(--text-dim)] mb-1"

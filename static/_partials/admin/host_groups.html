@@ -1,5 +1,5 @@
 <!--suppress HtmlUnknownAttribute -->
-<section x-show="adminTab==='host_groups'" class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5">
+<section x-show="adminTab==='host_groups'" class="panel p-5">
   <!-- Spacing matches the standardised admin-tab pattern
        : `mb-2` on title row, no top-margin on
        the description paragraphs, `mb-3` on the last
@@ -190,7 +190,7 @@
                "optional / must be unique" rule out of the form
                chrome. -->
           <div>
-            <label class="fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1 flex items-center gap-1 whitespace-nowrap">
+            <label class="fs-2xs text-[var(--text-faint)] mb-1 flex items-center gap-1 whitespace-nowrap">
               <span x-text="t('admin_hosts.groups.number_label_short') || t('admin_hosts.groups.number_label')"></span>
               <span class="host-group-help-icon"
                     :title="t('admin_hosts.groups.number_hint')"
@@ -210,7 +210,7 @@
                  x-text="fieldError('group_' + origIdx + '_number')"></div>
           </div>
           <div>
-            <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1"
+            <label class="block fs-2xs text-[var(--text-faint)] mb-1"
                    x-text="t('admin_hosts.groups.name_label')"></label>
             <label>
               <input type="text" x-model.lazy="g.name"
@@ -225,7 +225,7 @@
                  x-text="fieldError('group_' + origIdx + '_name')"></div>
           </div>
           <div>
-            <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1"
+            <label class="block fs-2xs text-[var(--text-faint)] mb-1"
                    x-text="t('admin_hosts.groups.parent_label')"></label>
             <label>
               <select x-model="g.parent_name"
@@ -244,7 +244,7 @@
                  x-text="fieldError('group_' + origIdx + '_parent')"></div>
           </div>
           <div>
-            <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1"
+            <label class="block fs-2xs text-[var(--text-faint)] mb-1"
                    x-text="t('admin_hosts.groups.range_start_label')"></label>
             <label>
               <input type="number" x-model.lazy.number="g.range_start"
@@ -256,7 +256,7 @@
             </label>
           </div>
           <div>
-            <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1"
+            <label class="block fs-2xs text-[var(--text-faint)] mb-1"
                    x-text="t('admin_hosts.groups.range_end_label')"></label>
             <label>
               <input type="number" x-model.lazy.number="g.range_end"
@@ -314,7 +314,7 @@
              collapsed (top-level groups only). -->
         <div x-show="!!g.parent_name || !isHostGroupParentCollapsed(g.name)"
              class="mt-2">
-          <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1 whitespace-nowrap"
+          <label class="block fs-2xs text-[var(--text-faint)] mb-1 whitespace-nowrap"
                  x-text="t('admin_hosts.groups.ip_range_label')"></label>
           <label>
             <input type="text" x-model.lazy="g.ip_range"
@@ -332,7 +332,7 @@
              Hidden when the parent is collapsed. -->
         <div x-show="!!g.parent_name || !isHostGroupParentCollapsed(g.name)"
              class="mt-3 pt-3 border-t border-dashed border-[var(--border)]">
-          <div class="fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-2"
+          <div class="fs-2xs text-[var(--text-faint)] mb-2"
                x-text="t('admin_hosts.groups.ssh_heading')"></div>
           <div class="grid grid-cols-1 md:grid-cols-[2fr_120px_2fr] gap-3 items-end">
             <div>

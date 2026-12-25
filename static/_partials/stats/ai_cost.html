@@ -1,7 +1,7 @@
 <!--suppress HtmlUnknownAttribute -->
 <template x-if="statsTab==='ai_cost'">
 <div class="space-y-4">
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md overflow-hidden"
+  <section class="panel overflow-hidden"
            :aria-busy="_loadBusy.stats_ai_cost === true ? 'true' : 'false'">
     <div class="p-5 border-b border-[var(--border)] flex justify-between items-center">
       <div>
@@ -163,7 +163,7 @@
         <p class="fs-xs text-[var(--text-faint)] mb-2" x-text="t('stats.ai_cost.tokens.hint')"></p>
         <div class="overflow-x-auto scrollbar">
           <table class="w-full fs-sm">
-            <thead class="bg-[var(--surface-2)] fs-2xs uppercase tracking-wider text-[var(--text-faint)]">
+            <thead class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)]">
             <tr>
               <th class="text-start px-4 py-2" x-text="t('stats.ai_cost.tokens.col_provider')"></th>
               <th class="text-start px-4 py-2" x-text="t('stats.ai_cost.tokens.col_model')"></th>
@@ -176,7 +176,7 @@
             <template x-for="row in (statsAiCost.tokens_by_provider_model || [])" :key="row.provider + ':' + row.model">
               <tr class="border-t border-[var(--border)]">
                 <td class="px-4 py-2 fs-xs">
-                          <span class="chip pill-custom fs-3xs uppercase"
+                          <span class="chip pill-custom fs-3xs"
                                 :style="providerChipStyle(row.provider)"
                                 x-text="tOr('settings.host_stats.source_' + row.provider, row.provider)"></span>
                 </td>
@@ -267,7 +267,7 @@
         <div x-show="(statsAiCost.avg_response_time_trend || []).length"
              class="overflow-x-auto scrollbar">
           <table class="w-full fs-sm">
-            <thead class="bg-[var(--surface-2)] fs-2xs uppercase tracking-wider text-[var(--text-faint)]">
+            <thead class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)]">
             <tr>
               <th class="text-start px-4 py-2"
                   x-text="((statsAiCost.range || statsAiCostRange) === '1h' || (statsAiCost.range || statsAiCostRange) === '24h') ? t('stats.ai_cost.rt_trend.col_bucket') : t('stats.ai_cost.rt_trend.col_day')"></th>
@@ -305,7 +305,7 @@
         <p class="fs-xs text-[var(--text-faint)] mb-2" x-text="t('stats.ai_cost.top_expensive.hint')"></p>
         <div class="overflow-x-auto scrollbar">
           <table class="w-full fs-sm">
-            <thead class="bg-[var(--surface-2)] fs-2xs uppercase tracking-wider text-[var(--text-faint)]">
+            <thead class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)]">
             <tr>
               <th class="text-start px-4 py-2" x-text="t('stats.ai_cost.top_expensive.col_when')"></th>
               <th class="text-start px-4 py-2" x-text="t('stats.ai_cost.top_expensive.col_provider')"></th>
@@ -321,7 +321,7 @@
               <tr class="border-t border-[var(--border)]">
                 <td class="px-4 py-2 mono fs-xs" x-text="fmtDate(row.ts)"></td>
                 <td class="px-4 py-2 fs-xs">
-                          <span class="chip pill-custom fs-3xs uppercase"
+                          <span class="chip pill-custom fs-3xs"
                                 :style="providerChipStyle(row.provider)"
                                 x-text="tOr('settings.host_stats.source_' + row.provider, row.provider)"></span>
                 </td>

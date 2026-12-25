@@ -1,7 +1,7 @@
 <!--suppress HtmlUnknownAttribute -->
 <template x-if="statsTab==='samplers'">
 <div class="space-y-4">
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md overflow-hidden"
+  <section class="panel overflow-hidden"
            :aria-busy="_loadBusy.stats_samplers === true ? 'true' : 'false'">
     <div class="p-5 border-b border-[var(--border)] flex justify-between items-center">
       <div>
@@ -37,23 +37,23 @@
             <table class="w-full fs-sm">
               <thead class="bg-[var(--surface-2)] border-b border-[var(--border)]">
                 <tr>
-                  <th class="text-start px-4 py-2 fs-2xs uppercase tracking-wider text-[var(--text-faint)]"
+                  <th class="text-start px-4 py-2 fs-2xs text-[var(--text-faint)]"
                       x-text="t('stats.samplers.col_name')"></th>
-                  <th class="text-end px-4 py-2 fs-2xs uppercase tracking-wider text-[var(--text-faint)]"
+                  <th class="text-end px-4 py-2 fs-2xs text-[var(--text-faint)]"
                       x-text="t('stats.samplers.col_ticks')"></th>
-                  <th class="text-end px-4 py-2 fs-2xs uppercase tracking-wider text-[var(--text-faint)]"
+                  <th class="text-end px-4 py-2 fs-2xs text-[var(--text-faint)]"
                       x-text="t('stats.samplers.col_last_tick_age')"></th>
-                  <th class="text-end px-4 py-2 fs-2xs uppercase tracking-wider text-[var(--text-faint)]"
+                  <th class="text-end px-4 py-2 fs-2xs text-[var(--text-faint)]"
                       x-text="t('stats.samplers.col_last_tick_ms')"></th>
-                  <th class="text-end px-4 py-2 fs-2xs uppercase tracking-wider text-[var(--text-faint)]"
+                  <th class="text-end px-4 py-2 fs-2xs text-[var(--text-faint)]"
                       x-text="t('stats.samplers.col_tick_errors')"></th>
-                  <th class="text-end px-4 py-2 fs-2xs uppercase tracking-wider text-[var(--text-faint)]"
+                  <th class="text-end px-4 py-2 fs-2xs text-[var(--text-faint)]"
                       x-text="t('stats.samplers.col_prunes')"></th>
-                  <th class="text-end px-4 py-2 fs-2xs uppercase tracking-wider text-[var(--text-faint)]"
+                  <th class="text-end px-4 py-2 fs-2xs text-[var(--text-faint)]"
                       x-text="t('stats.samplers.col_last_prune_age')"></th>
-                  <th class="text-end px-4 py-2 fs-2xs uppercase tracking-wider text-[var(--text-faint)]"
+                  <th class="text-end px-4 py-2 fs-2xs text-[var(--text-faint)]"
                       x-text="t('stats.samplers.col_last_prune_ms')"></th>
-                  <th class="text-end px-4 py-2 fs-2xs uppercase tracking-wider text-[var(--text-faint)]"
+                  <th class="text-end px-4 py-2 fs-2xs text-[var(--text-faint)]"
                       x-text="t('stats.samplers.col_last_prune_rows')"></th>
                 </tr>
               </thead>

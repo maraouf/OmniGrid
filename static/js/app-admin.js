@@ -198,7 +198,7 @@ export default {
     // Warm history for every expanded host on bulk-open.
     for (const h of alive) {
       const key = this.hostHistoryKey(h);
-      const hasProvider = !!(h.beszel_id || h.ne_url || h.pulse_name || h.webmin_name);
+      const hasProvider = this.hostHasHistory(h);
       const needsWarm = !!key && hasProvider && !this.hostHistory[key];
       if (needsWarm) {
         this.loadHostHistory(h.beszel_id || '', h.id);

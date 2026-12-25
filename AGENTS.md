@@ -30,7 +30,7 @@ uvicorn main:app --host 0.0.0.0 --port 8088 --reload
 ```
 
 - For local boot, set at least `DB_PATH`, `SESSION_SECRET`, `BOOTSTRAP_ADMIN_USER`, and `BOOTSTRAP_ADMIN_PASSWORD`; clear bootstrap variables after first login. Portainer variables are optional first-boot seeds and later UI-managed.
-- In this checkout, run `python` and `npm` directly on Windows; do not route package-manager commands through WSL.
+- Development runs on Windows and on macOS (Apple silicon). Use the project's `.venv` for Python; on Windows run `python` and `npm` directly, never through WSL.
 - Focused checks: `python scripts/lint.py --files <paths> --severity warn`, `python -m pytest tests/test_file.py -q`, or `python -m pytest tests/test_file.py::test_name -q`. Frontend checks are `npm run lint` and `npm run stylelint`.
 - Match the commit gate in order: `python scripts/lint.py --staged --fix-crlf --severity warn`, `python scripts/lint.py --audits --severity warn`, then `python -m pytest tests -q`. Install the tracked hooks once per clone with `python scripts/install_precommit.py`.
 - Production deploys are image-build deploys driven by `.forgejo/workflows/deploy.yml`; pushes to `main` trigger the Swarm deployment and auto-increment PATCH versions. `vMAJOR.MINOR.0` tags use `.github/workflows/publish-ghcr.yml` for GHCR publication.

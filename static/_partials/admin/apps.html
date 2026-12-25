@@ -1,5 +1,5 @@
 <!--suppress HtmlUnknownAttribute, HtmlFormInputWithoutLabel, RequiredAttributes -->
-<section x-show="adminTab==='apps'" class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5">
+<section x-show="adminTab==='apps'" class="panel p-5">
   <!-- Apps feature — reusable service-template catalog + cross-host
        instance overview. The data spine is the existing per-host
        services[] array (managed via Admin → Hosts); this tab is
@@ -26,7 +26,7 @@
        the amber Save ring; saveAppsSettingsSection() POSTs both in one body.
        Header always renders (isAdmin) with a loading indicator until tunables
        hydrate, matching every other admin Tunables collapsible. -->
-  <details x-show="isAdmin()" class="mb-4 bg-[var(--surface-2)] border border-[var(--border)] rounded-md p-3">
+  <details x-show="isAdmin()" class="mb-4 well p-3">
     <summary class="cursor-pointer fs-sm font-medium select-none flex items-center gap-2">
       <svg width="12" height="12" class="transition-transform" aria-hidden="true">
         <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-right"/>
@@ -193,7 +193,7 @@
     <!-- Bulk-delete bar — appears when ≥1 template row is checked. Removes
          every selected catalog template in one action (count-named confirm). -->
     <div x-show="appsCatalogLoaded && appsCatalogSelectedCount() > 0"
-         class="flex items-center gap-2 mb-3 p-2 rounded border border-[var(--border)] bg-[var(--surface-2)]">
+         class="flex items-center gap-2 mb-3 p-2 well">
       <span class="fs-xs text-[var(--text-dim)]"
             x-text="t('admin_apps.bulk_selected', { n: appsCatalogSelectedCount() }) || (appsCatalogSelectedCount() + ' selected')"></span>
       <button type="button" class="btn btn-danger fs-2xs inline-flex items-center gap-1 ms-auto"
@@ -385,7 +385,7 @@
     <!-- Bulk-delete bar — appears when ≥1 instance row is checked. Removes
          every selected chip in one action (count-named confirm). -->
     <div x-show="appsInstancesLoaded && appsInstancesSelectedCount() > 0"
-         class="flex items-center gap-2 mb-3 p-2 rounded border border-[var(--border)] bg-[var(--surface-2)]">
+         class="flex items-center gap-2 mb-3 p-2 well">
       <span class="fs-xs text-[var(--text-dim)]"
             x-text="t('admin_apps.bulk_selected', { n: appsInstancesSelectedCount() }) || (appsInstancesSelectedCount() + ' selected')"></span>
       <button type="button" class="btn btn-danger fs-2xs inline-flex items-center gap-1 ms-auto"
@@ -575,7 +575,7 @@
        :aria-label="appsCatalogEdit.id ? (t('admin_apps.edit_title') || 'Edit template') : (t('admin_apps.new_title') || 'New template')"
        @keydown.escape.window="closeAppCatalogEditor()">
     <div class="absolute inset-0 bg-[var(--backdrop-strong)]" @click="closeAppCatalogEditor()"></div>
-    <div data-apps-editor-anchor class="relative bg-[var(--surface)] border border-[var(--border)] rounded-md p-5 shadow-lg max-w-[640px] w-full mx-4 max-h-[85vh] overflow-y-auto scrollbar space-y-3">
+    <div data-apps-editor-anchor class="relative panel panel--float p-5 max-w-[640px] w-full mx-4 max-h-[85vh] overflow-y-auto scrollbar space-y-3">
       <div class="flex items-center justify-between mb-3">
         <h3 class="font-semibold fs-md truncate inline-flex items-center gap-1.5 min-w-0">
           <svg width="16" height="16" class="text-[var(--primary)] flex-shrink-0" aria-hidden="true">
@@ -712,7 +712,7 @@
        @keydown.escape.window="closeAppCatalogPin()">
     <div class="absolute inset-0 bg-[var(--backdrop-strong)]"
          @click="closeAppCatalogPin()"></div>
-    <div class="relative bg-[var(--surface)] border border-[var(--border)] rounded-md p-5 shadow-lg max-w-[480px] w-full mx-4">
+    <div class="relative panel panel--float p-5 max-w-[480px] w-full mx-4">
       <div class="flex items-center justify-between mb-3">
         <div class="flex items-center gap-1.5 min-w-0">
           <svg width="16" height="16" class="text-[var(--primary)] flex-shrink-0" aria-hidden="true">
@@ -779,7 +779,7 @@
                    @keydown.enter.prevent="appsPinHostEnter()"
                    @keydown.escape.prevent.stop="appsPinHostDropdownOpen = false">
             <ul x-show="appsPinHostDropdownOpen" x-cloak id="apps-pin-host-list" role="listbox" aria-multiselectable="true"
-                class="absolute z-10 mt-1 w-full max-h-56 overflow-y-auto scrollbar rounded-md border border-[var(--border)] bg-[var(--surface-2)] shadow-lg">
+                class="absolute z-10 mt-1 w-full max-h-56 overflow-y-auto scrollbar panel panel--float">
               <template x-for="(h, idx) in appsPinFilteredHosts()" :key="h.id">
                 <li role="option" :id="'apps-pin-host-row-' + idx"
                     :aria-selected="appsPinHostChosen(h) ? 'true' : 'false'"
@@ -843,7 +843,7 @@
        @keydown.escape.window="closeAppsDiscoverWizard()">
     <div class="absolute inset-0 bg-[var(--backdrop-strong)]"
          @click="closeAppsDiscoverWizard()"></div>
-    <div class="relative bg-[var(--surface)] border border-[var(--border)] rounded-md p-5 shadow-lg max-w-[640px] w-full mx-4 max-h-[85vh] flex flex-col">
+    <div class="relative panel panel--float p-5 max-w-[640px] w-full mx-4 max-h-[85vh] flex flex-col">
       <div class="flex items-center justify-between mb-3">
         <h3 class="font-semibold fs-md inline-flex items-center gap-2">
           <svg width="16" height="16" class="text-[var(--primary)] flex-shrink-0" aria-hidden="true">
@@ -883,7 +883,7 @@
                  @keydown.enter.prevent="appsDiscoverHostEnter()"
                  @keydown.escape.prevent.stop="appsDiscoverHostDropdownOpen = false">
           <ul x-show="appsDiscoverHostDropdownOpen" x-cloak id="apps-discover-host-list" role="listbox"
-              class="absolute z-10 mt-1 w-full max-h-56 overflow-y-auto scrollbar rounded-md border border-[var(--border)] bg-[var(--surface-2)] shadow-lg">
+              class="absolute z-10 mt-1 w-full max-h-56 overflow-y-auto scrollbar panel panel--float">
             <template x-for="(h, idx) in appsDiscoverFilteredHosts()" :key="h.id">
               <li role="option" :id="'apps-discover-host-row-' + idx"
                   :aria-selected="appsDiscoverForm.host_id === h.id ? 'true' : 'false'"
@@ -1027,7 +1027,7 @@
        :aria-label="t('admin_apps.instance_edit_title') || 'Edit app instance'"
        @keydown.escape.window="closeInstanceEdit()">
     <div class="absolute inset-0 bg-[var(--backdrop-strong)]" @click="closeInstanceEdit()"></div>
-    <div class="relative bg-[var(--surface)] border border-[var(--border)] rounded-md p-5 shadow-lg max-w-[640px] w-full mx-4 max-h-[85vh] overflow-y-auto scrollbar">
+    <div class="relative panel panel--float p-5 max-w-[640px] w-full mx-4 max-h-[85vh] overflow-y-auto scrollbar">
       <div class="flex items-center justify-between mb-3">
         <h3 class="font-semibold fs-md truncate inline-flex items-center gap-1.5 min-w-0">
           <svg width="16" height="16" class="text-[var(--primary)] flex-shrink-0" aria-hidden="true">
@@ -1187,7 +1187,7 @@
                    :placeholder="t('admin_apps.instance_edit_docker_search') || 'Type to search containers / services…'"
                    :aria-label="t('admin_apps.instance_edit_docker_label') || 'Link to Docker (optional)'">
             <ul x-show="appsDockerLinkDropdownOpen" x-cloak id="apps-docker-link-list" role="listbox"
-                class="absolute z-20 mt-1 w-full max-h-56 overflow-y-auto scrollbar rounded border border-[var(--border)] bg-[var(--surface)] shadow-lg fs-xs">
+                class="absolute z-20 mt-1 w-full max-h-56 overflow-y-auto scrollbar fs-xs panel panel--float">
               <li role="option" id="apps-docker-link-opt-none"
                   class="px-2 py-1 cursor-pointer hover:bg-[var(--row-hover)] text-[var(--text-faint)] italic"
                   :class="appsDockerLinkActiveDom() === 'apps-docker-link-opt-none' ? 'bg-[var(--row-hover)]' : ''"
@@ -1195,7 +1195,7 @@
                   @click="appsDockerLinkPick('', '')"
                   x-text="t('admin_apps.instance_edit_docker_none') || '— Not linked —'"></li>
               <template x-if="appsDockerLinkFiltered().containers.length">
-                <li class="px-2 pt-1.5 pb-0.5 fs-3xs uppercase tracking-wider text-[var(--text-faint)]"
+                <li class="px-2 pt-1.5 pb-0.5 fs-3xs text-[var(--text-faint)]"
                     x-text="t('admin_apps.instance_edit_docker_containers') || 'Containers (on a host)'"></li>
               </template>
               <template x-for="(o, idx) in appsDockerLinkFiltered().containers" :key="o.id">
@@ -1206,7 +1206,7 @@
                     @click="appsDockerLinkPick(o.id, o.label)" x-text="o.label"></li>
               </template>
               <template x-if="appsDockerLinkFiltered().services.length">
-                <li class="px-2 pt-1.5 pb-0.5 fs-3xs uppercase tracking-wider text-[var(--text-faint)]"
+                <li class="px-2 pt-1.5 pb-0.5 fs-3xs text-[var(--text-faint)]"
                     x-text="t('admin_apps.instance_edit_docker_services') || 'Services (span hosts)'"></li>
               </template>
               <template x-for="(o, idx) in appsDockerLinkFiltered().services" :key="o.id">

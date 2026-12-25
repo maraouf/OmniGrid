@@ -36,8 +36,14 @@ if [ ! -f "$lint" ]; then
   exit 0
 fi
 
-# Resolve a python interpreter — prefer `python` (Windows) then python3.
-if command -v python >/dev/null 2>&1; then
+# Resolve a python interpreter — the project's own .venv first (macOS / Linux,
+# then Windows), so the gate never runs on a system Python without the
+# dependencies; then `python` (Windows), then python3.
+if [ -x "$repo_root/.venv/bin/python" ]; then
+  py="$repo_root/.venv/bin/python"
+elif [ -x "$repo_root/.venv/Scripts/python.exe" ]; then
+  py="$repo_root/.venv/Scripts/python.exe"
+elif command -v python >/dev/null 2>&1; then
   py="python"
 elif command -v python3 >/dev/null 2>&1; then
   py="python3"

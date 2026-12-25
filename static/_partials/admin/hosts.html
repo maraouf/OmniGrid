@@ -1,5 +1,5 @@
 <!--suppress HtmlUnknownAttribute, HtmlFormInputWithoutLabel -->
-<section x-show="adminTab==='hosts'" class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5">
+<section x-show="adminTab==='hosts'" class="panel p-5">
   <!-- Heading + intro take full width; actions wrap to a new
        row below so the intro doesn't squeeze into a 6-line
        sliver on typical desktops. Spacing matches the
@@ -181,7 +181,7 @@
           <span class="text-[var(--text-faint)]"
                 x-text="t('admin_hosts.snmp_vendors_bulk_label')"></span>
     <select aria-label="Bulk Vendor MIB:" :aria-label="t('admin_hosts.snmp_vendors_bulk_label')" x-model="hostsConfigBulkVendor"
-            class="bg-[var(--surface-2)] border border-[var(--border)] rounded px-1.5 py-0.5">
+            class="well px-1.5 py-0.5">
       <option value="" x-text="t('admin_hosts.snmp_vendors_bulk_pick')"></option>
       <template x-for="vendor in snmpVendorKeys()" :key="'bulk_' + vendor">
         <option :value="vendor" x-text="snmpVendorLabel(vendor)"></option>
@@ -207,7 +207,7 @@
 
   <div x-show="!hostsConfigLoading" class="space-y-3 hosts-config-page-bottom-pad">
     <template x-for="{ row, idx } in pagedHostsConfig()" :key="row._uid || ('r-' + idx)">
-      <div class="border border-[var(--border)] rounded-md bg-[var(--surface-2)] p-3" data-host-card
+      <div class="p-3 well" data-host-card
            :data-host-row-id="row.id">
         <!-- One-line collapsed summary. Click the header to
              toggle the full field grid. Empty-id rows (fresh
@@ -378,7 +378,7 @@
                  Keeps row 1 visually focused on identity. -->
             <div class="grid grid-cols-1 md:grid-cols-[80px_1fr_3fr_auto] gap-3 items-end min-w-0">
               <div>
-                <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1"
+                <label class="block fs-2xs text-[var(--text-faint)] mb-1"
                        :title="t('hosts_extra.custom_number_title')"
                        x-text="t('hosts_extra.custom_number_label')"></label>
                 <!-- Changing the number never re-sorts the list while
@@ -395,7 +395,7 @@
                      x-text="fieldError('host_' + idx + '_cn')"></div>
               </div>
               <div>
-                <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1" x-text="t('admin_hosts.row.id_label')"></label>
+                <label class="block fs-2xs text-[var(--text-faint)] mb-1" x-text="t('admin_hosts.row.id_label')"></label>
                 <input aria-label="e.g. host01" :aria-label="t('admin_hosts.row.id_placeholder')" type="text" x-model="row.id" :disabled="isReadonly()"
                        @input="onHostRowEdit(idx, 'id', $event.target.value); clearFieldError('host_' + idx + '_id')"
                        class="w-full mono fs-md py-1.5"
@@ -406,7 +406,7 @@
                      x-text="fieldError('host_' + idx + '_id')"></div>
               </div>
               <div>
-                <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1"
+                <label class="block fs-2xs text-[var(--text-faint)] mb-1"
                        x-text="t('admin_hosts.row.display_label')"></label>
                 <input aria-label="Display label" :aria-label="t('admin_hosts.row.display_label')" type="text" x-model="row.label" :disabled="isReadonly()"
                        @input="markHostRowDirty(idx)"
@@ -438,7 +438,7 @@
             <!-- Row 1a — optional external URL + icon override. -->
             <div class="grid grid-cols-1 md:grid-cols-[2fr_1fr] gap-3">
               <div>
-                <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1">
+                <label class="block fs-2xs text-[var(--text-faint)] mb-1">
                   <span x-text="t('admin_hosts.row.external_url')"></span>
                   <span class="fs-3xs normal-case text-[var(--text-faint)] ms-1"
                         x-text="t('admin_hosts.row.external_url_hint')"></span>
@@ -449,7 +449,7 @@
                        :placeholder="t('admin_hosts.row.url_placeholder')">
               </div>
               <div>
-                <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1">
+                <label class="block fs-2xs text-[var(--text-faint)] mb-1">
                   <span x-text="t('admin_hosts.row.icon')"></span>
                   <span class="fs-3xs normal-case text-[var(--text-faint)] ms-1"
                         x-text="t('admin_hosts.row.icon_hint')"></span>
@@ -481,7 +481,7 @@
                  a hostname (`opnsense.example.com`) the OmniGrid
                  container's resolver can reach. -->
             <div class="mt-3">
-              <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1">
+              <label class="block fs-2xs text-[var(--text-faint)] mb-1">
                 <span x-text="t('admin_hosts.row.address_label')"></span>
                 <span class="fs-3xs normal-case text-[var(--text-faint)] ms-1"
                       x-text="t('admin_hosts.row.address_hint')"></span>
@@ -499,10 +499,10 @@
                  never probe). Visible mapping shrinks the editor
                  for operators who run a single-provider setup. -->
             <div class="pt-2 mt-1 border-t border-dashed border-[var(--border)]">
-              <div class="fs-3xs uppercase tracking-wider text-[var(--text-faint)] mb-2 font-semibold" x-text="t('admin_hosts.section_providers')"></div>
+              <div class="fs-3xs text-[var(--text-faint)] mb-2 font-semibold" x-text="t('admin_hosts.section_providers')"></div>
               <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div x-show="hostStatsSourceEnabled('node_exporter')">
-                  <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1">
+                  <label class="block fs-2xs text-[var(--text-faint)] mb-1">
                     <span x-text="t('admin_hosts.provider.ne_url_label')"></span>
                     <span class="fs-3xs normal-case text-[var(--text-faint)] ms-1"
                           x-text="t('admin_hosts.provider.blank_skip')"></span>
@@ -513,7 +513,7 @@
                          :placeholder="t('admin_hosts.row.ne_url_placeholder')">
                 </div>
                 <div x-show="hostStatsSourceEnabled('beszel')">
-                  <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1">
+                  <label class="block fs-2xs text-[var(--text-faint)] mb-1">
                     <span x-text="t('admin_hosts.provider.beszel_host_label')"></span>
                     <span class="fs-3xs normal-case text-[var(--text-faint)] ms-1"
                           x-show="hostsDiscovery.beszel.length"
@@ -526,7 +526,7 @@
                          :placeholder="t('admin_hosts.row.beszel_name_placeholder')">
                 </div>
                 <div x-show="hostStatsSourceEnabled('pulse')">
-                  <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1">
+                  <label class="block fs-2xs text-[var(--text-faint)] mb-1">
                     <span x-text="t('admin_hosts.provider.pulse_name_label')"></span>
                     <span class="fs-3xs normal-case text-[var(--text-faint)] ms-1"
                           x-show="hostsDiscovery.pulse.length"
@@ -545,7 +545,7 @@
                    Hidden entirely when Webmin is globally disabled. -->
               <div class="grid grid-cols-1 md:grid-cols-[2fr_1fr] gap-3" x-show="hostStatsSourceEnabled('webmin')">
                 <div>
-                  <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1">
+                  <label class="block fs-2xs text-[var(--text-faint)] mb-1">
                     <span x-text="t('admin_hosts.provider.webmin_url_label')"></span>
                     <span class="fs-3xs normal-case text-[var(--text-faint)] ms-1"
                           x-text="t('admin_hosts.provider.webmin_blank_skip')"></span>
@@ -556,7 +556,7 @@
                          :placeholder="t('admin_hosts.row.webmin_url_placeholder')">
                 </div>
                 <div>
-                  <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1">
+                  <label class="block fs-2xs text-[var(--text-faint)] mb-1">
                     <span x-text="t('admin_hosts.provider.webmin_hostname_label')"></span>
                     <span class="fs-3xs normal-case text-[var(--text-faint)] ms-1"
                           x-show="hostsDiscovery.webmin && hostsDiscovery.webmin.length"
@@ -581,7 +581,7 @@
                  to scan past unrelated rows when configuring SSH for
                  a specific host. -->
             <div class="pt-2 mt-1 border-t border-dashed border-[var(--border)]">
-              <div class="fs-3xs uppercase tracking-wider text-[var(--text-faint)] mb-2 font-semibold"
+              <div class="fs-3xs text-[var(--text-faint)] mb-2 font-semibold"
                    x-text="t('admin_hosts.ssh_section_label')"></div>
               <!-- "Enable SSH" checkbox FIRST (left), matching the
                    Ping section's pattern below — every host-level
@@ -609,7 +609,7 @@
               <div x-show="!!(row.enabled && row.ssh && row.ssh.enabled)">
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div>
-                    <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1"
+                    <label class="block fs-2xs text-[var(--text-faint)] mb-1"
                            x-text="t('hosts_extra_ssh.per_host_user')"></label>
                     <input aria-label="Override user" :aria-label="t('hosts_extra_ssh.per_host_user')" type="text"
                            :value="row.ssh && row.ssh.user || ''"
@@ -619,7 +619,7 @@
                            :placeholder="t('common.hint_global_default')">
                   </div>
                   <div>
-                    <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1"
+                    <label class="block fs-2xs text-[var(--text-faint)] mb-1"
                            x-text="t('hosts_extra_ssh.per_host_port')"></label>
                     <input aria-label="Override port" :aria-label="t('hosts_extra_ssh.per_host_port')" type="number" min="1" max="65535"
                            :value="row.ssh && row.ssh.port || ''"
@@ -631,7 +631,7 @@
                 </div>
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mt-3">
                   <div>
-                    <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1">
+                    <label class="block fs-2xs text-[var(--text-faint)] mb-1">
                       <span x-text="t('admin_hosts.row.ssh_fqdn_label') || 'SSH FQDN / host'"></span>
                       <span class="fs-3xs normal-case text-[var(--text-faint)] ms-1"
                             x-text="t('admin_hosts.row.ssh_fqdn_hint') || '(blank = falls back to Hostname or IP)'"></span>
@@ -644,7 +644,7 @@
                            :placeholder="t('admin_hosts.row.webmin_name_placeholder')">
                   </div>
                   <div>
-                    <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1">
+                    <label class="block fs-2xs text-[var(--text-faint)] mb-1">
                       <span x-text="t('admin_hosts.row.ssh_password_label')"></span>
                       <span class="fs-3xs normal-case text-[var(--text-faint)] ms-1"
                             x-show="!(row.ssh && row.ssh.password_set)"
@@ -677,7 +677,7 @@
                        auto-answers an interactive prompt (e.g. "Y" for a
                        reload confirmation). -->
                   <div>
-                    <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1"
+                    <label class="block fs-2xs text-[var(--text-faint)] mb-1"
                            x-text="t('hosts_extra_ssh.per_host_restart_command')"></label>
                     <input aria-label="Reboot command override" :aria-label="t('hosts_extra_ssh.per_host_restart_command')" type="text"
                            :value="row.ssh && row.ssh.restart_command || ''"
@@ -687,7 +687,7 @@
                            :placeholder="t('hosts_extra_ssh.per_host_restart_command_placeholder')">
                   </div>
                   <div>
-                    <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1"
+                    <label class="block fs-2xs text-[var(--text-faint)] mb-1"
                            x-text="t('hosts_extra_ssh.per_host_restart_input')"></label>
                     <input aria-label="Reboot prompt auto-answer" :aria-label="t('hosts_extra_ssh.per_host_restart_input')" type="text"
                            :value="row.ssh && row.ssh.restart_input || ''"
@@ -706,7 +706,7 @@
                  Providers → Ping. Pulled out of the SSH section so
                  each provider config block reads as one coherent unit. -->
             <div class="pt-2 mt-1 border-t border-dashed border-[var(--border)]">
-              <div class="fs-3xs uppercase tracking-wider text-[var(--text-faint)] font-semibold mb-1" x-text="t('admin_hosts.section_ping')"></div>
+              <div class="fs-3xs text-[var(--text-faint)] font-semibold mb-1" x-text="t('admin_hosts.section_ping')"></div>
               <p class="fs-2xs text-[var(--text-faint)] mb-3"
                  x-text="t('admin_hosts.provider.ping_address_hint')"></p>
               <!-- Checkbox alone on its own row; fields render
@@ -727,7 +727,7 @@
               <div x-show="!!(row.enabled && row.ping && row.ping.enabled)"
                    class="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div>
-                  <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1"
+                  <label class="block fs-2xs text-[var(--text-faint)] mb-1"
                          x-text="t('admin_hosts.provider.ping_port_label')"></label>
                   <input aria-label="Ping port (optional)" :aria-label="t('admin_hosts.provider.ping_port_label')" type="number" min="1" max="65535"
                          :value="row.ping && row.ping.port || ''"
@@ -737,7 +737,7 @@
                          :placeholder="t('admin_hosts.provider.ping_port_placeholder')">
                 </div>
                 <div>
-                  <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1"
+                  <label class="block fs-2xs text-[var(--text-faint)] mb-1"
                          x-text="t('admin_hosts.provider.ping_transport_label')"></label>
                   <select aria-label="Ping transport" :aria-label="t('admin_hosts.provider.ping_transport_label')" :value="row.ping && row.ping.transport || ''"
                           @change="hostsConfig[idx].ping = Object.assign({}, hostsConfig[idx].ping || {}, { transport: $event.target.value || null }); markHostRowDirty(idx)"
@@ -759,7 +759,7 @@
                  device differs from the global defaults. Empty fields
                  = "inherit the global default". -->
             <div class="pt-2 mt-1 border-t border-dashed border-[var(--border)]">
-              <div class="fs-3xs uppercase tracking-wider text-[var(--text-faint)] mb-2 font-semibold"
+              <div class="fs-3xs text-[var(--text-faint)] mb-2 font-semibold"
                    x-text="t('admin_hosts.snmp_section_label')"></div>
               <!-- Per-host enable checkbox — parallels
                    ping.enabled. OPT-IN: defaults to OFF unless
@@ -784,7 +784,7 @@
               <div class="grid grid-cols-1 md:grid-cols-2 gap-3 items-end"
                    x-show="!!(row.enabled && row.snmp && row.snmp.enabled === true)">
                 <div>
-                  <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1">
+                  <label class="block fs-2xs text-[var(--text-faint)] mb-1">
                     <span x-text="t('admin_hosts.row.snmp_target_label') || 'SNMP target'"></span>
                     <span class="fs-3xs normal-case text-[var(--text-faint)] ms-1"
                           x-text="t('admin_hosts.row.snmp_target_hint') || '(blank = falls back to Hostname or IP)'"></span>
@@ -799,7 +799,7 @@
               <div x-show="!!(row.enabled && row.snmp && row.snmp.enabled === true) && !!((row.snmp_name && row.snmp_name.trim()) || (row.address && row.address.trim()))"
                    class="grid grid-cols-1 md:grid-cols-3 gap-3 items-end mt-3">
                 <div>
-                  <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1">
+                  <label class="block fs-2xs text-[var(--text-faint)] mb-1">
                     <span x-text="t('admin_hosts.snmp_community_label')"></span>
                     <span class="fs-3xs normal-case text-[var(--text-faint)] ms-1"
                           x-text="t('common.hint_global_default')"></span>
@@ -812,7 +812,7 @@
                          placeholder="public">
                 </div>
                 <div>
-                  <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1" x-text="t('admin_hosts.snmp_version_label')"></label>
+                  <label class="block fs-2xs text-[var(--text-faint)] mb-1" x-text="t('admin_hosts.snmp_version_label')"></label>
                   <select aria-label="Version" :aria-label="t('admin_hosts.snmp_version_label')" :value="row.snmp && row.snmp.version || ''"
                           @change="hostsConfig[idx].snmp = Object.assign({}, hostsConfig[idx].snmp || {}, { version: $event.target.value || null }); markHostRowDirty(idx)"
                           :disabled="isReadonly() || !row.enabled"
@@ -823,7 +823,7 @@
                   </select>
                 </div>
                 <div>
-                  <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1">
+                  <label class="block fs-2xs text-[var(--text-faint)] mb-1">
                     <span x-text="t('admin_hosts.snmp_udp_port_label')"></span>
                     <span class="fs-3xs normal-case text-[var(--text-faint)] ms-1" x-text="t('admin_hosts.snmp_udp_port_hint')"></span>
                   </label>
@@ -847,7 +847,7 @@
                      linux net-snmp, 1 (default) for printers + low-
                      power NAS + OpenWrt-class gear. -->
                 <div>
-                  <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1"
+                  <label class="block fs-2xs text-[var(--text-faint)] mb-1"
                          :title="t('admin_hosts.snmp_walk_concurrency_hint')"
                          x-text="t('admin_hosts.snmp_walk_concurrency_label')"></label>
                   <input aria-label="Walk concurrency" type="number" min="1" max="16"
@@ -866,7 +866,7 @@
                      gives the BIOS / virtual-disk / power-supply
                      walks headroom without raising the global. -->
                 <div>
-                  <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1"
+                  <label class="block fs-2xs text-[var(--text-faint)] mb-1"
                          :title="t('admin_hosts.snmp_wall_clock_budget_hint')"
                          x-text="t('admin_hosts.snmp_wall_clock_budget_label')"></label>
                   <input aria-label="Wall-clock budget (s)" type="number" min="5" max="600"
@@ -898,7 +898,7 @@
                      text node that EVERY browser surfaces on hover.
                      The outer label keeps its own :title for
                      redundancy / future a11y tooling. -->
-                <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1"
+                <label class="block fs-2xs text-[var(--text-faint)] mb-1"
                        :title="t('admin_hosts.snmp_vendors_hint')">
                     <span :title="t('admin_hosts.snmp_vendors_hint')"
                           x-text="t('admin_hosts.snmp_vendors_label')"></span>
@@ -963,7 +963,7 @@
                  matches both `/opt` and `/opt/foo`). Disabled-host
                  gating mirrors the vendor checkboxes. -->
             <div class="md:col-span-2 mt-3">
-              <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1"
+              <label class="block fs-2xs text-[var(--text-faint)] mb-1"
                      :title="t('admin_hosts.snmp_exclude_mounts_hint')">
                   <span :title="t('admin_hosts.snmp_exclude_mounts_hint')"
                         x-text="t('admin_hosts.snmp_exclude_mounts_label')"></span>
@@ -987,7 +987,7 @@
                  through to the auto-derived chain (top-level url +
                  services[].url). -->
             <div class="pt-2 mt-1 border-t border-dashed border-[var(--border)]">
-              <div class="fs-3xs uppercase tracking-wider text-[var(--text-faint)] mb-2 font-semibold"
+              <div class="fs-3xs text-[var(--text-faint)] mb-2 font-semibold"
                    x-text="t('admin_hosts.http_probe_section_label')"></div>
               <!-- Scope note — surfaces the planned split between
                    host-level HTTP probes (THIS section, for non-app
@@ -1020,7 +1020,7 @@
                      to the auto-derived chain (top-level url +
                      services[].url). -->
                 <div>
-                  <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1"
+                  <label class="block fs-2xs text-[var(--text-faint)] mb-1"
                          x-text="t('admin_hosts.http_probe_urls_label')"></label>
                   <textarea aria-label="Probe URLs (one per line)" :aria-label="t('admin_hosts.http_probe_urls_label')" rows="3"
                             x-model="row.http_probe.urls_text"
@@ -1036,7 +1036,7 @@
                      eyeball both probe-shape knobs side-by-side. -->
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div>
-                    <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1"
+                    <label class="block fs-2xs text-[var(--text-faint)] mb-1"
                            x-text="t('admin_hosts.http_probe_content_match_label')"></label>
                     <input aria-label="Content-match string (optional)" :aria-label="t('admin_hosts.http_probe_content_match_label')" type="text"
                            :value="(row.http_probe && row.http_probe.content_match) || ''"
@@ -1049,7 +1049,7 @@
                        x-text="t('admin_hosts.http_probe_content_match_hint')"></p>
                   </div>
                   <div>
-                    <label class="block fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1"
+                    <label class="block fs-2xs text-[var(--text-faint)] mb-1"
                            x-text="t('admin_hosts.http_probe_status_codes_label')"></label>
                     <!-- x-model on a raw `_text` string (NOT :value/@input over
                          the array) so typing doesn't round-trip through the
@@ -1084,7 +1084,7 @@
             <!-- PORT SCAN — on unless turned off here; the global switch is
                  Admin → Port Scan. -->
             <div class="pt-2 mt-1 border-t border-dashed border-[var(--border)]">
-              <div class="fs-3xs uppercase tracking-wider text-[var(--text-faint)] mb-2 font-semibold"
+              <div class="fs-3xs text-[var(--text-faint)] mb-2 font-semibold"
                    x-text="t('admin_hosts.port_scan_section_label')"></div>
               <label class="inline-flex items-center gap-2 fs-sm mb-1"
                      :class="!row.enabled ? 'opacity-50' : ''">
@@ -1167,7 +1167,7 @@
                  (3) results — per-provider grid + all-skipped hint. -->
             <div x-show="!!(hostsTestResults[idx] && !hostsTestResults[idx].pending)"
                  role="status" aria-live="polite" aria-atomic="true"
-                 class="mt-3 rounded border border-[var(--border)] bg-[var(--surface)] p-3 space-y-2 host-test-result">
+                 class="mt-3 p-3 space-y-2 host-test-result panel">
               <!-- Error branch — backend returned a non-2xx or a JS
                    exception bubbled up via the catch in testHostRow. -->
               <div x-show="!!(hostsTestResults[idx] && hostsTestResults[idx].error)"
@@ -1191,7 +1191,7 @@
                   <span class="host-test-icon flex-none"
                         x-text="(hostsTestResults[idx] && hostsTestResults[idx][name] && hostsTestResults[idx][name].ok) ? '✓' : '✗'"></span>
                     <div class="flex-1 min-w-0">
-                      <span class="font-semibold mono fs-2xs uppercase tracking-wider" x-text="name === 'node_exporter' ? 'exporter' : name"></span>
+                      <span class="font-semibold mono fs-2xs" x-text="name === 'node_exporter' ? 'exporter' : name"></span>
                       <div class="text-[var(--text-faint)] font-normal break-words"
                            x-text="hostsTestResults[idx] && hostsTestResults[idx][name] ? hostsTestResults[idx][name].detail : ''"></div>
                     </div>

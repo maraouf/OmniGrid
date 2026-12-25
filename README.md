@@ -291,7 +291,7 @@ GET    /api/events                         SSE stream — see "Real-time events"
 GET    /api/hosts                          legacy — composes /list + per-row /one. Accepts ?force=true
 GET    /api/hosts/list                     skeleton list (fast, no per-host probes). Accepts ?force=true
 GET    /api/hosts/one/{host_id}            single curated host merged with provider data. Accepts ?force=true
-GET    /api/hosts/history?system_id=...&host_id=...&hours=...   per-host time-series; system_id (Beszel) OR host_id (NE-only)
+GET    /api/hosts/history?system_id=...&host_id=...&hours=...   per-host time-series; host_id finds the stored readings of any provider, system_id picks Beszel's
 GET    /api/hosts/{host_id}/ping/history?hours=...              ping reachability + RTT series
 GET / POST                   /api/hosts/config                   list / replace `hosts_config`
 GET                          /api/hosts/discover                 probe each provider for available host names

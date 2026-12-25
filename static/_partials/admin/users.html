@@ -1,6 +1,6 @@
 <!--suppress ALL -->
 <div x-show="adminTab==='users'" class="space-y-4">
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5">
+  <section class="panel p-5">
     <div class="flex items-center gap-2 mb-2">
       <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
         <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-user"/>
@@ -29,7 +29,7 @@
     </div>
   </section>
 
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md overflow-hidden">
+  <section class="panel overflow-hidden">
     <div class="p-4 border-b border-[var(--border)] flex justify-between items-center">
       <div class="flex items-center gap-2">
         <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
@@ -50,32 +50,32 @@
     </div>
     <div class="overflow-x-auto scrollbar" x-show="usersLoaded">
       <table class="w-full fs-sm">
-        <thead class="bg-[var(--surface-2)] fs-2xs uppercase tracking-wider text-[var(--text-faint)]">
+        <thead class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)]">
         <tr>
           <th class="text-start px-4 py-2" :aria-sort="_sortAria('username', usersSort.col, usersSort.dir)">
-            <button type="button" @click="_sortToggle(usersSort, 'username')" class="uppercase tracking-wider hover:text-[var(--text)]">
+            <button type="button" @click="_sortToggle(usersSort, 'username')" class="hover:text-[var(--text)]">
               <span x-text="t('columns.user')"></span><span x-text="_sortIndicator('username', usersSort.col, usersSort.dir)"></span>
             </button>
           </th>
           <th class="text-start px-4 py-2" :aria-sort="_sortAria('auth_source', usersSort.col, usersSort.dir)">
-            <button type="button" @click="_sortToggle(usersSort, 'auth_source')" class="uppercase tracking-wider hover:text-[var(--text)]">
+            <button type="button" @click="_sortToggle(usersSort, 'auth_source')" class="hover:text-[var(--text)]">
               <span x-text="t('columns.source')"></span><span x-text="_sortIndicator('auth_source', usersSort.col, usersSort.dir)"></span>
             </button>
           </th>
           <th class="text-start px-4 py-2" :aria-sort="_sortAria('role', usersSort.col, usersSort.dir)">
-            <button type="button" @click="_sortToggle(usersSort, 'role')" class="uppercase tracking-wider hover:text-[var(--text)]">
+            <button type="button" @click="_sortToggle(usersSort, 'role')" class="hover:text-[var(--text)]">
               <span x-text="t('columns.role')"></span><span x-text="_sortIndicator('role', usersSort.col, usersSort.dir)"></span>
             </button>
           </th>
           <th class="text-start px-4 py-2" :aria-sort="_sortAria('disabled', usersSort.col, usersSort.dir)">
-            <button type="button" @click="_sortToggle(usersSort, 'disabled')" class="uppercase tracking-wider hover:text-[var(--text)]">
+            <button type="button" @click="_sortToggle(usersSort, 'disabled')" class="hover:text-[var(--text)]">
               <span x-text="t('columns.status')"></span><span x-text="_sortIndicator('disabled', usersSort.col, usersSort.dir)"></span>
             </button>
           </th>
           <th class="text-start px-4 py-2" x-text="t('columns.totp')"></th>
           <th class="text-start px-4 py-2" x-text="t('columns.passkeys')"></th>
           <th class="text-start px-4 py-2" :aria-sort="_sortAria('last_login_ts', usersSort.col, usersSort.dir)">
-            <button type="button" @click="_sortToggle(usersSort, 'last_login_ts')" class="uppercase tracking-wider hover:text-[var(--text)]">
+            <button type="button" @click="_sortToggle(usersSort, 'last_login_ts')" class="hover:text-[var(--text)]">
               <span x-text="t('columns.last_login')"></span><span x-text="_sortIndicator('last_login_ts', usersSort.col, usersSort.dir)"></span>
             </button>
           </th>

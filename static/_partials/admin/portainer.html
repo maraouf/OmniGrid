@@ -1,6 +1,6 @@
 <!--suppress HtmlUnknownAttribute -->
 <div x-show="adminTab==='portainer'" class="space-y-4">
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5">
+  <section class="panel p-5">
     <div class="flex items-start justify-between">
       <div>
         <div class="flex items-center gap-2 mb-2">
@@ -160,7 +160,7 @@
            Portainer form; `savePortainerSettings()` POSTs them
            in the same body. Same bounds-chips + effective-label
            shape every Admin → Config row uses. -->
-      <details x-show="isAdmin()" class="bg-[var(--surface-2)] border border-[var(--border)] rounded-md p-3 mt-3">
+      <details x-show="isAdmin()" class="well p-3 mt-3">
         <summary class="cursor-pointer fs-sm font-medium select-none flex items-center gap-2">
           <svg width="12" height="12" class="transition-transform" aria-hidden="true">
             <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-right"/>

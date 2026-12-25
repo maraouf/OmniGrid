@@ -1,6 +1,6 @@
 <!--suppress HtmlUnknownAttribute, HtmlUnknownTag, HtmlFormInputWithoutLabel -->
 <template x-if="settingsSection === 'notifications'">
-<section class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5">
+<section class="panel p-5">
   <div class="flex items-center gap-2 mb-1">
     <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
       <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-bell"/>
@@ -154,10 +154,10 @@
                the expanded body. -->
           <div class="notify-grid notify-grid-body"
                :style="'grid-template-columns: minmax(0, 1fr) ' + notifyMediumNames().map(() => 'auto').join(' ') + ' auto'">
-            <div class="fs-2xs text-[var(--text-faint)] uppercase tracking-wider pb-1.5 border-b border-[var(--border)]"
+            <div class="fs-2xs text-[var(--text-faint)] pb-1.5 border-b border-[var(--border)]"
                  x-text="t('profile.notifications.column_event')"></div>
             <template x-for="m in notifyMediumNames()" :key="cat.id + '_hdr_' + m">
-              <div class="fs-2xs uppercase tracking-wider pb-1.5 border-b border-[var(--border)] text-center"
+              <div class="fs-2xs pb-1.5 border-b border-[var(--border)] text-center"
                    :class="notifyMediumIsGloballyEnabled(m) ? 'text-[var(--text-dim)]' : 'text-[var(--text-faint)] opacity-60'"
                    :title="notifyMediumIsGloballyEnabled(m) ? t('profile.notifications.medium_column_hint') : t('profile.notifications.medium_globally_disabled')">
                 <span x-text="t('admin.notifications.medium_' + m)"></span>
@@ -166,7 +166,7 @@
                 </svg>
               </div>
             </template>
-            <div class="fs-2xs text-[var(--text-faint)] uppercase tracking-wider pb-1.5 border-b border-[var(--border)] text-center"
+            <div class="fs-2xs text-[var(--text-faint)] pb-1.5 border-b border-[var(--border)] text-center"
                  x-text="t('profile.notifications.column_all')"></div>
             <!-- Operations category renders as paired groups
                  (one operation header + success / failure
@@ -177,7 +177,7 @@
               <template x-for="grp in notifyCategoryFilteredGroups(cat)" :key="cat.id + '_grp_' + grp.label">
                 <div class="contents">
                   <!-- Operation header row, spans every grid column. -->
-                  <div class="py-1.5 mt-1 fs-xs font-semibold text-[var(--text)] uppercase tracking-wider"
+                  <div class="py-1.5 mt-1 fs-xs font-semibold text-[var(--text)]"
                        style="grid-column: 1 / -1; border-top: 1px solid var(--border);"
                        x-text="t('admin.notifications.events.' + grp.label)"></div>
                   <!-- Two sub-rows: success then failure. -->
@@ -327,7 +327,7 @@
     <span class="text-[var(--text-faint)]"
           x-text="t('admin.notifications.events.bulk_pattern_success_to')"></span>
     <select aria-label="successes to" :aria-label="t('admin.notifications.events.bulk_pattern_success_to')" x-model="userNotifyBulkSuccessMedium"
-            class="bg-[var(--surface-2)] border border-[var(--border)] rounded px-1.5 py-0.5">
+            class="well px-1.5 py-0.5">
       <option value="" x-text="t('admin.notifications.events.bulk_pattern_skip')"></option>
       <template x-for="m in notifyMediumNames()" :key="m">
         <option :value="m" x-text="m.charAt(0).toUpperCase() + m.slice(1)"></option>
@@ -336,7 +336,7 @@
     <span class="text-[var(--text-faint)]"
           x-text="t('admin.notifications.events.bulk_pattern_failure_to')"></span>
     <select aria-label="failures to" :aria-label="t('admin.notifications.events.bulk_pattern_failure_to')" x-model="userNotifyBulkFailureMedium"
-            class="bg-[var(--surface-2)] border border-[var(--border)] rounded px-1.5 py-0.5">
+            class="well px-1.5 py-0.5">
       <option value="" x-text="t('admin.notifications.events.bulk_pattern_skip')"></option>
       <template x-for="m in notifyMediumNames()" :key="m">
         <option :value="m" x-text="m.charAt(0).toUpperCase() + m.slice(1)"></option>

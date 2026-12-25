@@ -737,6 +737,20 @@ def _build_auth_data(
     return CommunityData(community or "public", mpModel=1)
 
 
+def _is_absent(val) -> bool:
+    """True for the reply an agent gives for a value it doesn't have
+    (noSuchObject / noSuchInstance / endOfMibView, or a plain NULL).
+
+    Told apart by TYPE: all of them derive from ASN.1 NULL. Their printed
+    form is a sentence ("No Such Object currently exists at this OID"), so
+    comparing it with the names above never matched, and every absent value
+    was read as 0.
+    """
+    if val is None:
+        return True
+    return any(c.__name__ == "Null" for c in type(val).__mro__)
+
+
 async def _snmp_get(engine, auth, target, oids: list[str]) -> dict[str, object]:
     """One SNMP GET with a list of OIDs. Returns ``{oid_str: value}``.
 
@@ -773,13 +787,8 @@ async def _snmp_get(engine, auth, target, oids: list[str]) -> dict[str, object]:
         return {}
     out: dict[str, object] = {}
     for oid, val in var_binds:
-        oid_s = str(oid)
-        # pysnmp uses sentinel pretty-print strings for absent rows;
-        # treat those as "not present" and skip.
-        prn = val.prettyPrint() if hasattr(val, "prettyPrint") else str(val)
-        if prn in ("noSuchObject", "noSuchInstance", "endOfMibView"):
-            continue
-        out[oid_s] = val
+        if not _is_absent(val):
+            out[str(oid)] = val
     return out
 
 
@@ -857,8 +866,7 @@ async def _snmp_walk(engine, auth, target, base_oid: str,
                 if not oid_s.startswith(base_oid + "."):
                     crossed_boundary = True
                     break
-                prn = val.prettyPrint() if hasattr(val, "prettyPrint") else str(val)
-                if prn in ("noSuchObject", "noSuchInstance", "endOfMibView"):
+                if _is_absent(val):
                     continue
                 out[oid_s] = val
                 if len(out) >= max_rows:
@@ -879,18 +887,24 @@ async def _snmp_walk(engine, auth, target, base_oid: str,
     return out
 
 
-def _coerce_int(v) -> int:
-    """Best-effort cast — pysnmp returns ASN.1 wrapper objects whose
-    str/int conversion is well-defined; defensive for edge cases."""
+def _int_or_none(v) -> Optional[int]:
+    """The number an agent sent, or None when it didn't send one. pysnmp
+    returns ASN.1 wrapper objects whose str/int conversion is well-defined."""
     if v is None:
-        return 0
+        return None
     try:
         return int(v)
     except (TypeError, ValueError):
         try:
             return int(str(v))
         except (TypeError, ValueError):
-            return 0
+            return None
+
+
+def _coerce_int(v) -> int:
+    """``_int_or_none`` with 0 for "no number": only where 0 reads as
+    "nothing to show", never where 0 is a reading of its own (CPU)."""
+    return _int_or_none(v) or 0
 
 
 def _coerce_str(v) -> str:
@@ -1074,16 +1088,12 @@ def extract_vendor_info(walks: dict[str, Any], existing: Optional[dict[str, Any]
                 out["host_mem_avail"] = free_sum
                 out["host_mem_percent"] = (used_sum / total * 100.0) if total else 0.0
     # ---- Cisco CPU% (mean across cpmCPUTotal5sec entries) -----------
-    # _coerce_int(None) returns 0 — without an explicit "value present"
-    # check, a vendor that returns SOME cisco_cpu OIDs but not the
-    # cpmCPUTotal5sec leaves yields would coerce to 0 and produce a
-    # bogus "0% CPU" entry. We filter to entries that pysnmp actually
-    # returned (not just zero defaults) by inspecting the raw value
-    # BEFORE coercion.
+    # Only entries that carry a number count: a missing one read as 0
+    # would be a bogus "0% CPU".
     cpu_walk = _walk("cisco_cpu")
     if cpu_walk and have.get("host_cpu_percent") is None:
-        loads = [_coerce_int(v) for v in cpu_walk.values() if v is not None]
-        loads = [n for n in loads if 0 <= n <= 100]
+        loads = [n for n in map(_int_or_none, cpu_walk.values())
+                 if n is not None and 0 <= n <= 100]
         if loads:
             out["host_cpu_percent"] = float(sum(loads)) / len(loads)
     # ---- APC PowerNet-MIB (UPS) -------------------------------------
@@ -1212,17 +1222,12 @@ def extract_vendor_info(walks: dict[str, Any], existing: Optional[dict[str, Any]
         # uses 60s by default. Operators wanting tighter granularity
         # configure shorter intervals on the agent side.
         #
-        # Gate on EXPLICIT OID presence — without it, `_coerce_int(None)`
-        # returns 0, the `0 <= 0 <= 100` check passes, and we publish
-        # `host_cpu_percent = 100 - 0 = 100`. Devices that respond to
-        # parts of the UCD subtree (memory) but not ssCpuIdle (e.g. APC
-        # NMC cards, some embedded SNMP stacks) would then have a
-        # spurious 100% CPU stamped onto the row — which gets persisted
-        # into the snapshot and locks the host card's CPU bar at full
-        # red even after later probes correctly return nothing.
-        if _OID_UCD_SS_CPU_IDLE in ucd_mem and have.get("host_cpu_percent") is None:
-            cpu_idle = _coerce_int(ucd_mem.get(_OID_UCD_SS_CPU_IDLE))
-            if 0 <= cpu_idle <= 100:
+        # Needs a number the agent really sent: "no such value" read as 0
+        # idle is 100% CPU, which switches and printers without this MIB
+        # showed all the time.
+        if have.get("host_cpu_percent") is None:
+            cpu_idle = _int_or_none(ucd_mem.get(_OID_UCD_SS_CPU_IDLE))
+            if cpu_idle is not None and 0 <= cpu_idle <= 100:
                 out["host_cpu_percent"] = float(max(0, min(100, 100 - cpu_idle)))
     # laLoadInt walk — three rows × 100 (centi-load).
     ucd_load = _walk("ucd_load")
@@ -1612,8 +1617,8 @@ def extract_cpu_percent(walk_result: dict) -> dict:
         return {}
     indexed: list[tuple[int, int]] = []
     for oid, v in walk_result.items():
-        n = _coerce_int(v)
-        if 0 <= n <= 100:
+        n = _int_or_none(v)
+        if n is not None and 0 <= n <= 100:
             try:
                 idx = int(oid.rsplit(".", 1)[-1])
             except ValueError:

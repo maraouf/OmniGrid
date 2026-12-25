@@ -53,8 +53,8 @@
        aria-modal="false"
        :aria-label="t('hosts_extra.chip_legend.dialog_label')"
        class="absolute z-50 mt-1 end-0 w-[300px] max-w-[calc(100vw-2rem)]
-              bg-[var(--surface-2)] border border-[var(--border)] rounded-md
-              shadow-lg p-3 fs-xs text-[var(--text)]"
+              rounded-md
+              p-3 fs-xs text-[var(--text)] panel panel--float"
        @keydown.escape.stop="chipLegendOpen = null">
     <!-- Header — title + close affordance -->
     <div class="flex items-center justify-between gap-2 mb-2 pb-2 border-b border-[var(--border)]">

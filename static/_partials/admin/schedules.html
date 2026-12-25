@@ -5,7 +5,7 @@
        for the TZ knob to sit next to the schedules it governs.
        Blank = container-local (legacy); any IANA name routes
        cadence anchors through zoneinfo instead. -->
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5">
+  <section class="panel p-5">
     <div class="flex items-center gap-2 mb-2">
       <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
         <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-calendar"/>
@@ -66,7 +66,7 @@
   </section>
 
   <!-- Create schedule card -->
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5">
+  <section class="panel p-5">
     <div class="flex items-center gap-2 mb-2">
       <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
         <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-calendar"/>
@@ -160,7 +160,7 @@
   </section>
 
   <!-- Scheduled table -->
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md overflow-hidden">
+  <section class="panel overflow-hidden">
     <div class="p-4 border-b border-[var(--border)] flex justify-between items-center">
       <div class="flex items-center gap-2">
         <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
@@ -187,41 +187,41 @@
     </div>
     <div class="overflow-x-auto scrollbar" x-show="schedulesLoaded">
       <table class="w-full fs-sm">
-        <thead class="bg-[var(--surface-2)] fs-2xs uppercase tracking-wider text-[var(--text-faint)]">
+        <thead class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)]">
         <tr>
           <th class="text-start px-4 py-2" :aria-sort="_sortAria('name', schedulesSort.col, schedulesSort.dir)">
-            <button type="button" @click="_sortToggle(schedulesSort, 'name')" class="uppercase tracking-wider hover:text-[var(--text)]">
+            <button type="button" @click="_sortToggle(schedulesSort, 'name')" class="hover:text-[var(--text)]">
               <span x-text="t('columns.name')"></span><span x-text="_sortIndicator('name', schedulesSort.col, schedulesSort.dir)"></span>
             </button>
           </th>
           <th class="text-start px-4 py-2" :aria-sort="_sortAria('kind', schedulesSort.col, schedulesSort.dir)">
-            <button type="button" @click="_sortToggle(schedulesSort, 'kind')" class="uppercase tracking-wider hover:text-[var(--text)]">
+            <button type="button" @click="_sortToggle(schedulesSort, 'kind')" class="hover:text-[var(--text)]">
               <span x-text="t('admin.schedules.cols.kind')"></span><span x-text="_sortIndicator('kind', schedulesSort.col, schedulesSort.dir)"></span>
             </button>
           </th>
           <th class="text-start px-4 py-2" x-text="t('admin.schedules.cols.interval')"></th>
           <th class="text-start px-4 py-2" :aria-sort="_sortAria('enabled', schedulesSort.col, schedulesSort.dir)">
-            <button type="button" @click="_sortToggle(schedulesSort, 'enabled')" class="uppercase tracking-wider hover:text-[var(--text)]">
+            <button type="button" @click="_sortToggle(schedulesSort, 'enabled')" class="hover:text-[var(--text)]">
               <span x-text="t('admin.schedules.cols.enabled')"></span><span x-text="_sortIndicator('enabled', schedulesSort.col, schedulesSort.dir)"></span>
             </button>
           </th>
           <th class="text-start px-4 py-2" :aria-sort="_sortAria('last_run_at', schedulesSort.col, schedulesSort.dir)">
-            <button type="button" @click="_sortToggle(schedulesSort, 'last_run_at')" class="uppercase tracking-wider hover:text-[var(--text)]">
+            <button type="button" @click="_sortToggle(schedulesSort, 'last_run_at')" class="hover:text-[var(--text)]">
               <span x-text="t('admin.schedules.cols.last_execution')"></span><span x-text="_sortIndicator('last_run_at', schedulesSort.col, schedulesSort.dir)"></span>
             </button>
           </th>
           <th class="text-start px-4 py-2" :aria-sort="_sortAria('last_duration', schedulesSort.col, schedulesSort.dir)">
-            <button type="button" @click="_sortToggle(schedulesSort, 'last_duration')" class="uppercase tracking-wider hover:text-[var(--text)]">
+            <button type="button" @click="_sortToggle(schedulesSort, 'last_duration')" class="hover:text-[var(--text)]">
               <span x-text="t('admin.schedules.cols.last_duration')"></span><span x-text="_sortIndicator('last_duration', schedulesSort.col, schedulesSort.dir)"></span>
             </button>
           </th>
           <th class="text-start px-4 py-2" :aria-sort="_sortAria('last_status', schedulesSort.col, schedulesSort.dir)">
-            <button type="button" @click="_sortToggle(schedulesSort, 'last_status')" class="uppercase tracking-wider hover:text-[var(--text)]">
+            <button type="button" @click="_sortToggle(schedulesSort, 'last_status')" class="hover:text-[var(--text)]">
               <span x-text="t('admin.schedules.cols.last_status')"></span><span x-text="_sortIndicator('last_status', schedulesSort.col, schedulesSort.dir)"></span>
             </button>
           </th>
           <th class="text-start px-4 py-2" :aria-sort="_sortAria('next_run_at', schedulesSort.col, schedulesSort.dir)">
-            <button type="button" @click="_sortToggle(schedulesSort, 'next_run_at')" class="uppercase tracking-wider hover:text-[var(--text)]">
+            <button type="button" @click="_sortToggle(schedulesSort, 'next_run_at')" class="hover:text-[var(--text)]">
               <span x-text="t('admin.schedules.cols.next_execution')"></span><span x-text="_sortIndicator('next_run_at', schedulesSort.col, schedulesSort.dir)"></span>
             </button>
           </th>
@@ -306,7 +306,7 @@
   </section>
 
   <!-- Queue table -->
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md overflow-hidden">
+  <section class="panel overflow-hidden">
     <div class="p-4 border-b border-[var(--border)] flex justify-between items-center gap-3 flex-wrap">
       <div class="flex items-center gap-2">
         <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
@@ -341,7 +341,7 @@
     </div>
     <div class="overflow-x-auto scrollbar">
       <table class="w-full fs-sm">
-        <thead class="bg-[var(--surface-2)] fs-2xs uppercase tracking-wider text-[var(--text-faint)]">
+        <thead class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)]">
         <tr>
           <th class="text-start px-4 py-2" x-text="t('admin.schedules.cols.queue_name')"></th>
           <th class="text-start px-4 py-2" x-text="t('admin.schedules.cols.queue_kind')"></th>
@@ -430,7 +430,7 @@
   <div x-show="editingSchedule" x-cloak class="fixed inset-0 z-50 fade-in">
     <div class="absolute inset-0 backdrop" @click="cancelEditSchedule()"></div>
     <div class="absolute inset-0 flex items-center justify-center p-4">
-      <div class="bg-[var(--surface)] border border-[var(--border)] rounded-md w-full max-w-lg slide-in p-5"
+      <div class="panel panel--float w-full max-w-lg slide-in p-5"
            role="dialog" aria-modal="true"
            :aria-label="t('admin.schedules.edit_title_modal')"
            @keydown="editingSchedule && _focusTrapKeydown($event, $el)"

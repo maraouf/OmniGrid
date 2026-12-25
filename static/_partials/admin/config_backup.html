@@ -14,7 +14,7 @@
   <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
 
     <!-- Export -->
-    <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5">
+    <section class="panel p-5">
       <div class="flex items-center gap-2 mb-2">
         <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
           <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-download"/>
@@ -48,7 +48,7 @@
     </section>
 
     <!-- Import -->
-    <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5">
+    <section class="panel p-5">
       <div class="flex items-center gap-2 mb-2">
         <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
           <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-upload"/>
@@ -78,7 +78,7 @@
        so the operator sees the cap right next to what's being
        capped. Matches Admin → Backups' "Backup Now + retention"
        pairing pattern (retention sits inside the create card). -->
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5">
+  <section class="panel p-5">
 
     <!-- Header: title + refresh button + saved-count chip -->
     <div class="flex items-center justify-between gap-2 mb-2 flex-wrap">
@@ -198,7 +198,7 @@
          by" column carrying the snapshot's baked-in app_version. -->
     <div x-show="snapshotsLoaded && configBackupSaved.length" class="overflow-x-auto scrollbar">
       <table class="w-full fs-sm">
-        <thead class="bg-[var(--surface-2)] fs-2xs uppercase tracking-wider text-[var(--text-faint)]">
+        <thead class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)]">
         <tr>
           <th class="text-start px-4 py-2" x-text="t('columns.name')"></th>
           <th class="text-start px-4 py-2" x-text="t('columns.size')"></th>

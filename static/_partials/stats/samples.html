@@ -1,7 +1,7 @@
 <!--suppress ALL -->
 <template x-if="statsTab==='samples'">
 <div class="space-y-4">
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md overflow-hidden"
+  <section class="panel overflow-hidden"
            :aria-busy="_loadBusy.stats_samples === true ? 'true' : 'false'">
     <div class="p-5 border-b border-[var(--border)] flex justify-between items-center">
       <div>
@@ -51,7 +51,7 @@
         <p class="fs-xs text-[var(--text-faint)] mb-2" x-text="t('stats.samples.tables.hint')"></p>
         <div class="overflow-x-auto scrollbar">
           <table class="w-full fs-sm">
-            <thead class="bg-[var(--surface-2)] fs-2xs uppercase tracking-wider text-[var(--text-faint)]">
+            <thead class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)]">
             <tr>
               <!-- Sortable column headers — `<button>` inside
                    `<th>` so the interactive surface is a real
@@ -139,7 +139,7 @@
                   @click="if (!row.error && Number(row.rows || 0) > 0 && row.unique_hosts != null) openStatsSamplesDrillDown(row)"
                   :title="(!row.error && Number(row.rows || 0) > 0 && row.unique_hosts != null) ? t('stats.samples.drill_down.open_title') : ''">
                 <td class="px-4 py-2 mono fs-xs">
-                          <span class="chip pill-custom fs-3xs uppercase"
+                          <span class="chip pill-custom fs-3xs"
                                 :style="providerChipStyle(row.provider)"
                                 x-text="tOr('settings.host_stats.source_' + row.provider, row.provider)"></span>
                 </td>
@@ -268,7 +268,7 @@
        x-cloak>
     <!-- role="dialog" + aria-modal + focus-trap wired to match
          every modal in static/index.html (canonical pattern). -->
-    <div class="bg-[var(--surface)] border border-[var(--border)] rounded-md shadow-lg w-full max-w-2xl max-h-[80vh] flex flex-col"
+    <div class="panel panel--float w-full max-w-2xl max-h-[80vh] flex flex-col"
          role="dialog" aria-modal="true"
          :aria-label="t('stats.samples.drill_down.title')"
          @keydown="statsSamplesDrillDown.open && _focusTrapKeydown($event, $el)">
@@ -311,7 +311,7 @@
       <div x-show="!statsSamplesDrillDown.loading && !statsSamplesDrillDown.error"
            class="flex-1 overflow-y-auto scrollbar">
         <table class="w-full fs-sm">
-          <thead class="bg-[var(--surface-2)] fs-2xs uppercase tracking-wider text-[var(--text-faint)] sticky top-0">
+          <thead class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)] sticky top-0">
           <tr>
             <th class="text-start px-4 py-2" x-text="t('stats.samples.drill_down.col_host')"></th>
             <th class="text-end px-4 py-2" x-text="t('stats.samples.drill_down.col_rows')"></th>

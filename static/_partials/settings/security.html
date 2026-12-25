@@ -6,7 +6,7 @@
        `security` entry; the Two-factor card below uses
        `icon-lock` so each card has its own distinct identity
        (shield / lock / key). -->
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5">
+  <section class="panel p-5">
     <div class="flex items-center gap-2 mb-4">
       <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
         <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-shield"/>
@@ -87,7 +87,7 @@
        Security card above (which now uses `icon-shield`
        matching the sidebar). Each card carries its own icon
        identity: shield (Security) / lock (2FA) / key (recovery). -->
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5"
+  <section class="panel p-5"
            x-show="me && me.source === 'local'">
     <div class="flex items-center gap-2 mb-4">
       <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
@@ -101,7 +101,7 @@
        x-text="t('settings.profile.totp.intro')"></p>
 
     <template x-if="totp.loaded && !totp.allowed">
-      <div class="fs-sm text-[var(--text-dim)] bg-[var(--surface-2)] border border-[var(--border)] rounded-md p-3"
+      <div class="fs-sm text-[var(--text-dim)] well p-3"
            x-text="t('settings.profile.totp.disabled_by_admin')"></div>
     </template>
 
@@ -214,7 +214,7 @@
        credentials sit ALONGSIDE TOTP — either method satisfies
        the 2FA gate. Both stay in the Security section so the
        operator has one place to manage second factors. -->
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5"
+  <section class="panel p-5"
            x-show="me && me.source === 'local'">
     <div class="flex items-center gap-2 mb-3">
       <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
@@ -226,12 +226,12 @@
        x-text="t('settings.profile.passkeys.subtitle')"></p>
 
     <template x-if="passkeys.loaded && !passkeys.supported">
-      <div class="fs-sm text-[var(--text-dim)] bg-[var(--surface-2)] border border-[var(--border)] rounded-md p-3"
+      <div class="fs-sm text-[var(--text-dim)] well p-3"
            x-text="t('settings.profile.passkeys.server_unsupported')"></div>
     </template>
 
     <template x-if="passkeys.loaded && passkeys.supported && !passkeyBrowserSupported()">
-      <div class="fs-sm text-[var(--text-dim)] bg-[var(--surface-2)] border border-[var(--border)] rounded-md p-3"
+      <div class="fs-sm text-[var(--text-dim)] well p-3"
            x-text="t('settings.profile.passkeys.browser_unsupported')"></div>
     </template>
 
@@ -318,7 +318,7 @@
   </section>
 
   <!-- Authentik users get a passive note in lieu of the TOTP card. -->
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5"
+  <section class="panel p-5"
            x-show="me && me.source === 'authentik'">
     <div class="flex items-center gap-2 mb-2">
       <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">

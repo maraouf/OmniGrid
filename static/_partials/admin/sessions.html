@@ -1,6 +1,6 @@
 <!--suppress HtmlUnknownAttribute -->
 <div x-show="adminTab==='sessions'" class="space-y-4">
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md overflow-hidden">
+  <section class="panel overflow-hidden">
     <div class="p-5 border-b border-[var(--border)] flex justify-between items-center">
       <div>
         <div class="flex items-center gap-2 mb-2">
@@ -28,36 +28,36 @@
     </div>
     <div class="overflow-x-auto scrollbar" x-show="sessionsLoaded">
       <table class="w-full fs-sm">
-        <thead class="bg-[var(--surface-2)] fs-2xs uppercase tracking-wider text-[var(--text-faint)]">
+        <thead class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)]">
         <tr>
           <th class="text-start px-4 py-2" :aria-sort="_sortAria('username', sessionsSort.col, sessionsSort.dir)">
-            <button type="button" @click="_sortToggle(sessionsSort, 'username')" class="uppercase tracking-wider hover:text-[var(--text)]">
+            <button type="button" @click="_sortToggle(sessionsSort, 'username')" class="hover:text-[var(--text)]">
               <span x-text="t('columns.user')"></span><span x-text="_sortIndicator('username', sessionsSort.col, sessionsSort.dir)"></span>
             </button>
           </th>
           <th class="text-start px-4 py-2" :aria-sort="_sortAria('auth_method', sessionsSort.col, sessionsSort.dir)">
-            <button type="button" @click="_sortToggle(sessionsSort, 'auth_method')" class="uppercase tracking-wider hover:text-[var(--text)]">
+            <button type="button" @click="_sortToggle(sessionsSort, 'auth_method')" class="hover:text-[var(--text)]">
               <span x-text="t('admin.sessions.method_label')"></span><span x-text="_sortIndicator('auth_method', sessionsSort.col, sessionsSort.dir)"></span>
             </button>
           </th>
           <th class="text-start px-4 py-2" :aria-sort="_sortAria('ip', sessionsSort.col, sessionsSort.dir)">
-            <button type="button" @click="_sortToggle(sessionsSort, 'ip')" class="uppercase tracking-wider hover:text-[var(--text)]">
+            <button type="button" @click="_sortToggle(sessionsSort, 'ip')" class="hover:text-[var(--text)]">
               <span x-text="t('columns.ip')"></span><span x-text="_sortIndicator('ip', sessionsSort.col, sessionsSort.dir)"></span>
             </button>
           </th>
           <th class="text-start px-4 py-2" x-text="t('columns.user_agent')"></th>
           <th class="text-start px-4 py-2" :aria-sort="_sortAria('created_at', sessionsSort.col, sessionsSort.dir)">
-            <button type="button" @click="_sortToggle(sessionsSort, 'created_at')" class="uppercase tracking-wider hover:text-[var(--text)]">
+            <button type="button" @click="_sortToggle(sessionsSort, 'created_at')" class="hover:text-[var(--text)]">
               <span x-text="t('admin.sessions.login_at_label')"></span><span x-text="_sortIndicator('created_at', sessionsSort.col, sessionsSort.dir)"></span>
             </button>
           </th>
           <th class="text-start px-4 py-2" :aria-sort="_sortAria('last_seen', sessionsSort.col, sessionsSort.dir)">
-            <button type="button" @click="_sortToggle(sessionsSort, 'last_seen')" class="uppercase tracking-wider hover:text-[var(--text)]">
+            <button type="button" @click="_sortToggle(sessionsSort, 'last_seen')" class="hover:text-[var(--text)]">
               <span x-text="t('columns.last_seen')"></span><span x-text="_sortIndicator('last_seen', sessionsSort.col, sessionsSort.dir)"></span>
             </button>
           </th>
           <th class="text-start px-4 py-2" :aria-sort="_sortAria('expires_at', sessionsSort.col, sessionsSort.dir)">
-            <button type="button" @click="_sortToggle(sessionsSort, 'expires_at')" class="uppercase tracking-wider hover:text-[var(--text)]">
+            <button type="button" @click="_sortToggle(sessionsSort, 'expires_at')" class="hover:text-[var(--text)]">
               <span x-text="t('columns.expires')"></span><span x-text="_sortIndicator('expires_at', sessionsSort.col, sessionsSort.dir)"></span>
             </button>
           </th>

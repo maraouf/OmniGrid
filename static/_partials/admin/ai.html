@@ -3,7 +3,7 @@
   <!-- Top section — master toggle + active provider selector +
        Save button. Stage 1 ships configuration only; the actual
        AI call wrapper + per-provider rate cards land in stage 2+. -->
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5">
+  <section class="panel p-5">
     <div class="flex items-start justify-between gap-3">
       <div>
         <div class="flex items-center gap-2 mb-2">
@@ -77,7 +77,7 @@
            where "Auto-retry on transient overload" implicitly
            headed everything beneath it even though it only
            described the retry knobs. -->
-      <details x-show="isAdmin()" class="bg-[var(--surface-2)] border border-[var(--border)] rounded-md p-3 mt-2">
+      <details x-show="isAdmin()" class="well p-3 mt-2">
         <summary class="cursor-pointer fs-sm font-medium select-none flex items-center gap-2">
           <svg width="12" height="12" class="transition-transform" aria-hidden="true">
             <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-right"/>
@@ -544,8 +544,7 @@
           <div class="flex flex-col gap-1.5">
             <template x-for="name in aiProviderNames" :key="name">
               <div class="flex items-center gap-2 fs-xs
-                                bg-[var(--surface-2)] border border-[var(--border)]
-                                rounded-md px-3 py-2">
+                                well px-3 py-2">
                       <span class="mono font-semibold text-[var(--text)]"
                             x-text="aiProviderDisplayName(name)"></span>
                 <!-- Active primary — can't be a fallback target. -->
@@ -639,7 +638,7 @@
        so screen readers announce the loading state without the
        operator misreading "0%" as authoritative empty data. The
        header also shows a subtle inline spinner while loading. -->
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5"
+  <section class="panel p-5"
            :aria-busy="aiDashboardLoading ? 'true' : 'false'">
     <div class="flex items-center justify-between flex-wrap gap-2 mb-3">
       <div class="flex items-center gap-2">
@@ -734,7 +733,7 @@
     <!-- Per-provider breakdown — token + cost + jobs split by
          provider with model rollups inline. Read-only. -->
     <div class="mt-4 border-t border-[var(--border)] pt-3">
-      <div class="fs-xs uppercase tracking-wider text-[var(--text-faint)] mb-2 font-semibold"
+      <div class="fs-xs text-[var(--text-faint)] mb-2 font-semibold"
            x-text="t('admin.ai.by_provider_heading')"></div>
       <div x-show="!aiDashboard || aiDashboard.providers.length === 0"
            class="fs-xs text-[var(--text-faint)] italic"
@@ -836,7 +835,7 @@
        can swap an active provider at any time without losing
        stored credentials. API key uses the keep-current-if-blank
        contract — empty input keeps the existing value. -->
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5">
+  <section class="panel p-5">
     <div class="flex items-center gap-2 mb-3">
       <svg width="14" height="14" aria-hidden="true" class="text-[var(--text-dim)]">
         <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-key"/>
@@ -1015,7 +1014,7 @@
        that are stale / wrong. Memories are injected into the
        palette system prompt on every call so the AI accumulates
        knowledge over time. -->
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5 space-y-3">
+  <section class="panel p-5 space-y-3">
     <div class="flex items-center gap-2 mb-1">
       <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
         <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-tag"/>
@@ -1043,7 +1042,7 @@
     <ul x-show="aiMemories && aiMemories.length > 0"
         class="space-y-2">
       <template x-for="m in (aiMemories || [])" :key="m.id">
-        <li class="flex items-start gap-2 p-2 rounded border border-[var(--border)] bg-[var(--surface-2)]"
+        <li class="flex items-start gap-2 p-2 well"
             :aria-label="t('ai_memory.list_item_label', { source: t('ai_memory.source_' + (m.source || 'ai')) || (m.source || 'ai'), actor: m.actor || t('ai_memory.unknown_actor'), time: aiFormatTime(m.ts) })">
                 <span class="chip pill-info fs-3xs uppercase shrink-0"
                       x-text="t('ai_memory.source_' + (m.source || 'ai'))"></span>
@@ -1078,7 +1077,7 @@
   <div x-show="aiModalKey" class="fixed inset-0 z-50 fade-in" x-cloak>
     <div @click="closeAiModal()" class="absolute inset-0 backdrop-strong"></div>
     <div class="relative flex items-center justify-center p-4 w-full h-full overflow-auto scrollbar">
-      <div class="bg-[var(--surface-2)] border border-[var(--border)] rounded-md max-w-3xl w-full flex flex-col overflow-hidden shadow-xl"
+      <div class="well max-w-3xl w-full flex flex-col overflow-hidden shadow-xl"
            style="max-height: 80vh;"
            role="dialog" aria-modal="true"
            :aria-label="aiModalTitle()"
@@ -1130,7 +1129,7 @@
                  x-text="t('admin.ai.modal.empty_jobs')"></div>
             <table x-show="aiJobsLoaded && aiJobs && aiJobs.jobs.length > 0" class="w-full fs-xs mono">
               <thead>
-              <tr class="fs-3xs uppercase tracking-wider text-[var(--text-faint)] text-start">
+              <tr class="fs-3xs text-[var(--text-faint)] text-start">
                 <!-- Sortable headers — buttons (not spans) so
                      keyboard users can Tab into them and Enter
                      to sort. `aiSortBy(col)` toggles asc/desc
@@ -1146,43 +1145,43 @@
                      still owns the click + visual indicator. -->
                 <th class="text-start py-1.5"
                     :aria-sort="_sortAria('ts', aiModalSortCol, aiModalSortDir)">
-                  <button type="button" @click="aiSortBy('ts')" class="uppercase tracking-wider hover:text-[var(--text)]">
+                  <button type="button" @click="aiSortBy('ts')" class="hover:text-[var(--text)]">
                     <span x-text="t('admin.ai.modal.col_when')"></span><span x-text="aiSortIndicator('ts')"></span>
                   </button>
                 </th>
                 <th class="text-start py-1.5"
                     :aria-sort="_sortAria('provider', aiModalSortCol, aiModalSortDir)">
-                  <button type="button" @click="aiSortBy('provider')" class="uppercase tracking-wider hover:text-[var(--text)]">
+                  <button type="button" @click="aiSortBy('provider')" class="hover:text-[var(--text)]">
                     <span x-text="t('admin.ai.modal.col_provider')"></span><span x-text="aiSortIndicator('provider')"></span>
                   </button>
                 </th>
                 <th class="text-start py-1.5"
                     :aria-sort="_sortAria('model', aiModalSortCol, aiModalSortDir)">
-                  <button type="button" @click="aiSortBy('model')" class="uppercase tracking-wider hover:text-[var(--text)]">
+                  <button type="button" @click="aiSortBy('model')" class="hover:text-[var(--text)]">
                     <span x-text="t('admin.ai.modal.col_model')"></span><span x-text="aiSortIndicator('model')"></span>
                   </button>
                 </th>
                 <th class="text-start py-1.5"
                     :aria-sort="_sortAria('status', aiModalSortCol, aiModalSortDir)">
-                  <button type="button" @click="aiSortBy('status')" class="uppercase tracking-wider hover:text-[var(--text)]">
+                  <button type="button" @click="aiSortBy('status')" class="hover:text-[var(--text)]">
                     <span x-text="t('admin.ai.modal.col_status')"></span><span x-text="aiSortIndicator('status')"></span>
                   </button>
                 </th>
                 <th class="text-end py-1.5"
                     :aria-sort="_sortAria('total_tokens', aiModalSortCol, aiModalSortDir)">
-                  <button type="button" @click="aiSortBy('total_tokens')" class="uppercase tracking-wider hover:text-[var(--text)]">
+                  <button type="button" @click="aiSortBy('total_tokens')" class="hover:text-[var(--text)]">
                     <span x-text="t('admin.ai.modal.col_tokens')"></span><span x-text="aiSortIndicator('total_tokens')"></span>
                   </button>
                 </th>
                 <th class="text-end py-1.5"
                     :aria-sort="_sortAria('cost_usd', aiModalSortCol, aiModalSortDir)">
-                  <button type="button" @click="aiSortBy('cost_usd')" class="uppercase tracking-wider hover:text-[var(--text)]">
+                  <button type="button" @click="aiSortBy('cost_usd')" class="hover:text-[var(--text)]">
                     <span x-text="t('admin.ai.modal.col_cost')"></span><span x-text="aiSortIndicator('cost_usd')"></span>
                   </button>
                 </th>
                 <th class="text-end py-1.5"
                     :aria-sort="_sortAria('response_time_ms', aiModalSortCol, aiModalSortDir)">
-                  <button type="button" @click="aiSortBy('response_time_ms')" class="uppercase tracking-wider hover:text-[var(--text)]">
+                  <button type="button" @click="aiSortBy('response_time_ms')" class="hover:text-[var(--text)]">
                     <span x-text="t('admin.ai.modal.col_response')"></span><span x-text="aiSortIndicator('response_time_ms')"></span>
                   </button>
                 </th>
@@ -1243,7 +1242,7 @@
                  x-text="t('admin.ai.modal.empty_trend')"></div>
             <table x-show="aiDashboardLoaded && aiDashboard && aiDashboard.trend.length > 0" class="w-full fs-xs mono">
               <thead>
-              <tr class="fs-3xs uppercase tracking-wider text-[var(--text-faint)]">
+              <tr class="fs-3xs text-[var(--text-faint)]">
                 <!-- Sortable headers — same shape as the JOBS
                      table above. Trend rows are bucketed by
                      hour from /api/admin/ai/dashboard, so
@@ -1253,37 +1252,37 @@
                      the row dict's actual fields. -->
                 <th class="text-start py-1.5"
                     :aria-sort="_sortAria('ts', aiModalSortCol, aiModalSortDir)">
-                  <button type="button" @click="aiSortBy('ts')" class="uppercase tracking-wider hover:text-[var(--text)]">
+                  <button type="button" @click="aiSortBy('ts')" class="hover:text-[var(--text)]">
                     <span x-text="t('admin.ai.modal.col_when')"></span><span x-text="aiSortIndicator('ts')"></span>
                   </button>
                 </th>
                 <th class="text-end py-1.5"
                     :aria-sort="_sortAria('jobs', aiModalSortCol, aiModalSortDir)">
-                  <button type="button" @click="aiSortBy('jobs')" class="uppercase tracking-wider hover:text-[var(--text)]">
+                  <button type="button" @click="aiSortBy('jobs')" class="hover:text-[var(--text)]">
                     <span x-text="t('admin.ai.modal.col_jobs')"></span><span x-text="aiSortIndicator('jobs')"></span>
                   </button>
                 </th>
                 <th class="text-end py-1.5"
                     :aria-sort="_sortAria('pass_rate', aiModalSortCol, aiModalSortDir)">
-                  <button type="button" @click="aiSortBy('pass_rate')" class="uppercase tracking-wider hover:text-[var(--text)]">
+                  <button type="button" @click="aiSortBy('pass_rate')" class="hover:text-[var(--text)]">
                     <span x-text="t('admin.ai.modal.col_pass_rate')"></span><span x-text="aiSortIndicator('pass_rate')"></span>
                   </button>
                 </th>
                 <th class="text-end py-1.5"
                     :aria-sort="_sortAria('total_tokens', aiModalSortCol, aiModalSortDir)">
-                  <button type="button" @click="aiSortBy('total_tokens')" class="uppercase tracking-wider hover:text-[var(--text)]">
+                  <button type="button" @click="aiSortBy('total_tokens')" class="hover:text-[var(--text)]">
                     <span x-text="t('admin.ai.modal.col_tokens')"></span><span x-text="aiSortIndicator('total_tokens')"></span>
                   </button>
                 </th>
                 <th class="text-end py-1.5"
                     :aria-sort="_sortAria('total_cost_usd', aiModalSortCol, aiModalSortDir)">
-                  <button type="button" @click="aiSortBy('total_cost_usd')" class="uppercase tracking-wider hover:text-[var(--text)]">
+                  <button type="button" @click="aiSortBy('total_cost_usd')" class="hover:text-[var(--text)]">
                     <span x-text="t('admin.ai.modal.col_cost')"></span><span x-text="aiSortIndicator('total_cost_usd')"></span>
                   </button>
                 </th>
                 <th class="text-end py-1.5"
                     :aria-sort="_sortAria('avg_accuracy_score', aiModalSortCol, aiModalSortDir)">
-                  <button type="button" @click="aiSortBy('avg_accuracy_score')" class="uppercase tracking-wider hover:text-[var(--text)]">
+                  <button type="button" @click="aiSortBy('avg_accuracy_score')" class="hover:text-[var(--text)]">
                     <span x-text="t('admin.ai.modal.col_accuracy')"></span><span x-text="aiSortIndicator('avg_accuracy_score')"></span>
                   </button>
                 </th>

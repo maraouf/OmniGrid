@@ -94,8 +94,7 @@ export default {
       // Beszel / NE / Pulse / Webmin main history.
       const drawerKey = this.hostHistoryKey(host);
       if (drawerKey
-        && (host.beszel_id || host.ne_url
-          || host.pulse_name || host.webmin_name)) {
+        && this.hostHasHistory(host)) {
         const cached = this.hostHistory[drawerKey];
         if (seriesLenOf(cached, 'series') < 2 || isStaleEntry(cached)) {
           this.loadHostHistory(host.beszel_id || '', host.id);
@@ -278,7 +277,7 @@ export default {
       clearInterval(this._drawerHistoryTimer);
       this._drawerHistoryTimer = null;
     }
-    const hasHistory = host.beszel_id || host.ne_url;
+    const hasHistory = host.beszel_id || host.beszel_name || host.ne_url;
     const live = this.refreshInterval === -1;
     const off = this.refreshInterval === 0;
     // NE-only hosts in Live mode rely entirely on push.
@@ -816,6 +815,18 @@ export default {
     return h.beszel_id || h.id || '';
   },
 
+  // Does this host have CPU / memory / disk history to load and draw?
+  // The Beszel id is only on the row while the agent reports, so the
+  // configured name counts too: the stored readings are still there.
+  // Where SNMP charts stand in for a silent agent, they stay.
+  hostHasHistory(h) {
+    if (!h) {
+      return false;
+    }
+    return !!(h.beszel_id || h.ne_url || h.pulse_name || h.webmin_name
+      || (h.beszel_name && !this.hostHasSnmpCharts(h)));
+  },
+
   // separate key namespace for the ping-latency drawer chart.
   // Stored as a sibling slot in `hostHistory` so the existing chart
   // helpers (`hostChart` / `hostChartMax` / `hostMetricStats`) work
@@ -910,7 +921,7 @@ export default {
     try {
       const tasks = [];
       // Reload the open drawer host's history.
-      if (this.drawerHost && (this.drawerHost.beszel_id || this.drawerHost.ne_url || this.drawerHost.pulse_name || this.drawerHost.webmin_name)) {
+      if (this.drawerHost && this.hostHasHistory(this.drawerHost)) {
         tasks.push(this.loadHostHistory(this.drawerHost.beszel_id || '', this.drawerHost.id));
       }
       // Ping chart shares the same range picker. When the operator
@@ -964,7 +975,7 @@ export default {
       // user clicks it from).
       for (const name of (this.hostsExpanded || [])) {
         const host = (this.hosts || []).find(h => h.host === name);
-        if (host && (host.beszel_id || host.ne_url || host.pulse_name || host.webmin_name)) {
+        if (host && this.hostHasHistory(host)) {
           tasks.push(this.loadHostHistory(host.beszel_id || '', host.id));
         }
       }

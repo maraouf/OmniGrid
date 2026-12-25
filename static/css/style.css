@@ -109,10 +109,16 @@
 :root[data-theme="dark"] {
   /* Surfaces */
   --bg: #070b13;
-  --surface: #0d1420;
-  --surface-2: #131c2b;
-  --surface-3: #1b2538;
-  --border: #1e293b;
+  --surface: #0f1725;
+  --surface-2: #172133;
+  --surface-3: #202c42;
+  /* A hairline, see-through so it is as faint on every surface. Areas are told
+     apart by their surface and shadow first, by a line only where rows meet. */
+  --border: rgb(148, 163, 184, .13);
+  --seg-active: var(--surface-3);
+  --shadow-card: 0 0 0 1px var(--border), 0 1px 2px rgb(0, 0, 0, .3), 0 8px 24px -12px rgb(0, 0, 0, .5);
+  --shadow-raised: 0 1px 2px rgb(0, 0, 0, .4), 0 1px 1px rgb(0, 0, 0, .2);
+  --shadow-float: 0 0 0 1px var(--border), 0 4px 12px rgb(0, 0, 0, .3), 0 24px 48px -12px rgb(0, 0, 0, .6);
   /* Dedicated chart-gridline tone — slightly brighter than --border
        (which sits well against dark surface but renders too faint
        against light surface in light-theme charts). Operator-flagged
@@ -140,6 +146,8 @@
   --primary: #3b82f6;
   --primary-hov: #2563eb;
   --primary-soft: rgb(59, 130, 246, .12);
+  /* The accent as text on its own tint. */
+  --primary-text: #60a5fa;
   --success: #22c55e;
   --warning: #f59e0b;
   --danger: #ef4444;
@@ -346,10 +354,13 @@
   --s-6: 16px;
 
   /* Radii */
-  --r-sm: 3px;
-  --r-md: 4px;
-  --r-lg: 6px;
-  --r-xl: 10px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 10px;
+  --r-xl: 14px;
+  /* The markup's `rounded*` utilities follow the same scale. */
+  --radius-sm: var(--r-sm);
+  --radius-md: var(--r-lg);
   /* LOW-CSS — pill / capsule radius. Repeated as a 999px literal in
      * 7+ sites (filter chips, log severity pills, source pills, etc.).
      * Single token consolidates the convention; theme/density tweaks
@@ -520,7 +531,7 @@
      heights a card / widget / bookmark can be; the operator drags the
      bottom-edge handle to switch. Theme-agnostic. */
   --apps-card-h-short: 150px;
-  --apps-card-h-tall: 300px;
+  --apps-card-h-tall: 312px;
 }
 
 :root[data-theme="light"] {
@@ -528,7 +539,11 @@
   --surface: #ffffff;
   --surface-2: #f1f5f9;
   --surface-3: #e2e8f0;
-  --border: #e2e8f0;
+  --border: rgb(15, 23, 42, .08);
+  --seg-active: var(--surface);
+  --shadow-card: 0 0 0 1px rgb(15, 23, 42, .04), 0 1px 2px rgb(15, 23, 42, .05), 0 8px 24px -12px rgb(15, 23, 42, .12);
+  --shadow-raised: 0 1px 2px rgb(15, 23, 42, .12), 0 0 0 1px rgb(15, 23, 42, .04);
+  --shadow-float: 0 0 0 1px rgb(15, 23, 42, .05), 0 4px 12px rgb(15, 23, 42, .08), 0 24px 48px -12px rgb(15, 23, 42, .25);
   /* Light-theme chart gridline — distinctly darker than --border
        so SVG gridlines (stroke-width 0.5) actually read against
        the white-ish chart background. slate-400 sits between
@@ -549,6 +564,7 @@
   --primary: #2563eb;
   --primary-hov: #1d4ed8;
   --primary-soft: rgb(37, 99, 235, .08);
+  --primary-text: #1d4ed8;
   --success: #16a34a;
   --warning: #d97706;
   /* The same two as TEXT, dark enough to read on white. */
@@ -723,7 +739,7 @@
      heights a card / widget / bookmark can be; the operator drags the
      bottom-edge handle to switch. Theme-agnostic. */
   --apps-card-h-short: 150px;
-  --apps-card-h-tall: 300px;
+  --apps-card-h-tall: 312px;
 }
 
 /* ---------------------------------------------------------------------------
@@ -1031,6 +1047,11 @@ input[type="search"] {
   padding-inline-start: 36px;
 }
 
+/* Unticked boxes were white squares on the dark theme. */
+:root[data-theme="dark"] :is(input[type="checkbox"], input[type="radio"]) {
+  color-scheme: dark;
+}
+
 /* Calendar-picker + number-stepper icons: inherit currentColor so they
    tint to the text colour of whichever theme is active, instead of the
    hardcoded black that renders as a ghost icon on dark surfaces. */
@@ -1087,6 +1108,48 @@ button:disabled {
   cursor: not-allowed;
 }
 
+/* The three kinds of area. `panel` is a card or table on the page, `panel--float`
+   anything that lies over it (dialogs, menus), `well` a quieter block inside a
+   panel. None has an outline: a box in a box in a box is what made pages heavy. */
+.panel {
+  background: var(--surface);
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-card);
+}
+
+.panel--float {
+  box-shadow: var(--shadow-float);
+}
+
+.well {
+  background: var(--surface-2);
+  border-radius: var(--r-lg);
+}
+
+/* A strip of choices or related actions; the current choice is raised. */
+.seg {
+  display: flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: var(--r-lg);
+  background: var(--surface-2);
+}
+
+.seg > button {
+  border-radius: var(--r-sm);
+}
+
+/* A field inside a well needs the other surface to be seen. */
+.well :is(select, textarea, input:not([type="checkbox"], [type="radio"], [type="color"], [type="range"])) {
+  background: var(--surface);
+}
+
+.seg > button[aria-pressed="true"],
+.seg > button[aria-checked="true"] {
+  background: var(--seg-active);
+  box-shadow: var(--shadow-raised);
+}
+
 .btn {
   padding: var(--s-3) var(--s-5);
   border-radius: var(--r-lg);
@@ -1095,7 +1158,7 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   gap: var(--s-3);
-  transition: all .15s;
+  transition: background-color .15s, border-color .15s, color .15s, box-shadow .15s, filter .15s;
   white-space: nowrap;
   border: 1px solid transparent;
   cursor: pointer;
@@ -1157,7 +1220,7 @@ button:disabled {
 .btn-soft {
   background: var(--surface-2);
   color: var(--text);
-  border-color: var(--border);
+  border-color: transparent;
 }
 
 .btn-soft:hover {
@@ -1435,7 +1498,7 @@ button:disabled {
   margin-top: var(--s-2);
   padding: var(--s-3) var(--s-4);
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
 }
 
@@ -1550,60 +1613,52 @@ button:disabled {
    Pills (inline status badges)
    --------------------------------------------------------------------------- */
 .pill {
-  padding: var(--s-1) 7px;
-  border-radius: var(--r-md);
-  font-size: var(--fs-2xs);
-  font-weight: 600;
-  letter-spacing: .04em;
-  text-transform: uppercase;
+  padding: var(--s-1) var(--s-4);
+  border-radius: var(--r-pill);
+  font-size: var(--fs-xs);
+  font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: var(--s-2);
   line-height: 1.5;
-  border: 1px solid;
+  /* The tint is enough. High-contrast mode draws this line, and needs it. */
+  border: 1px solid transparent;
   white-space: nowrap;
 }
 
 .pill-update {
   background: var(--pill-update-bg);
   color: var(--pill-update-fg);
-  border-color: var(--pill-update-br);
 }
 
 .pill-ok {
   background: var(--pill-ok-bg);
   color: var(--pill-ok-fg);
-  border-color: var(--pill-ok-br);
 }
 
 .pill-error {
   background: var(--pill-error-bg);
   color: var(--pill-error-fg);
-  border-color: var(--pill-error-br);
 }
 
 .pill-unknown {
   background: var(--pill-unknown-bg);
   color: var(--pill-unknown-fg);
-  border-color: var(--pill-unknown-br);
 }
 
 .pill-ignored {
   background: var(--pill-ignored-bg);
   color: var(--pill-ignored-fg);
-  border-color: var(--pill-ignored-br);
 }
 
 .pill-healthy {
   background: var(--pill-healthy-bg);
   color: var(--pill-healthy-fg);
-  border-color: var(--pill-healthy-br);
 }
 
 .pill-degraded {
   background: var(--pill-degraded-bg);
   color: var(--pill-degraded-fg);
-  border-color: var(--pill-degraded-br);
 }
 
 /* "Info" pill — used by the host-row provider chip for Pulse so its
@@ -1612,13 +1667,11 @@ button:disabled {
 .pill-info {
   background: color-mix(in srgb, var(--info) 10%, transparent);
   color: var(--info);
-  border-color: color-mix(in srgb, var(--info) 30%, transparent);
 }
 
 .pill-offline {
   background: var(--pill-offline-bg);
   color: var(--pill-offline-fg);
-  border-color: var(--pill-offline-br);
 }
 
 /* Semantic alias variants for status / role pills used across Admin
@@ -1630,25 +1683,21 @@ button:disabled {
 .pill-success {
   background: var(--pill-ok-bg);
   color: var(--pill-ok-fg);
-  border-color: var(--pill-ok-br);
 }
 
 .pill-warning {
   background: var(--pill-update-bg);
   color: var(--pill-update-fg);
-  border-color: var(--pill-update-br);
 }
 
 .pill-muted {
   background: var(--pill-ignored-bg);
   color: var(--pill-ignored-fg);
-  border-color: var(--pill-ignored-br);
 }
 
 .pill-primary {
   background: color-mix(in srgb, var(--primary) 12%, transparent);
   color: var(--primary);
-  border-color: color-mix(in srgb, var(--primary) 30%, transparent);
 }
 
 /* ---------------------------------------------------------------------------
@@ -1707,10 +1756,10 @@ button:disabled {
 .chip {
   background: var(--surface-2);
   padding: var(--s-1) var(--s-3);
-  border-radius: var(--r-md);
+  border-radius: var(--r-sm);
   font-size: var(--fs-xs);
   color: var(--text-dim);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   /* chips are single-line compact tokens. Without these two
      * rules the browser wraps multi-word chip content (e.g. the
      * History view's `gather refresh` op_type chip after the
@@ -1743,25 +1792,21 @@ button:disabled {
 .chip.pill-ok {
   background: var(--pill-ok-bg);
   color: var(--pill-ok-fg);
-  border-color: var(--pill-ok-br);
 }
 
 .chip.pill-update {
   background: var(--pill-update-bg);
   color: var(--pill-update-fg);
-  border-color: var(--pill-update-br);
 }
 
 .chip.pill-error {
   background: var(--pill-error-bg);
   color: var(--pill-error-fg);
-  border-color: var(--pill-error-br);
 }
 
 .chip.pill-info {
   background: color-mix(in srgb, var(--info) 14%, transparent);
   color: var(--info);
-  border-color: color-mix(in srgb, var(--info) 30%, transparent);
 }
 
 /* `.pill-warning` exists as a standalone pill rule but the `.chip.*`
@@ -1774,19 +1819,16 @@ button:disabled {
 .chip.pill-warning {
   background: var(--pill-update-bg);
   color: var(--pill-update-fg);
-  border-color: var(--pill-update-br);
 }
 
 .chip.pill-degraded {
   background: var(--pill-degraded-bg);
   color: var(--pill-degraded-fg);
-  border-color: var(--pill-degraded-br);
 }
 
 .chip.pill-offline {
   background: var(--pill-offline-bg);
   color: var(--pill-offline-fg);
-  border-color: var(--pill-offline-br);
 }
 
 /* Note: UDP-protocol marker for port-scan chips was tried as a
@@ -1813,7 +1855,6 @@ button:disabled {
 .chip.pill-custom {
   background: var(--chip-bg);
   color: var(--chip-fg);
-  border-color: var(--chip-br);
 }
 
 /* `.chip-active` highlights a chip as the currently-selected filter
@@ -1880,26 +1921,21 @@ button.chip:hover {
  * stat-bar colour cues (same green / amber / red the bars use).
  * --------------------------------------------------------------- */
 .health-chip {
-  font-weight: 700;
-  border-width: 1px;
-  border-style: solid;
+  font-weight: 600;
 }
 
 .health-chip-ok {
   background: color-mix(in srgb, var(--success) 14%, transparent);
-  border-color: color-mix(in srgb, var(--success) 50%, var(--border));
   color: var(--success);
 }
 
 .health-chip-warn {
   background: color-mix(in srgb, var(--warning) 18%, transparent);
-  border-color: color-mix(in srgb, var(--warning) 60%, var(--border));
   color: var(--warning);
 }
 
 .health-chip-bad {
   background: color-mix(in srgb, var(--danger) 18%, transparent);
-  border-color: color-mix(in srgb, var(--danger) 60%, var(--border));
   color: var(--danger);
 }
 
@@ -1919,10 +1955,10 @@ button.health-chip:hover {
  * label + score + detail with a tiny inline progress bar. */
 .health-breakdown-popover {
   background: var(--surface-2);
-  border: 1px solid var(--border);
   border-radius: var(--r-md);
   padding: var(--s-3) var(--s-4);
   margin-bottom: var(--s-4);
+  box-shadow: var(--shadow-float);
 }
 
 .health-breakdown-popover .axis-row {
@@ -2041,9 +2077,9 @@ button.health-chip:hover {
   border-radius: var(--r-pill);
   font-size: var(--fs-sm);
   font-weight: 500;
-  transition: all .15s;
+  transition: background-color .15s, color .15s;
   cursor: pointer;
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   background: transparent;
   color: var(--text-dim);
   white-space: nowrap;
@@ -2055,9 +2091,8 @@ button.health-chip:hover {
 }
 
 .filter-chip.active {
-  background: var(--surface-3);
-  color: var(--text);
-  border-color: var(--border-bright);
+  background: var(--primary-soft);
+  color: var(--primary-text);
 }
 
 .filter-chip .count {
@@ -2068,7 +2103,7 @@ button.health-chip:hover {
 }
 
 .filter-chip.active .count {
-  color: var(--text-dim);
+  color: inherit;
 }
 
 /* ---------------------------------------------------------------------------
@@ -2256,7 +2291,7 @@ details summary::-webkit-details-marker {
   /* Reset native <button> chrome — the tile rows are <button> so
      * keyboard activation works without ARIA-mismatch noise. */
   appearance: none;
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   background: var(--surface-2);
   border-radius: var(--r-md);
   padding: var(--s-3) var(--s-4);
@@ -2284,8 +2319,6 @@ details summary::-webkit-details-marker {
 .ai-tile-label {
   font-size: var(--fs-2xs);
   color: var(--text-faint);
-  text-transform: uppercase;
-  letter-spacing: 0.4px;
 }
 
 .ai-tile-value {
@@ -2312,7 +2345,7 @@ details summary::-webkit-details-marker {
   flex-direction: column;
   gap: var(--s-1);
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-sm);
   padding: var(--s-2) var(--s-3);
 }
@@ -2381,7 +2414,7 @@ details summary::-webkit-details-marker {
 
 .ai-provider-card {
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   padding: var(--s-3) var(--s-4);
 }
@@ -2406,8 +2439,6 @@ details summary::-webkit-details-marker {
 .ai-resp-label {
   font-size: var(--fs-3xs);
   color: var(--text-faint);
-  text-transform: uppercase;
-  letter-spacing: 0.6px;
   font-weight: 600;
   margin-bottom: var(--s-2);
   display: flex;
@@ -2436,7 +2467,7 @@ details summary::-webkit-details-marker {
   font-size: var(--fs-sm);
   color: var(--text-dim);
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-inline-start: 3px solid var(--primary);
   border-radius: var(--r-md);
   padding: var(--s-3) var(--s-4);
@@ -2529,7 +2560,7 @@ details summary::-webkit-details-marker {
   gap: var(--s-2);
   padding: var(--s-1) var(--s-4);
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: 999px;
   color: var(--text-dim);
 }
@@ -2595,7 +2626,7 @@ details summary::-webkit-details-marker {
   position: relative;
   margin: var(--s-2) 0;
   background: var(--surface-3);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   overflow: hidden;
 }
@@ -2635,7 +2666,7 @@ details summary::-webkit-details-marker {
   top: var(--s-1);
   inset-inline-end: var(--s-1);
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-sm);
   padding: var(--s-2);
   cursor: pointer;
@@ -2687,7 +2718,7 @@ details summary::-webkit-details-marker {
 
 .ai-resp-chart {
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   padding: var(--s-3) var(--s-4);
   display: flex;
@@ -2726,8 +2757,6 @@ details summary::-webkit-details-marker {
 
 .ai-resp-chart-confidence {
   font-size: var(--fs-2xs);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
   padding: 2px var(--s-2);
   border-radius: var(--r-pill);
   border: 1px solid var(--border);
@@ -2755,8 +2784,6 @@ details summary::-webkit-details-marker {
   border-radius: var(--r-sm);
   padding: 0 var(--s-2);
   line-height: 1.4;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
 }
 
 .ai-resp-chart-confidence--high {
@@ -2915,9 +2942,7 @@ details summary::-webkit-details-marker {
 }
 
 .cmdpal-bulk-verb {
-  text-transform: uppercase;
   font-weight: 700;
-  letter-spacing: 0.6px;
   font-size: var(--fs-3xs);
   padding: var(--s-1) var(--s-3);
   border-radius: 999px;
@@ -2940,7 +2965,7 @@ details summary::-webkit-details-marker {
   gap: var(--s-2);
   padding: var(--s-1) var(--s-3);
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: 999px;
   font-size: var(--fs-2xs);
   color: var(--text-dim);
@@ -3081,9 +3106,8 @@ details summary::-webkit-details-marker {
   height: 16px;
   min-width: 70px;
   background: var(--surface-3);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-pill);
   overflow: hidden;
-  border: 1px solid var(--border);
 }
 
 /* Inline 1h-trend sparkline OVERLAID on the host-row stat-bar (not
@@ -3371,7 +3395,7 @@ details summary::-webkit-details-marker {
   width: 100%;
   height: 96px;
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-sm);
   padding: var(--s-1) 0;
   overflow: hidden;
@@ -3460,9 +3484,9 @@ details summary::-webkit-details-marker {
    -------------------------------------------------------------------------- */
 .metric-card {
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  padding: var(--s-3) var(--s-4);
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-card);
+  padding: var(--s-5);
   display: flex;
   flex-direction: column;
   gap: var(--s-2);
@@ -3925,7 +3949,7 @@ details summary::-webkit-details-marker {
   gap: var(--s-3);
   padding: 3px 9px;
   border-radius: var(--r-pill);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   background: var(--surface-2);
   color: var(--text-dim);
   font-size: var(--fs-xs);
@@ -3977,7 +4001,7 @@ details summary::-webkit-details-marker {
   gap: var(--s-3);
   padding: 3px 9px;
   border-radius: var(--r-sm);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   background: var(--surface-2);
   color: var(--text-dim);
   font-size: var(--fs-2xs);
@@ -4346,7 +4370,7 @@ details summary::-webkit-details-marker {
    footprint at-rest. */
 .notify-category {
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   overflow: hidden;
 }
@@ -4693,7 +4717,6 @@ details summary::-webkit-details-marker {
   z-index: 40;
   background: var(--surface);
   border-inline-end: 1px solid var(--border);
-  box-shadow: var(--ai-shadow-drawer);
   display: flex;
   flex-direction: column;
   transform: translateX(-100%);
@@ -4702,6 +4725,7 @@ details summary::-webkit-details-marker {
 
 .ai-sidebar-drawer.open {
   transform: translateX(0);
+  box-shadow: var(--ai-shadow-drawer);
 }
 
 /* Pin-to-dock mode — sidebar stays visible as a permanent left-edge
@@ -4986,7 +5010,7 @@ body.ai-pinned > .og-app-shell--ai-pinned {
 .ai-bubble-assistant {
   background: var(--surface-2);
   color: var(--text);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-bottom-left-radius: 4px;
 }
 
@@ -5110,7 +5134,7 @@ body.ai-pinned > .og-app-shell--ai-pinned {
   margin-top: var(--s-2);
   padding: var(--s-2);
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
 }
 
@@ -5205,7 +5229,7 @@ body.ai-pinned > .og-app-shell--ai-pinned {
   aspect-ratio: 2 / 3;
   object-fit: cover;
   border-radius: var(--r-sm);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   background: var(--surface-3);
 }
 
@@ -5250,7 +5274,7 @@ body.ai-pinned > .og-app-shell--ai-pinned {
   height: 16px;
   border-radius: 50%;
   object-fit: cover;
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   background: var(--surface-3);
 }
 
@@ -5660,8 +5684,6 @@ body.ai-pinned > .og-app-shell--ai-pinned {
 .ai-slash-header {
   padding: var(--s-3) var(--s-5);
   font-size: var(--fs-3xs);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
   color: var(--text-faint);
   background: var(--surface-2);
   border-bottom: 1px solid var(--border);
@@ -6286,10 +6308,10 @@ body.ai-pinned > .og-app-shell--ai-pinned {
 
 .host-mobile-card {
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--r-lg);
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-card);
   padding: var(--s-5);
-  margin-bottom: var(--s-4);
+  margin-bottom: var(--s-5);
   min-height: var(--touch-target-min);
 }
 
@@ -6387,8 +6409,6 @@ body.ai-pinned > .og-app-shell--ai-pinned {
      * value below felt uncomfortably tight against it. */
   display: block;
   font-size: var(--fs-2xs);
-  letter-spacing: 0.3px;
-  text-transform: uppercase;
   color: var(--text-faint);
   margin-bottom: 2px;
 }
@@ -6552,7 +6572,7 @@ body.ai-pinned > .og-app-shell--ai-pinned {
   overflow-y: auto;
   padding: var(--s-4);
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   font-size: var(--fs-xs);
 }
@@ -6669,10 +6689,9 @@ body.ai-pinned > .og-app-shell--ai-pinned {
   gap: var(--s-3);
   padding: var(--s-3) var(--s-5);
   margin-top: auto;
-  border-top: 1px solid var(--border);
-  background: color-mix(in srgb, var(--surface) 95%, transparent);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  background: color-mix(in srgb, var(--bg) 85%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   color: var(--text-faint);
   font-size: var(--fs-xs);
   letter-spacing: 0.2px;
@@ -6693,7 +6712,7 @@ body.ai-pinned > .og-app-shell--ai-pinned {
   gap: var(--s-2) var(--s-5);
   padding: var(--s-4) var(--s-5);
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   font-size: var(--fs-sm);
   text-align: start;
@@ -6810,7 +6829,7 @@ body.ai-pinned > .og-app-shell--ai-pinned {
   object-fit: contain;
   border-radius: var(--r-lg);
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   padding: 6px;
 }
 
@@ -6859,10 +6878,8 @@ body.ai-pinned > .og-app-shell--ai-pinned {
   z-index: 2;
   background: var(--surface);
   text-align: start;
-  font-size: var(--fs-2xs);
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: .06em;
+  font-size: var(--fs-xs);
+  font-weight: 500;
   color: var(--text-faint);
   padding: var(--s-5);
   border-bottom: 1px solid var(--border);
@@ -6904,6 +6921,10 @@ body.ai-pinned > .og-app-shell--ai-pinned {
   vertical-align: middle;
 }
 
+.ptable tbody:last-child tr:last-child > td {
+  border-bottom: 0;
+}
+
 .ptable td.stat-cell {
   vertical-align: top;
   padding-top: 10px;
@@ -6913,7 +6934,12 @@ body.ai-pinned > .og-app-shell--ai-pinned {
   background: var(--surface-2);
   font-weight: 600;
   cursor: pointer;
-  border-top: 1px solid var(--border);
+
+}
+
+/* The update button and the link beside it stay on one line. */
+.ptable tr.group-row .cell-action {
+  white-space: nowrap;
 }
 
 .ptable tr.group-row:hover td {
@@ -6922,9 +6948,8 @@ body.ai-pinned > .og-app-shell--ai-pinned {
 
 /* Day heading between the rows of the History table. */
 .ptable tr.history-day th {
-  padding: var(--s-2) var(--s-3);
+  padding: var(--s-3) var(--s-5);
   background: var(--surface-2);
-  border-top: 1px solid var(--border);
   font-size: var(--fs-sm);
   font-weight: 600;
   text-align: start;
@@ -7132,7 +7157,7 @@ body.ai-pinned > .og-app-shell--ai-pinned {
 .swal2-popup {
   background: var(--surface) !important;
   color: var(--text) !important;
-  border: 1px solid var(--border);
+  box-shadow: var(--shadow-float) !important;
   border-radius: var(--r-xl) !important;
   font-family: inherit !important;
 }
@@ -7234,7 +7259,7 @@ body.ai-pinned > .og-app-shell--ai-pinned {
 .release-notes-block {
   margin-top: var(--s-4);
   padding: var(--s-3);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   background: var(--surface-2);
   text-align: start;
@@ -7279,7 +7304,7 @@ body.ai-pinned > .og-app-shell--ai-pinned {
 .blast-radius-block {
   margin-top: var(--s-4);
   padding: var(--s-3);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   background: var(--surface-2);
   text-align: start;
@@ -7296,8 +7321,6 @@ body.ai-pinned > .og-app-shell--ai-pinned {
   color: var(--text-dim);
   font-size: var(--fs-xs);
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
 }
 
 .blast-radius-summary {
@@ -7330,9 +7353,7 @@ body.ai-pinned > .og-app-shell--ai-pinned {
 
 .blast-radius-type {
   color: var(--text-faint);
-  text-transform: uppercase;
   font-size: var(--fs-3xs);
-  letter-spacing: 0.04em;
   min-width: 64px;
 }
 
@@ -7460,8 +7481,6 @@ body.ai-pinned > .og-app-shell--ai-pinned {
 .release-notes-rendered .release-notes-h6 {
   font-size: var(--fs-sm);
   color: var(--text-dim);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
 }
 
 /* List rendering: the enclosing `.swal2-html-container li::before` already
@@ -7532,8 +7551,6 @@ body.ai-pinned > .og-app-shell--ai-pinned {
 .release-notes-rendered .release-notes-alert-label {
   font-weight: 700;
   font-size: var(--fs-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
   margin-bottom: 2px;
   color: var(--text);
 }
@@ -7688,7 +7705,7 @@ body.ai-pinned > .og-app-shell--ai-pinned {
        the chip-row's baseline. */
   padding: 1px var(--s-3);
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   font-size: var(--fs-3xs);
   color: var(--text-dim);
@@ -7761,8 +7778,8 @@ body.ai-pinned > .og-app-shell--ai-pinned {
   width: 220px;
   flex-shrink: 0;
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--r-lg);
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-card);
   padding: var(--s-4);
   align-self: flex-start;
   /* Sticks just below the sticky topbar (header ≈ 56px + filter bar
@@ -7779,7 +7796,6 @@ body.ai-pinned > .og-app-shell--ai-pinned {
   font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--text);
-  border-bottom: 1px solid var(--border);
   margin-bottom: var(--s-3);
 }
 
@@ -7813,7 +7829,7 @@ body.ai-pinned > .og-app-shell--ai-pinned {
 
 .page-sidebar-item.active {
   background: var(--primary-soft);
-  color: var(--text);
+  color: var(--primary-text);
   font-weight: 500;
 }
 
@@ -7883,9 +7899,10 @@ body.ai-pinned > .og-app-shell--ai-pinned {
   align-items: flex-start;
   gap: var(--s-3);
   padding: var(--s-4);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
+  background: var(--surface);
+  border: 0;
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-card);
   color: var(--text);
   cursor: pointer;
   transition: background-color 0.12s, border-color 0.12s, transform 0.12s;
@@ -7917,8 +7934,6 @@ body.ai-pinned > .og-app-shell--ai-pinned {
 
 .stats-card-label {
   font-size: var(--fs-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
   color: var(--text-faint);
   margin-bottom: var(--s-1);
 }
@@ -8024,12 +8039,11 @@ body.ai-pinned > .og-app-shell--ai-pinned {
   min-width: 18px;
   height: 18px;
   padding: 0 var(--s-3);
-  border-radius: var(--r-md);
+  border-radius: var(--r-pill);
   background: var(--pill-update-bg);
   color: var(--pill-update-fg);
-  border: 1px solid var(--pill-update-br);
   font-size: var(--fs-2xs);
-  font-weight: 700;
+  font-weight: 600;
   line-height: 1;
   margin-inline-start: var(--s-1);
 }
@@ -8047,12 +8061,11 @@ body.ai-pinned > .og-app-shell--ai-pinned {
   min-width: 18px;
   height: 18px;
   padding: 0 var(--s-3);
-  border-radius: var(--r-md);
+  border-radius: var(--r-pill);
   background: var(--pill-error-bg);
   color: var(--pill-error-fg);
-  border: 1px solid var(--pill-error-br);
   font-size: var(--fs-2xs);
-  font-weight: 700;
+  font-weight: 600;
   line-height: 1;
   margin-inline-start: var(--s-1);
 }
@@ -8535,10 +8548,9 @@ body.login {
   width: 100%;
   max-width: 380px;
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--r-lg);
+  border-radius: var(--r-xl);
   padding: var(--s-6);
-  box-shadow: 0 10px 40px var(--backdrop-strong);
+  box-shadow: var(--shadow-float);
 }
 
 .login-card h1 {
@@ -8646,8 +8658,6 @@ body.login {
   gap: var(--s-3);
   color: var(--text-faint);
   font-size: var(--fs-xs);
-  text-transform: uppercase;
-  letter-spacing: .08em;
   margin: var(--s-4) 0;
 }
 
@@ -8744,7 +8754,7 @@ body.login {
   margin: var(--s-3) 0;
   padding: var(--s-3);
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   min-height: 180px;
 }
@@ -8783,7 +8793,7 @@ body.login {
 
 .totp-secret-row code {
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-sm);
   padding: var(--s-1) var(--s-2);
   font-size: var(--fs-sm);
@@ -8812,7 +8822,7 @@ body.login {
   margin: var(--s-4) 0;
   padding: var(--s-3);
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
 }
 
@@ -8838,7 +8848,7 @@ body.login {
 .totp-codes-grid__item {
   padding: var(--s-2);
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-sm);
   text-align: center;
   font-size: var(--fs-md);
@@ -8906,7 +8916,7 @@ body.login {
   align-items: center;
   gap: var(--s-3);
   padding: var(--s-2) var(--s-3);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   background: var(--surface-2);
   border-radius: var(--r-md);
 }
@@ -8953,7 +8963,7 @@ body.login {
 .lang-picker {
   background: var(--surface-2);
   color: var(--text-dim);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   padding: var(--s-2) var(--s-3);
   padding-inline-end: var(--s-6);
@@ -8975,9 +8985,9 @@ body.login {
   display: inline-flex;
   align-items: center;
   gap: var(--s-3);
-  padding: var(--s-2);
+  padding: var(--s-3) var(--s-4);
   border-radius: var(--r-md);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   background: var(--surface-2);
   color: var(--text-dim);
   font-size: var(--fs-xs);
@@ -8997,7 +9007,6 @@ body.login {
 
 .sse-pill--live {
   color: var(--success);
-  border-color: var(--success);
   background: var(--pill-healthy-bg);
 }
 
@@ -9008,7 +9017,6 @@ body.login {
 
 .sse-pill--fallback {
   color: var(--text-dim);
-  border-color: var(--border);
 }
 
 .sse-pill--fallback .sse-pill-dot {
@@ -9020,7 +9028,6 @@ body.login {
    "we gave up". Animation reuses the existing sse-pulse keyframes. */
 .sse-pill--reconnecting {
   color: var(--text-dim);
-  border-color: color-mix(in srgb, var(--warning) 50%, var(--border));
 }
 
 .sse-pill--reconnecting .sse-pill-dot {
@@ -9033,7 +9040,6 @@ body.login {
    "nothing is updating". No animation; this is a STATIC state. */
 .sse-pill--off {
   color: var(--text-faint);
-  border-color: var(--border);
 }
 
 .sse-pill--off .sse-pill-dot {
@@ -9079,7 +9085,6 @@ body.login {
    pulse so operators can tell "refreshing" from "alive but idle". */
 .sse-pill--refreshing {
   color: var(--success);
-  border-color: var(--success);
   background: var(--pill-healthy-bg);
 }
 
@@ -9358,8 +9363,6 @@ body.login {
 .host-debug-label {
   font-size: var(--fs-xs);
   font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
 }
 
 .host-debug-copy {
@@ -9543,9 +9546,8 @@ body.login {
   background: color-mix(in srgb, var(--surface-2) 96%, transparent);
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
-  border: 1px solid var(--border);
   border-radius: var(--r-md);
-  box-shadow: 0 6px 18px var(--backdrop);
+  box-shadow: var(--shadow-float);
 }
 
 /* Bottom-pad the rows wrapper for visual breathing room between the
@@ -9865,7 +9867,6 @@ select.field-invalid {
 }
 
 .server-health-section {
-  border: 1px solid var(--border);
   border-radius: var(--r-md);
   background: var(--surface-2);
   padding: var(--s-3);
@@ -9879,8 +9880,6 @@ select.field-invalid {
 
 .server-health-section-title {
   font-size: var(--fs-2xs);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
   color: var(--text-faint);
   margin-bottom: var(--s-2);
 }
@@ -10006,7 +10005,7 @@ select.field-invalid {
   height: 18px;
   object-fit: contain;
   flex-shrink: 0;
-  border-radius: var(--r-md);
+  border-radius: var(--r-sm);
   background: var(--surface);
   padding: 1px;
   box-shadow: inset 0 0 0 1px var(--border);
@@ -10101,7 +10100,7 @@ select.field-invalid {
   align-items: center;
   gap: var(--s-2);
   padding: var(--s-1) 7px;
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   background: var(--surface-3);
   color: var(--text-dim);
   border-radius: var(--r-sm);
@@ -10167,7 +10166,7 @@ select.field-invalid {
   align-items: center;
   gap: var(--s-2);
   padding: var(--s-2) var(--s-4);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   background: var(--surface-2);
   color: var(--text-dim);
   border-radius: var(--r-sm);
@@ -10198,9 +10197,8 @@ select.field-invalid {
   min-width: 280px;
   max-width: 380px;
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  box-shadow: 0 8px 24px var(--backdrop);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-float);
   padding: var(--s-3);
   display: flex;
   flex-direction: column;
@@ -10209,8 +10207,6 @@ select.field-invalid {
 
 .tabs-pill-header {
   font-size: var(--fs-2xs);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
   color: var(--text-faint);
   font-weight: 600;
   padding-bottom: var(--s-2);
@@ -10371,7 +10367,6 @@ select.field-invalid {
   padding: var(--s-2);
   border-radius: var(--r-sm);
   background: var(--surface);
-  border: 1px solid var(--border);
   overflow: hidden;
 }
 
@@ -10428,8 +10423,6 @@ select.field-invalid {
   position: relative;
   overflow: hidden;
   transition: box-shadow 200ms ease, transform 200ms ease, border-color 200ms ease;
-  border-inline-start-width: var(--apps-card-border-w);
-  border-inline-start-color: var(--apps-card-accent);
   background: radial-gradient(ellipse 80% 60% at top right,
   var(--apps-card-accent-soft) 0%,
   transparent 70%),
@@ -10451,9 +10444,8 @@ select.field-invalid {
 
 .apps-card:hover {
   box-shadow: 0 6px 18px var(--apps-card-accent-glow),
-  0 1px 3px var(--row-hover);
+  var(--shadow-card);
   transform: translateY(-2px);
-  border-color: var(--apps-card-accent);
 }
 
 .apps-card:focus-visible {
@@ -10907,8 +10899,6 @@ select.field-invalid {
 .apps-prowlarr-synced-label {
   font-size: var(--fs-3xs);
   color: var(--text-faint);
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
 }
 
 .apps-prowlarr-synced-chips {
@@ -10922,7 +10912,7 @@ select.field-invalid {
   align-items: center;
   gap: var(--s-2);
   padding: 1px var(--s-3) 1px var(--s-2);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-xl);
   background: var(--surface-2);
   color: var(--text-dim);
@@ -11035,8 +11025,6 @@ select.field-invalid {
 .apps-apprise-row-label {
   font-size: var(--fs-3xs);
   color: var(--text-faint);
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
 }
 
 .apps-apprise-chips {
@@ -11049,7 +11037,7 @@ select.field-invalid {
   display: inline-flex;
   align-items: center;
   padding: 1px var(--s-3);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-xl);
   background: var(--surface-2);
   color: var(--text-dim);
@@ -11246,7 +11234,7 @@ select.field-invalid {
   inset: 0;
   transform: rotateY(180deg);
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   padding: var(--s-3);
   /* `scrollbar` chrome can't be applied via a utility class here (the
@@ -11844,7 +11832,7 @@ select.field-invalid {
   width: 100%;
   text-align: start;
   padding: var(--s-5);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-lg);
   background: var(--surface-2);
   color: var(--text);
@@ -11933,8 +11921,6 @@ select.field-invalid {
   cursor: pointer;
   font-size: var(--fs-3xs);
   font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
 }
 
 .apps-card-size-btn:hover {
@@ -12202,8 +12188,6 @@ select.field-invalid {
 .apps-card-stat-label {
   font-size: var(--fs-3xs);
   color: var(--text-faint);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
   line-height: 1.1;
 }
 
@@ -12325,7 +12309,7 @@ select.field-invalid {
   background: linear-gradient(135deg,
   var(--apps-card-accent-soft) 0%,
   color-mix(in srgb, var(--apps-card-accent) 4%, var(--surface-2)) 100%);
-  border: 1px solid color-mix(in srgb, var(--apps-card-accent) 12%, var(--border));
+  border: 1px solid transparent;
   flex-shrink: 0;
   transition: border-color 200ms ease, background 200ms ease;
 }
@@ -12364,8 +12348,6 @@ select.field-invalid {
   gap: var(--s-1);
   font-size: var(--fs-3xs);
   font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
   line-height: 1.2;
   color: var(--apps-card-accent);
 }
@@ -12417,11 +12399,9 @@ select.field-invalid {
   border-radius: var(--r-pill);
   font-size: var(--fs-2xs);
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
   background: color-mix(in srgb, var(--apps-card-accent) 12%, transparent);
   color: var(--apps-card-accent);
-  border: 1px solid color-mix(in srgb, var(--apps-card-accent) 22%, transparent);
+  border: 1px solid transparent;
 }
 
 .apps-card-status-dot {
@@ -12452,11 +12432,9 @@ select.field-invalid {
   border-radius: var(--r-pill);
   font-size: var(--fs-2xs);
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
   background: color-mix(in srgb, var(--text-dim) 10%, transparent);
   color: var(--text-dim);
-  border: 1px solid color-mix(in srgb, var(--text-dim) 22%, transparent);
+  border: 1px solid transparent;
   cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
@@ -12696,20 +12674,13 @@ select.field-invalid {
    dimensions (icon / dot / drop-zone min-height) follow the same fixed-px
    convention as .apps-card-dot / .apps-host-avatar; spacing uses --s-* tokens.
    ========================================================================== */
-.apps-section {
-  background: var(--surface);
-}
-
+/* A section is a heading with cards under it, not a box around boxes. */
 .apps-section + .apps-section {
-  margin-top: var(--s-3);
+  margin-top: var(--s-6);
 }
 
 .apps-section-head {
   cursor: grab;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface-2);
-  border-start-start-radius: var(--r-md);
-  border-start-end-radius: var(--r-md);
 }
 
 .apps-section-head:active {
@@ -12744,7 +12715,7 @@ select.field-invalid {
   grid-template-columns: repeat(12, minmax(0, 1fr));
   /* MASONRY packing (view + edit). Each row track is ONE short-tile height
      (`--apps-card-h-short`); a short tile spans 1 track, a tall tile spans 2
-     (a tall = 2× short by design). `grid-auto-flow: row dense` then backfills
+     (a tall = 2× short plus the gap). `grid-auto-flow: row dense` then backfills
      the empty track below a SHORT tile with a later tile, so a tall tile in
      one column no longer forces every other column to start a fresh row below
      it — tiles pack upward into the freed space. Reset to content-height auto
@@ -12752,8 +12723,8 @@ select.field-invalid {
      `grid-row: span 2` for tall tiles lives in the size/height-span block. */
   grid-auto-rows: var(--apps-card-h-short);
   grid-auto-flow: row dense;
-  gap: var(--s-2);
-  padding: var(--s-2);
+  gap: var(--s-5);
+  padding: var(--s-2) 0;
   min-height: 56px;
 }
 
@@ -12784,7 +12755,7 @@ select.field-invalid {
   align-items: center;
   gap: var(--s-2);
   padding: var(--s-2);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-inline-start-width: var(--apps-card-border-w);
   border-radius: var(--r-md);
   background: var(--surface-2);
@@ -12984,6 +12955,20 @@ select.field-invalid {
   height: var(--apps-card-h-short);
   align-self: start;
   overflow: hidden;
+  /* The cell clips, so the shadow and the corners are the cell's: a shadow on
+     the card inside was cut off and left arcs in the corners. */
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-card);
+  transition: box-shadow 200ms ease;
+}
+
+.apps-custom-cell.apps-card-flip:hover {
+  box-shadow: var(--shadow-float);
+}
+
+.apps-custom-cell.apps-card-flip :is(.apps-card, .apps-widget-tile):hover {
+  box-shadow: none;
+  transform: none;
 }
 
 .apps-custom-cell.apps-card-flip.apps-card--height-tall {
@@ -13075,10 +13060,8 @@ select.field-invalid {
   flex-direction: column;
   flex: 1; /* fill the stretched height passed through from the grid via .apps-widget-tile-root */
   gap: var(--s-2);
-  padding: var(--s-3) var(--s-3) var(--s-3) var(--s-3);
-  border: 1px solid var(--border);
-  border-bottom: 2px solid var(--widget-accent);
-  border-radius: var(--r-md);
+  padding: var(--s-4) var(--s-5);
+  border-radius: var(--r-xl);
   background: linear-gradient(180deg,
   color-mix(in srgb, var(--widget-accent) 6%, var(--surface-2)) 0%,
   var(--surface-2) 100%);
@@ -13099,7 +13082,6 @@ select.field-invalid {
 
 .apps-widget-tile:hover {
   transform: translateY(-2px);
-  border-color: var(--widget-accent);
   box-shadow: 0 6px 16px var(--widget-accent-glow),
   0 1px 3px var(--row-hover);
   background: linear-gradient(180deg,
@@ -13464,8 +13446,6 @@ select.field-invalid {
   gap: 5px;
   font-size: var(--fs-3xs);
   font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
   color: var(--text-faint);
 }
 
@@ -13571,7 +13551,6 @@ select.field-invalid {
   font-weight: 600;
   text-decoration: none;
   background: var(--surface-3);
-  border: 1px solid var(--border);
   color: var(--text-dim);
   transition: background 120ms, color 120ms, border-color 120ms;
 }
@@ -13716,8 +13695,6 @@ select.field-invalid {
 .apps-widget-prayer-tomorrow {
   font-size: var(--fs-3xs);
   color: var(--text-faint);
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
 }
 
 .apps-widget-prayer-hijri {
@@ -13944,8 +13921,6 @@ select.field-invalid {
   align-items: center;
   gap: var(--s-1);
   font-size: var(--fs-3xs);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
   color: var(--widget-accent);
   font-weight: 700;
   opacity: 0.85;
@@ -14197,7 +14172,7 @@ select.field-invalid {
    because the tile is the container, not a descendant of it. */
 .apps-custom-cell.apps-card--height-short:not(.apps-card--editing) .apps-widget-tile {
   gap: var(--s-1);
-  padding: var(--s-2);
+  padding: var(--s-4) var(--s-5);
 }
 
 /* Short container — compact the SECONDARY (non-hero) descendants so the
@@ -14649,8 +14624,6 @@ select.field-invalid {
 .apps-widget-kv-label {
   font-size: var(--fs-3xs);
   color: var(--text-faint);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
 }
 
 .apps-widget-kv-value {
@@ -14756,8 +14729,6 @@ select.field-invalid {
 .apps-widget-forecast-name {
   font-size: var(--fs-3xs);
   color: var(--text-faint);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
   font-weight: 600;
 }
 
@@ -15037,7 +15008,7 @@ select.field-invalid {
   height: 34px;
   border-radius: var(--r-md);
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   flex-shrink: 0;
 }
 
@@ -15125,7 +15096,7 @@ select.field-invalid {
   gap: var(--s-1);
   padding: 2px 6px;
   border-radius: var(--r-md);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   background: var(--surface-2);
   text-decoration: none;
   color: inherit;
@@ -15171,7 +15142,7 @@ select.field-invalid {
   align-items: center;
   gap: var(--s-1);
   padding: 2px 6px;
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   background: var(--surface-2);
   max-width: 100%;
@@ -15373,12 +15344,10 @@ a.apps-drawer-tile-name {
    pending. Cleaner + denser than the old uniform-border boxes. */
 .apps-port-pill--up {
   background: color-mix(in srgb, var(--success) 10%, var(--surface-2));
-  border-color: color-mix(in srgb, var(--success) 26%, transparent);
 }
 
 .apps-port-pill--down {
   background: color-mix(in srgb, var(--danger) 12%, var(--surface-2));
-  border-color: color-mix(in srgb, var(--danger) 30%, transparent);
 }
 
 /* Pending — port is configured on the chip but not probed yet (just
@@ -15386,7 +15355,6 @@ a.apps-drawer-tile-name {
    verdict" rather than down. */
 .apps-port-pill--unknown {
   background: var(--surface-2);
-  border-color: var(--border);
 }
 
 /* Typographic hierarchy: the port NUMBER is the signal (bold tabular so

@@ -1,5 +1,5 @@
 <!--suppress HtmlUnknownAttribute, HtmlFormInputWithoutLabel -->
-<section x-show="adminTab==='providers'" class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5">
+<section x-show="adminTab==='providers'" class="panel p-5">
   <div class="flex items-center gap-2 mb-2">
     <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
       <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-cpu"/>
@@ -106,7 +106,7 @@
          (Portainer / AI / SSH / Logs / Asset Inventory /
          Notifications). All edits commit through the NE-section
          Save alongside the URL template + per-host overrides. -->
-    <details class="mt-3 bg-[var(--surface-2)] border border-[var(--border)] rounded-md p-3" x-show="isAdmin()">
+    <details class="mt-3 well p-3" x-show="isAdmin()">
       <summary class="cursor-pointer fs-sm font-medium select-none flex items-center gap-2">
         <svg width="12" height="12" class="transition-transform" aria-hidden="true">
           <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-right"/>
@@ -193,7 +193,7 @@
                :placeholder="providerColor('node_exporter')"
                :disabled="isReadonly() || !hasHostStatsSource('node_exporter')"
                pattern="^#[0-9a-fA-F]{6}$" maxlength="7"
-               class="w-24 mono fs-xs uppercase">
+               class="w-24 mono fs-xs">
       </label>
       <button type="button"
               x-show="settings.provider_color_node_exporter"
@@ -299,7 +299,7 @@
          NE / SSH). Covers probe timeout, sampler interval (0 =
          inherit global), and the auto-pause threshold. All edits
          commit through the Beszel section's Save button. -->
-    <details class="mt-3 bg-[var(--surface-2)] border border-[var(--border)] rounded-md p-3" x-show="isAdmin()">
+    <details class="mt-3 well p-3" x-show="isAdmin()">
       <summary class="cursor-pointer fs-sm font-medium select-none flex items-center gap-2">
         <svg width="12" height="12" class="transition-transform" aria-hidden="true">
           <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-right"/>
@@ -383,7 +383,7 @@
                :placeholder="providerColor('beszel')"
                :disabled="isReadonly() || !hasHostStatsSource('beszel')"
                pattern="^#[0-9a-fA-F]{6}$" maxlength="7"
-               class="w-24 mono fs-xs uppercase">
+               class="w-24 mono fs-xs">
       </label>
       <button type="button"
               x-show="settings.provider_color_beszel"
@@ -485,7 +485,7 @@
          interval (0 = inherit global), and the auto-pause
          threshold. All edits commit through the Pulse section's
          Save button. -->
-    <details class="mt-3 bg-[var(--surface-2)] border border-[var(--border)] rounded-md p-3" x-show="isAdmin()">
+    <details class="mt-3 well p-3" x-show="isAdmin()">
       <summary class="cursor-pointer fs-sm font-medium select-none flex items-center gap-2">
         <svg width="12" height="12" class="transition-transform" aria-hidden="true">
           <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-right"/>
@@ -569,7 +569,7 @@
                :placeholder="providerColor('pulse')"
                :disabled="isReadonly() || !hasHostStatsSource('pulse')"
                pattern="^#[0-9a-fA-F]{6}$" maxlength="7"
-               class="w-24 mono fs-xs uppercase">
+               class="w-24 mono fs-xs">
       </label>
       <button type="button"
               x-show="settings.provider_color_pulse"
@@ -692,7 +692,7 @@
          + failure cache TTLs, and per-(provider, host) auto-pause
          threshold. All edits commit through the Webmin section's
          Save button. -->
-    <details class="mt-3 bg-[var(--surface-2)] border border-[var(--border)] rounded-md p-3" x-show="isAdmin()">
+    <details class="mt-3 well p-3" x-show="isAdmin()">
       <summary class="cursor-pointer fs-sm font-medium select-none flex items-center gap-2">
         <svg width="12" height="12" class="transition-transform" aria-hidden="true">
           <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-right"/>
@@ -776,7 +776,7 @@
                :placeholder="providerColor('webmin')"
                :disabled="isReadonly() || !hasHostStatsSource('webmin')"
                pattern="^#[0-9a-fA-F]{6}$" maxlength="7"
-               class="w-24 mono fs-xs uppercase">
+               class="w-24 mono fs-xs">
       </label>
       <button type="button"
               x-show="settings.provider_color_webmin"
@@ -904,7 +904,7 @@
          out concurrency, probe timeout, cooldown, ICMP packet
          spacing, and per-(provider, host) auto-pause threshold.
          All edits commit through the Ping section's Save button. -->
-    <details class="mt-3 bg-[var(--surface-2)] border border-[var(--border)] rounded-md p-3" x-show="isAdmin()">
+    <details class="mt-3 well p-3" x-show="isAdmin()">
       <summary class="cursor-pointer fs-sm font-medium select-none flex items-center gap-2">
         <svg width="12" height="12" class="transition-transform" aria-hidden="true">
           <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-right"/>
@@ -988,7 +988,7 @@
                :placeholder="providerColor('ping')"
                :disabled="isReadonly() || !hasHostStatsSource('ping')"
                pattern="^#[0-9a-fA-F]{6}$" maxlength="7"
-               class="w-24 mono fs-xs uppercase">
+               class="w-24 mono fs-xs">
       </label>
       <button type="button"
               x-show="settings.provider_color_ping"
@@ -1195,7 +1195,7 @@
          + failure cache TTLs, unreachable cooldown, and per-
          (provider, host) auto-pause threshold. All edits commit
          through the SNMP section's Save button. -->
-    <details class="mt-3 bg-[var(--surface-2)] border border-[var(--border)] rounded-md p-3" x-show="isAdmin()">
+    <details class="mt-3 well p-3" x-show="isAdmin()">
       <summary class="cursor-pointer fs-sm font-medium select-none flex items-center gap-2">
         <svg width="12" height="12" class="transition-transform" aria-hidden="true">
           <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-right"/>
@@ -1280,7 +1280,7 @@
                :placeholder="providerColor('snmp')"
                :disabled="isReadonly() || !hasHostStatsSource('snmp')"
                pattern="^#[0-9a-fA-F]{6}$" maxlength="7"
-               class="w-24 mono fs-xs uppercase">
+               class="w-24 mono fs-xs">
       </label>
       <button type="button"
               x-show="settings.provider_color_snmp"
@@ -1393,7 +1393,7 @@
          Bounds-chips renderer iterates the _perProviderTuneKeys.http_probe
          array so adding a knob to that array surfaces a row here
          automatically. -->
-    <details class="mt-3 bg-[var(--surface-2)] border border-[var(--border)] rounded-md p-3" x-show="isAdmin()">
+    <details class="mt-3 well p-3" x-show="isAdmin()">
       <summary class="cursor-pointer fs-sm font-medium select-none flex items-center gap-2">
         <svg width="12" height="12" class="transition-transform" aria-hidden="true">
           <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-right"/>
@@ -1549,7 +1549,7 @@
          as every other provider sub-tab. The renderer iterates
          _perProviderTuneKeys.service_probe so adding a knob to that
          array surfaces a row here automatically. -->
-    <details class="mt-3 bg-[var(--surface-2)] border border-[var(--border)] rounded-md p-3" x-show="isAdmin()">
+    <details class="mt-3 well p-3" x-show="isAdmin()">
       <summary class="cursor-pointer fs-sm font-medium select-none flex items-center gap-2">
         <svg width="12" height="12" class="transition-transform" aria-hidden="true">
           <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-right"/>

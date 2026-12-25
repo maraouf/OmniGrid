@@ -213,7 +213,7 @@
          this wrapper is `display: contents` so its children flow into
          the <header> flex above. -->
     <div class="topbar-row1 contents sm:flex sm:items-center sm:gap-4 sm:px-5 sm:py-2.5 sm:max-w-full sm:mx-auto sm:flex-wrap">
-      <div class="flex items-center gap-2 sm:pe-4 sm:me-1 sm:border-e sm:border-[var(--border)] min-w-0">
+      <div class="flex items-center gap-2 sm:pe-4 sm:me-1 min-w-0">
         <div class="app-logo">
           <!-- OmniGrid hub-and-spokes mark. Mirrors the favicon + omnigrid.png
                (see static/img/logo/omnigrid.svg). Centre node emphasised,
@@ -444,9 +444,8 @@
              wrapper handles right-anchoring for the whole pair.
              On mobile (parent's `display: contents`): `order-2 ms-auto`
              lifts the avatar up to row 1 with logo + nav, anchored to the
-             far right. The `border-s` separator is hidden below sm: since
-             there's no clock to its left to need separating from. -->
-        <div x-show="me" x-data="{ }" class="relative sm:ps-3 sm:border-s sm:border-[var(--border)]">
+             far right. -->
+        <div x-show="me" x-data="{ }" class="relative sm:ps-1">
           <button type="button" @click="userMenuOpen = !userMenuOpen"
                   class="flex items-center gap-1 p-1 rounded-full hover:bg-[var(--surface-2)] transition"
                   :title="me ? t('app.signed_in_as_user', { username: me.username }) : ''"
@@ -492,8 +491,8 @@
           <div x-show="userMenuOpen" @click.outside="userMenuOpen = false"
                @keydown.escape.window="userMenuOpen = false"
                x-transition.opacity
-               class="user-menu absolute end-0 top-full mt-1 bg-[var(--surface)] border border-[var(--border)] rounded-md shadow-lg z-40 overflow-hidden">
-            <div class="px-3 py-2 border-b border-[var(--border)] fs-3xs uppercase tracking-wider text-[var(--text-faint)]">
+               class="user-menu absolute end-0 top-full mt-1 panel panel--float z-40 overflow-hidden">
+            <div class="px-3 py-2 border-b border-[var(--border)] fs-3xs text-[var(--text-faint)]">
               <span x-text="t('app.signed_in_as')"></span> <span class="text-[var(--text-dim)] font-semibold normal-case" x-text="me && me.username"></span>
             </div>
             <button type="button" @click="userMenuOpen=false; view='settings'; settingsSection='profile'" class="user-menu-item">
@@ -614,7 +613,7 @@
          language picker on the right. Clock + weather stay on row 1
          (always-visible status per operator preference, 2026-04-25).
          On a phone these live in the avatar menu. -->
-    <div class="hidden sm:flex sm:items-center sm:gap-2 sm:px-5 sm:py-1.5 sm:max-w-full sm:mx-auto sm:border-t sm:border-[var(--border)] sm:flex-wrap">
+    <div class="hidden sm:flex sm:items-center sm:gap-2 sm:px-5 sm:pb-2.5 sm:max-w-full sm:mx-auto sm:flex-wrap">
       <!-- Unified refresh-cadence picker. Replaces the SYNC +
            STATS pair. ONE control with FIVE choices: "Live" (push via
            SSE — `refreshInterval = -1`) OR a polling cadence
@@ -630,17 +629,16 @@
            `w-full sm:w-auto` keeps the mobile-row wrap behaviour. -->
       <!-- Refresh-interval picker — delegates to the shared
            `og-range-picker` component. The Live chip carries the
-           per-option overrides (green dot + --success background)
+           per-option overrides (green dot + green text)
            that the shared template supports via `dotColor` /
-           `activeBg` / `activeText`. Decorative "REFRESH" label
+           `activeText`. Decorative "REFRESH" label
            passed via `rpLeadingLabel`. Responsive width utilities
            passed via `rpExtraClass`. ARIA + arrow-key contract
            comes from the shared component for free. -->
       <div x-data="{
              rpOptions: [
                { value: -1,  label: t('topbar.refresh_live'), title: t('topbar.refresh_live_title'),
-                 dotColor: 'var(--success)', activeBg: 'bg-[var(--success)]',
-                 activeText: 'text-[var(--text-on-success)]' },
+                 dotColor: 'var(--success)', activeText: 'text-[var(--pill-healthy-fg)]' },
                { value: 0,   label: t('topbar.off') },
                { value: 30,  label: t('topbar.refresh_30s') },
                { value: 60,  label: t('topbar.refresh_1m') },
@@ -925,7 +923,7 @@
            per-view method (stacks / nodes / hosts) so each keeps its
            own state bucket. -->
       <div x-show="view==='stacks' || view==='nodes' || view==='hosts'"
-           class="desk-only flex items-center gap-1 bg-[var(--surface-2)] rounded-md p-0.5 border border-[var(--border)]"
+           class="desk-only seg gap-0.5"
            :title="t('filters.expand_collapse_title')">
         <button type="button" @click="view==='stacks' ? expandAllStacks() : view==='nodes' ? expandAllNodes() : expandAllHosts()"
                 class="px-2.5 py-1 rounded fs-xs font-medium text-[var(--text-dim)] hover:text-[var(--text)] transition flex items-center gap-1.5">
@@ -960,7 +958,7 @@
       </button>
 
       <!-- Stacks and Services are tabs of their own on a phone. -->
-      <div class="desk-only flex items-center gap-1 bg-[var(--surface-2)] rounded-md p-0.5 border border-[var(--border)]">
+      <div class="desk-only seg gap-0.5">
         <button type="button" @click="view='stacks'" :aria-pressed="view==='stacks' ? 'true' : 'false'" :class="view==='stacks' ? 'bg-[var(--surface)] text-[var(--text)]' : 'text-[var(--text-dim)]'"
                 class="px-2.5 py-1 rounded fs-xs font-medium transition" x-text="t('filters.grouped')"></button>
         <button type="button" @click="view='services'" :aria-pressed="view==='services' ? 'true' : 'false'" :class="view==='services' ? 'bg-[var(--surface)] text-[var(--text)]' : 'text-[var(--text-dim)]'"
@@ -1032,7 +1030,7 @@
 
     <!-- BULK BAR — only shown to admins (readonly can select for inspection but not act). -->
     <div x-show="selected.length>0 && isAdmin()"
-         class="items-bulk-bar sticky top-[108px] z-20 bg-[var(--surface)] border border-[var(--border-bright)] rounded-md px-4 py-2 flex items-center gap-3 mb-3 shadow-lg fade-in">
+         class="items-bulk-bar sticky top-[108px] z-20 panel panel--float px-4 py-2 flex items-center gap-3 mb-3 fade-in">
       <span class="font-semibold fs-md" x-text="t('bulk.selected', { count: selected.length })"></span>
       <span class="desk-only fs-xs text-[var(--text-faint)]"
             x-text="selectionSummary()"></span>
@@ -1079,7 +1077,7 @@
          throughout. -->
     <div x-show="stalePortainer &&
                  (view==='stacks' || view==='services' || view==='nodes')"
-         class="mx-5 mb-3 px-4 py-3 rounded-md flex items-start gap-3"
+         class="mb-3 px-4 py-3 rounded-md flex items-start gap-3"
          style="background: color-mix(in srgb, var(--danger) 12%, transparent);
                 border: 1px solid color-mix(in srgb, var(--danger) 38%, transparent);
                 color: var(--text);">
@@ -1126,7 +1124,7 @@
          outage doesn't degrade host data. -->
     <div x-show="(unhealthyAgents || []).length > 0 &&
                  (view==='stacks' || view==='services' || view==='nodes')"
-         class="mx-5 mb-3 px-4 py-3 rounded-md flex items-start gap-3"
+         class="mb-3 px-4 py-3 rounded-md flex items-start gap-3"
          style="background: color-mix(in srgb, var(--warning) 12%, transparent);
                 border: 1px solid color-mix(in srgb, var(--warning) 38%, transparent);
                 color: var(--text);">
@@ -1187,7 +1185,7 @@
 
     <!-- ===== STACKS GROUPED VIEW ===== -->
     <template x-if="view==='stacks'">
-    <div class="fleet-section bg-[var(--surface)] border border-[var(--border)] rounded-md overflow-hidden">
+    <div class="fleet-section panel overflow-hidden">
       <!-- Empty header-only table is hidden via the CSS `.ptable:not(:has(tbody tr))`
            rule (no-empty-table) — NOT an x-show on this wrapper. `:has()`
            reacts to the rendered rows with zero JS reactivity, so it can never
@@ -1539,7 +1537,7 @@
 
     <!-- ===== SERVICES FLAT LIST ===== -->
     <template x-if="view==='services'">
-    <div class="fleet-section bg-[var(--surface)] border border-[var(--border)] rounded-md overflow-hidden">
+    <div class="fleet-section panel overflow-hidden">
       <!-- Empty header-only table hidden via the CSS `.ptable:not(:has(tbody tr))`
            rule (no-empty-table), NOT an x-show on a list getter (that froze the
            rows — same as Stacks above). The select-all `:checked` below reads
@@ -1787,7 +1785,7 @@
     <template x-if="view==='nodes'">
     <div class="space-y-3">
       <template x-for="node in nodeGroups()" :key="node.key">
-        <div class="bg-[var(--surface)] border border-[var(--border)] rounded-md overflow-hidden">
+        <div class="panel overflow-hidden">
           <!-- Node header — left side toggles, right side has actions
                (Prune etc). Kept as a flex row (not one big <button type="button">) so
                the Prune click doesn't also collapse/expand the card.
@@ -1929,7 +1927,7 @@
                  sum divided by the node's core count, clamped 0-100). -->
             <div>
               <div class="flex items-baseline justify-between mb-1.5">
-                <span class="fs-2xs uppercase tracking-wider text-[var(--text-faint)]"
+                <span class="fs-2xs text-[var(--text-faint)]"
                       x-text="nodeStats(node.name).hasHostCpu ? t('nodes.host_cpu') : t('columns.cpu')"></span>
                 <span class="fs-sm mono"
                       x-text="(nodeStats(node.name).hasHostCpu || nodeStats(node.name).hasStats)
@@ -1956,7 +1954,7 @@
                  the container-sum vs. node capacity we had before. -->
             <div>
               <div class="flex items-baseline justify-between mb-1.5">
-                <span class="fs-2xs uppercase tracking-wider text-[var(--text-faint)]"
+                <span class="fs-2xs text-[var(--text-faint)]"
                       x-text="nodeStats(node.name).hasHostStats ? t('nodes.host_memory') : t('columns.memory')"></span>
                 <template x-if="nodeStats(node.name).hasHostStats && nodeStats(node.name).hostMemTotal">
                   <span class="fs-sm mono"
@@ -1994,7 +1992,7 @@
               <template x-if="nodeStats(node.name).hasHostStats && nodeStats(node.name).hostDiskTotal">
                 <div>
                   <div class="flex items-baseline justify-between mb-1.5">
-                    <span class="fs-2xs uppercase tracking-wider text-[var(--text-faint)]"
+                    <span class="fs-2xs text-[var(--text-faint)]"
                           :title="t('nodes.host_disk_tooltip')"
                           x-text="t('nodes.host_disk_label')"></span>
                     <span class="fs-sm mono"
@@ -2020,7 +2018,7 @@
               <template x-if="!(nodeStats(node.name).hasHostStats && nodeStats(node.name).hostDiskTotal)">
                 <div>
                   <div class="flex items-baseline justify-between mb-1.5">
-                    <span class="fs-2xs uppercase tracking-wider text-[var(--text-faint)]"
+                    <span class="fs-2xs text-[var(--text-faint)]"
                           :title="t('nodes.docker_disk_tooltip')"
                           x-text="t('nodes.docker_disk_label_short')"></span>
                     <span class="fs-sm mono"
@@ -2046,7 +2044,7 @@
                  label itself says which source; no caption needed. -->
             <div>
               <div class="flex items-baseline justify-between mb-1.5">
-                <span class="fs-2xs uppercase tracking-wider text-[var(--text-faint)]"
+                <span class="fs-2xs text-[var(--text-faint)]"
                       x-text="nodeUptimeKind(node.name) === 'host' ? t('nodes.host_uptime') : t('nodes.task_uptime')"></span>
                 <span class="fs-sm mono" x-text="fmtDuration(nodeUptime(node.name))"></span>
               </div>
@@ -2061,7 +2059,7 @@
             <template x-for="stack in node.stackList" :key="node.name + '|' + stack.name">
               <div class="border-b border-[var(--border)] last:border-b-0">
                 <div class="px-4 py-2 bg-[var(--surface-2)]/40 flex items-center gap-2">
-                  <span class="fs-2xs uppercase tracking-wider text-[var(--text-faint)]" x-text="stack.is_standalone ? 'Standalone' : 'Stack'"></span>
+                  <span class="fs-2xs text-[var(--text-faint)]" x-text="stack.is_standalone ? 'Standalone' : 'Stack'"></span>
                   <span class="font-semibold fs-sm" x-text="stack.name"></span>
                   <span class="fs-2xs text-[var(--text-faint)]"
                         x-text="'(' + stack.items.length + ')'"></span>
@@ -2223,7 +2221,7 @@
            :aria-label="t('apps.drawer.logs_title')"
            @keydown="_focusTrapKeydown($event, $el)">
         <div class="absolute inset-0 backdrop" @click="closeAppLogModal()"></div>
-        <div class="relative bg-[var(--surface)] border border-[var(--border-bright)] rounded-md p-4 w-full max-w-3xl shadow-xl flex flex-col" style="max-height: 80vh;">
+        <div class="relative panel panel--float p-4 w-full max-w-3xl flex flex-col" style="max-height: 80vh;">
           <div class="flex items-center justify-between gap-2 mb-2">
             <h3 class="fs-md font-semibold inline-flex items-center gap-2 min-w-0">
               <svg width="15" height="15" class="flex-shrink-0 text-[var(--text-dim)]" aria-hidden="true">
@@ -2267,7 +2265,7 @@
            :aria-label="t('hosts_extra.bulk.snmp_vendors_modal_title', { count: selectedHosts.size })"
            @keydown="_focusTrapKeydown($event, $el)">
         <div class="absolute inset-0 backdrop" @click="closeBulkSnmpVendorsModal()"></div>
-        <div class="relative bg-[var(--surface)] border border-[var(--border-bright)] rounded-md p-5 w-full max-w-md shadow-xl">
+        <div class="relative panel panel--float p-5 w-full max-w-md">
           <h3 class="fs-md font-semibold mb-3"
               x-text="t('hosts_extra.bulk.snmp_vendors_modal_title', { count: selectedHosts.size }) || 'Apply SNMP vendor MIBs to ' + selectedHosts.size + ' host(s)'"></h3>
           <p class="fs-xs text-[var(--text-dim)] mb-3"
@@ -2318,7 +2316,7 @@
            :aria-label="t('hosts_extra.bulk.snmp_tunables_modal_title', { count: selectedHosts.size })"
            @keydown="_focusTrapKeydown($event, $el)">
         <div class="absolute inset-0 backdrop" @click="closeBulkSnmpTunablesModal()"></div>
-        <div class="relative bg-[var(--surface)] border border-[var(--border-bright)] rounded-md p-5 w-full max-w-md shadow-xl">
+        <div class="relative panel panel--float p-5 w-full max-w-md">
           <h3 class="fs-md font-semibold mb-3"
               x-text="t('hosts_extra.bulk.snmp_tunables_modal_title', { count: selectedHosts.size }) || 'Apply SNMP tunables to ' + selectedHosts.size + ' host(s)'"></h3>
           <p class="fs-xs text-[var(--text-dim)] mb-3"
@@ -2513,7 +2511,7 @@
                stacks/services/nodes filter bar that this view
                doesn't render. Same handlers the other views use. -->
           <div x-show="hosts.length > 0"
-               class="flex items-center gap-1 bg-[var(--surface-2)] rounded-md p-0.5 border border-[var(--border)]">
+               class="seg gap-0.5">
             <button type="button" @click="expandAllHosts()"
                     class="px-2.5 py-1 rounded fs-xs font-medium text-[var(--text-dim)] hover:text-[var(--text)] transition flex items-center gap-1.5">
               <svg width="10" height="10" stroke-width="2.4" aria-hidden="true">
@@ -2532,7 +2530,7 @@
           <!-- Group expand/collapse. Visible only when the
                operator has defined at least one host group. -->
           <div x-show="hostGroups.length > 0 && hosts.length > 0"
-               class="flex items-center gap-1 bg-[var(--surface-2)] rounded-md p-0.5 border border-[var(--border)]">
+               class="seg gap-0.5">
             <button type="button" @click="expandAllGroups()"
                     :title="t('hosts_extra_groups.expand_all_title')"
                     class="px-2.5 py-1 rounded fs-xs font-medium text-[var(--text-dim)] hover:text-[var(--text)] transition flex items-center gap-1.5">
@@ -2686,7 +2684,7 @@
                  defined OR when the ungrouped bucket is one of many. -->
             <div x-show="hostGroups.length > 0"
                  @click="toggleGroup(bucket.group ? bucket.group.name : '')"
-                 class="host-group-heading flex items-center gap-2 mt-3 mb-1 px-2 py-1.5 rounded cursor-pointer select-none bg-[var(--surface-2)] border border-[var(--border)]">
+                 class="host-group-heading flex items-center gap-2 mt-3 mb-1 px-2 py-1.5 rounded-md cursor-pointer select-none bg-[var(--surface-2)]">
               <svg width="11" height="11" aria-hidden="true" class="text-[var(--text-dim)] transition-transform flip-rtl" :style="isGroupCollapsed(bucket.group ? bucket.group.name : '') ? '' : 'transform: rotate(90deg)'">
                 <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-right"/>
               </svg>
@@ -2721,7 +2719,7 @@
                 <!-- Sub-group heading row (first host of each sub). -->
                 <div x-show="h._sub_heading && !isGroupCollapsed(bucket.group ? bucket.group.name : '')"
                      @click="toggleGroup(h._sub_group ? h._sub_group.name : '')"
-                     class="host-group-heading flex items-center gap-2 mt-2 mb-1 ms-4 px-2 py-1.5 rounded cursor-pointer select-none bg-[var(--surface)] border border-[var(--border)]">
+                     class="host-group-heading flex items-center gap-2 mt-2 mb-1 ms-4 px-2 py-1.5 rounded-md cursor-pointer select-none bg-[var(--surface)]">
                   <svg width="11" height="11" aria-hidden="true" class="text-[var(--text-dim)] transition-transform flip-rtl" :style="(h._sub_group && isGroupCollapsed(h._sub_group.name)) ? '' : 'transform: rotate(90deg)'">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-right"/>
                   </svg>
@@ -2978,9 +2976,9 @@
        </template>
 
        <template x-if="hostsConfigured && !isMobileViewport">
-       <div class="hosts-desktop-table rounded border border-[var(--border)] overflow-hidden bg-[var(--surface)]">
+       <div class="hosts-desktop-table overflow-hidden panel">
         <!-- Header row — mirrors Beszel's columns. -->
-        <div class="hosts-row-grid px-4 py-2 border-b border-[var(--border)] bg-[var(--surface-2)] fs-2xs uppercase tracking-wider text-[var(--text-faint)]">
+        <div class="hosts-row-grid px-4 py-2 border-b border-[var(--border)] bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)]">
           <div></div>
           <div x-text="t('columns.host')"></div>
           <div x-text="t('columns.platform')"></div>
@@ -3704,7 +3702,7 @@
            x-effect="appsViewGroupBy === 'custom' && ensureAppViewsLoaded()"
            aria-hidden="true">
         <template x-for="i in 8" :key="'apps-skel-' + i">
-          <div class="apps-card border border-[var(--border)] rounded-md p-3 flex items-start gap-3">
+          <div class="apps-card p-3 flex items-start gap-3 panel">
             <div class="apps-card-logo">
               <div class="skeleton-cell" style="width: 100%; height: 100%;"></div>
             </div>
@@ -3754,7 +3752,7 @@
       <template x-if="appsListLoaded && appsViewGroupBy === 'host' && appsHostGroups().length">
         <div class="grid content-start grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
           <template x-for="grp in appsHostGroups()" :key="grp.host_id">
-            <article class="apps-card border border-[var(--border)] bg-[var(--surface)] rounded-md p-3"
+            <article class="apps-card p-3 panel"
                      :class="'apps-card--' + grp.status">
               <!-- Host header — clickable, opens the host-app drawer.
                    role=button div (not a <button>) so the <h3> heading
@@ -3955,7 +3953,7 @@
                Widget / bookmark tiles self-gate their drag + remove. Items are
                heterogeneous (kind=app|widget|bookmark) — see _buildAppsCustom. -->
           <template x-for="sec in appsCustomSections()" :key="sec.id">
-            <section class="apps-section border border-[var(--border)] rounded-md"
+            <section class="apps-section"
                      x-show="appsCustomEditMode || sec.items.length"
                      @dragover.prevent
                      @drop.stop="appsCustomEditMode ? appsSectionDrop(sec.id) : null">
@@ -4212,7 +4210,7 @@
                mode shows them as a condensed draggable staging area to drag
                into a section (or knowingly leave out → hidden). -->
           <template x-if="appsCustomEditMode">
-            <section class="apps-section apps-section--unsectioned border border-[var(--border)] rounded-md"
+            <section class="apps-section apps-section--unsectioned"
                      x-show="appsCustomUnsectioned().length || !appsCustomSections().length">
               <header class="apps-section-head flex items-center gap-2 px-2 py-1.5 cursor-pointer"
                       @click="(($event.target.closest('input, select, textarea, button, a')) ? null : toggleAppsUnsectionedCollapsed())">
@@ -4397,7 +4395,7 @@
       <!-- INCLUDE: _components/active-filters.html -->
 
       <!-- HISTORY TABLE -->
-      <div class="bg-[var(--surface)] border border-[var(--border)] rounded-md overflow-hidden">
+      <div class="panel overflow-hidden">
         <div class="overflow-x-auto scrollbar">
           <table class="ptable ptable-list">
             <thead>
@@ -4807,7 +4805,7 @@
        @keydown="_focusTrapKeydown($event, $el)"
        @keydown.escape.window="closeAppsViewSettings()">
     <div class="absolute inset-0 backdrop" @click="closeAppsViewSettings()"></div>
-    <div class="relative bg-[var(--surface)] border border-[var(--border-bright)] rounded-md p-5 w-full max-w-md shadow-xl">
+    <div class="relative panel panel--float p-5 w-full max-w-md">
       <div class="flex items-center justify-between gap-2 mb-4">
         <h3 class="fs-md font-semibold inline-flex items-center gap-2">
           <svg width="15" height="15" class="text-[var(--text-dim)]" aria-hidden="true">
@@ -4998,7 +4996,7 @@
                    not) so the operator never sees a phantom-pause
                    reading. Re-enable in Admin → Hosts to dismiss. -->
           <template x-if="h.enabled === false">
-            <div class="flex items-start gap-3 bg-[var(--surface-3)] border border-[var(--border)] rounded-md p-3 fs-sm mb-4">
+            <div class="flex items-start gap-3 p-3 fs-sm mb-4 well">
               <svg width="16" height="16" class="text-[var(--text-dim)] flex-shrink-0 mt-0.5" aria-hidden="true">
                 <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-pause"/>
               </svg>
@@ -5058,7 +5056,7 @@
                    only fires when we genuinely have nothing,
                    neither live nor cached. -->
           <template x-if="(h.providers || []).length === 0 && h.status === 'unknown' && pausedProvidersFor(h).length === 0 && !isStale(h)">
-            <div class="flex items-start gap-3 bg-[var(--surface-3)] border border-[var(--border)] rounded-md p-4 fs-sm mb-4">
+            <div class="flex items-start gap-3 p-4 fs-sm mb-4 well">
               <svg width="18" height="18" class="text-[var(--text-dim)] flex-shrink-0 mt-0.5" aria-hidden="true">
                 <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-info"/>
               </svg>
@@ -5247,7 +5245,7 @@
                    `timelineExpanded[h.id]` toggle. Range picker
                    above the list mirrors the Beszel-history range
                    picker pattern. -->
-          <section class="rounded border border-[var(--border)] bg-[var(--surface)] p-4 mb-4">
+          <section class="p-4 mb-4 panel">
             <button type="button"
                     @click="toggleHostTimeline(h.id)"
                     class="w-full flex items-center justify-between gap-3 text-start"
@@ -5257,7 +5255,7 @@
                      aria-hidden="true">
                   <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-clock"/>
                 </svg>
-                <h4 class="fs-2xs uppercase tracking-wider text-[var(--text-faint)]"
+                <h4 class="fs-2xs text-[var(--text-faint)]"
                     x-text="t('host_drawer.timeline.heading')"></h4>
                 <span class="fs-2xs text-[var(--text-faint)]"
                       x-show="hostTimeline[h.id] && hostTimeline[h.id].counts"
@@ -5379,7 +5377,7 @@
                     <ul class="triage-list space-y-1.5">
                       <template x-for="(g, gi) in (hostTriage[h.id] ? hostTriage[h.id].groups : [])"
                                 :key="(g.provider || '_') + ':' + g.pattern + ':' + gi">
-                        <li class="triage-row rounded border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2">
+                        <li class="triage-row px-3 py-2 well">
                           <button type="button"
                                   class="triage-row-header w-full flex items-center gap-2 text-start"
                                   @click="toggleTriageGroup(h.id, gi)"
@@ -5409,7 +5407,7 @@
                                 <div class="mb-0.5" x-text="'· ' + err"></div>
                               </template>
                             </div>
-                            <div class="fs-3xs text-[var(--text-faint)] uppercase tracking-wider mb-1"
+                            <div class="fs-3xs text-[var(--text-faint)] mb-1"
                                  x-show="(g.occurrences || []).length > 0"
                                  x-text="t('host_drawer.triage.occurrences_label', { count: g.occurrences.length })"></div>
                             <ul class="space-y-0.5">
@@ -5472,9 +5470,9 @@
                  here returns the same object identity within one cache
                  version. -->
             <template x-for="asset in [assetForHost(h)].filter(Boolean)" :key="(h && h.id) || 'asset'">
-              <section class="rounded border border-[var(--border)] bg-[var(--surface)] p-4 md:col-span-12">
+              <section class="p-4 md:col-span-12 panel">
                 <div class="flex items-center justify-between mb-3">
-                  <h4 class="fs-2xs uppercase tracking-wider text-[var(--text-faint)]"
+                  <h4 class="fs-2xs text-[var(--text-faint)]"
                       x-text="t('host_drawer.asset.heading')"></h4>
                   <div class="flex items-center gap-2">
                     <a x-show="assetEditUrl(asset)"
@@ -5551,7 +5549,7 @@
 
                 <template x-if="(asset.interfaces || []).length">
                   <div class="mt-4 pt-3 border-t border-[var(--border)]">
-                    <div class="fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-2"
+                    <div class="fs-2xs text-[var(--text-faint)] mb-2"
                          x-text="t('host_drawer.asset.interfaces_heading')"></div>
                     <div class="space-y-1.5">
                       <template x-for="iface in asset.interfaces" :key="iface.number + ':' + iface.name + ':' + iface.ip">
@@ -5581,7 +5579,7 @@
 
                 <template x-if="(asset.ports || []).length">
                   <div class="mt-4 pt-3 border-t border-[var(--border)]">
-                    <div class="fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-2"
+                    <div class="fs-2xs text-[var(--text-faint)] mb-2"
                          x-text="t('host_drawer.asset.ports_heading')"></div>
                     <div class="flex flex-wrap gap-1.5">
                       <!-- Every port renders as the same chip;
@@ -5636,7 +5634,7 @@
                          puts on the scan side) for visual symmetry. -->
                     <template x-if="assetScanOnlyPorts(h).length">
                       <div class="mt-3">
-                        <div class="fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-1.5"
+                        <div class="fs-2xs text-[var(--text-faint)] mb-1.5"
                              x-text="t('host_drawer.asset.scan_only_ports_heading') || 'Open in scan — not in asset'"></div>
                         <div class="flex flex-wrap gap-1.5">
                           <template x-for="sp in assetScanOnlyPorts(h)" :key="(sp.protocol || 'tcp') + ':' + sp.port">
@@ -5663,8 +5661,8 @@
                      agents tend to skip platform / OS / kernel / arch;
                      hiding those empty rows makes the card honest instead
                      of full of em-dashes. -->
-            <section class="rounded border border-[var(--border)] bg-[var(--surface)] p-4 md:col-span-6">
-              <h4 class="fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-3" x-text="t('host_drawer.system.heading')"></h4>
+            <section class="p-4 md:col-span-6 panel">
+              <h4 class="fs-2xs text-[var(--text-faint)] mb-3" x-text="t('host_drawer.system.heading')"></h4>
               <dl class="drawer-dl fs-sm">
                 <dt class="text-[var(--text-dim)]" x-text="t('host_drawer.system.hostname')"></dt>
                 <dd class="mono text-end" x-text="h.host"></dd>
@@ -5849,8 +5847,8 @@
                      distinct hue per provider and overridable via
                      Settings → Providers. -->
             <template x-if="hostEnabledAgents(h).length">
-              <section class="rounded border border-[var(--border)] bg-[var(--surface)] p-4 md:col-span-6">
-                <h4 class="fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-3" x-text="t('host_drawer.system.agents')"></h4>
+              <section class="p-4 md:col-span-6 panel">
+                <h4 class="fs-2xs text-[var(--text-faint)] mb-3" x-text="t('host_drawer.system.agents')"></h4>
                 <!-- Top-aligned: chips have variable height because some
                          carry a Resume button + "Updated Xm ago" subtitle
                          while others don't. `items-start` keeps the
@@ -5999,8 +5997,8 @@
                                  || isStaleField(h, 'host_swap_used')
                                  || isStaleField(h, 'host_bios_version')
                                  || h.host_bios_version">
-              <section class="rounded border border-[var(--border)] bg-[var(--surface)] p-4 md:col-span-6">
-                <h4 class="fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-3" x-text="t('host_drawer.hardware.heading')"></h4>
+              <section class="p-4 md:col-span-6 panel">
+                <h4 class="fs-2xs text-[var(--text-faint)] mb-3" x-text="t('host_drawer.hardware.heading')"></h4>
                 <dl class="drawer-dl fs-sm">
                   <template x-if="h.cpu_model">
                     <dt class="text-[var(--text-dim)]" x-text="t('host_drawer.hardware.cpu')"></dt>
@@ -6359,9 +6357,9 @@
                      "unknown port"), curated-only (grey, "not listening
                      right now"). Admin-only — gated on me.role === 'admin'. -->
             <template x-if="(((settings || {}).port_scan_enabled) && !h.port_scan_off) || (h.detected_ports && h.detected_ports.length)">
-              <section class="rounded border border-[var(--border)] bg-[var(--surface)] p-4 md:col-span-6">
+              <section class="p-4 md:col-span-6 panel">
                 <div class="flex items-center justify-between gap-2 mb-3">
-                  <h4 class="fs-2xs uppercase tracking-wider text-[var(--text-faint)] flex items-center gap-2">
+                  <h4 class="fs-2xs text-[var(--text-faint)] flex items-center gap-2">
                     <span x-text="t('host_drawer.port_scan.heading')"></span>
                     <template x-if="h.last_port_scan_ts">
                         <span class="chip pill-muted fs-2xs"
@@ -6492,7 +6490,7 @@
             </template>
 
             <template x-if="Array.isArray(h.apps) && h.apps.length">
-              <section class="rounded border border-[var(--border)] bg-[var(--surface)] p-4 md:col-span-6">
+              <section class="p-4 md:col-span-6 panel">
                 <header class="flex items-center gap-2 mb-2">
                   <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-grid"/>
@@ -6622,8 +6620,8 @@
                                  || isStaleField(h, 'host_ups_status')
                                  || isStaleField(h, 'host_battery_percent')
                                  || isStaleField(h, 'host_load_percent')">
-              <section class="rounded border border-[var(--border)] bg-[var(--surface)] p-4 md:col-span-6">
-                <h4 class="fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-3 flex items-center gap-2">
+              <section class="p-4 md:col-span-6 panel">
+                <h4 class="fs-2xs text-[var(--text-faint)] mb-3 flex items-center gap-2">
                   <span x-text="t('host_drawer.ups.heading')"></span>
                   <span x-show="h.host_ups_status"
                         class="chip fs-2xs"
@@ -6779,8 +6777,8 @@
                                      || (h.host_http_url_count_total || 0) > 0
                                      || isStaleField(h, 'host_http_status_ok')
                                      || isStaleField(h, 'host_http_tls_expires_in_days'))">
-              <section class="rounded border border-[var(--border)] bg-[var(--surface)] p-4 md:col-span-6">
-                <h4 class="fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-3 flex items-center gap-2 flex-wrap">
+              <section class="p-4 md:col-span-6 panel">
+                <h4 class="fs-2xs text-[var(--text-faint)] mb-3 flex items-center gap-2 flex-wrap">
                   <span x-text="t('host_drawer.http_probe.heading')"></span>
                   <!-- N/M URLs healthy rollup chip. Hidden when there
                        are no URLs (the gate above would suppress the
@@ -7021,8 +7019,8 @@
                                  || isStaleField(h, 'host_dell_psus')
                                  || isStaleField(h, 'host_dell_phys_disks')
                                  || isStaleField(h, 'host_dell_virt_disks')">
-              <section class="rounded border border-[var(--border)] bg-[var(--surface)] p-4 md:col-span-12">
-                <h4 class="fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-3 flex items-center gap-2 flex-wrap">
+              <section class="p-4 md:col-span-12 panel">
+                <h4 class="fs-2xs text-[var(--text-faint)] mb-3 flex items-center gap-2 flex-wrap">
                   <span x-text="t('host_drawer.server_health.heading')"></span>
                   <span x-show="typeof h.host_dell_power_watts === 'number' && h.host_dell_power_watts > 0"
                         class="chip fs-2xs"
@@ -7234,8 +7232,8 @@
                                  || isStaleField(h, 'printer_supplies')
                                  || isStaleField(h, 'printer_page_count')
                                  || h.printer_page_count">
-              <section class="rounded border border-[var(--border)] bg-[var(--surface)] p-4 md:col-span-6">
-                <h4 class="fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-3"
+              <section class="p-4 md:col-span-6 panel">
+                <h4 class="fs-2xs text-[var(--text-faint)] mb-3"
                     x-text="t('host_drawer.printer.heading')"></h4>
                 <!-- printer freshness line. Always visible
                          when SNMP history exists; renders in `--warning`
@@ -7307,8 +7305,8 @@
                      coded by family. Matches Beszel's own layout so
                      the operator's eye reads the two UIs the same way. -->
             <template x-if="(h.network_ifaces || []).length > 0 || h.bandwidth">
-              <section class="rounded border border-[var(--border)] bg-[var(--surface)] p-4 md:col-span-6">
-                <h4 class="fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-3" x-text="t('host_drawer.network.heading')"></h4>
+              <section class="p-4 md:col-span-6 panel">
+                <h4 class="fs-2xs text-[var(--text-faint)] mb-3" x-text="t('host_drawer.network.heading')"></h4>
                 <div class="space-y-3">
                   <div x-show="h.bandwidth" class="flex items-center justify-between fs-sm">
                     <span class="text-[var(--text-dim)]" x-text="t('host_drawer.network.bandwidth')"></span>
@@ -7524,8 +7522,8 @@
                      while still showing richer detail for full-host
                      agents. -->
             <template x-if="h.disk_total > 0 || (h.mounts || []).length > 0">
-              <section class="rounded border border-[var(--border)] bg-[var(--surface)] p-4 md:col-span-6">
-                <h4 class="fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-3" x-text="t('host_drawer.disks.heading')"></h4>
+              <section class="p-4 md:col-span-6 panel">
+                <h4 class="fs-2xs text-[var(--text-faint)] mb-3" x-text="t('host_drawer.disks.heading')"></h4>
                 <div class="space-y-3">
                   <!-- Total usage row — single-colour aggregate bar.
                            Per-mount rows below give the breakdown; the
@@ -7598,8 +7596,8 @@
                      the ~majority of hosts that have no Webmin probe
                      and therefore no pending-updates field. -->
             <template x-if="(h.updates_pending || 0) > 0">
-              <section class="rounded border border-[var(--border)] bg-[var(--surface)] p-4 md:col-span-6">
-                <h4 class="fs-2xs uppercase tracking-wider text-[var(--text-faint)] mb-3" x-text="t('host_drawer.updates.heading')"></h4>
+              <section class="p-4 md:col-span-6 panel">
+                <h4 class="fs-2xs text-[var(--text-faint)] mb-3" x-text="t('host_drawer.updates.heading')"></h4>
                 <dl class="drawer-dl fs-sm">
                   <dt class="text-[var(--text-dim)]" x-text="t('host_drawer.updates.pending')"></dt>
                   <dd class="mono text-end" x-text="h.updates_pending"></dd>
@@ -7631,7 +7629,7 @@
                    routers — no Beszel/NE so the original gate hid the
                    picker even though SNMP charts were rendering below). -->
           <div class="mt-4 flex items-center gap-2 flex-wrap"
-               x-show="((h.beszel_id || h.ne_url || h.pulse_name || h.webmin_name) && (h.status === 'up' || isStale(h) || chartFreshness(h)) && ((h.providers || []).length > 0 || isStale(h) || chartFreshness(h))) || h.ping_enabled || hostHasSnmpCharts(h)">
+               x-show="(hostHasHistory(h) && (h.status === 'up' || isStale(h) || chartFreshness(h)) && ((h.providers || []).length > 0 || isStale(h) || chartFreshness(h))) || h.ping_enabled || hostHasSnmpCharts(h)">
             <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
               <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-clock"/>
             </svg>
@@ -7704,7 +7702,7 @@
                    the Ping latency chart as their time-series source
                    so this hint is misleading there; the gate now
                    excludes `h.ping_enabled`. -->
-          <div x-show="!h.beszel_id && !h.ne_url && !h.pulse_name && !h.webmin_name && !h.ping_enabled && !hostHasSnmpCharts(h) && !h.snmp_name && !h.snmp_enabled && h.status === 'up' && (h.providers || []).length > 0"
+          <div x-show="!hostHasHistory(h) && !h.ping_enabled && !hostHasSnmpCharts(h) && !h.snmp_name && !h.snmp_enabled && h.status === 'up' && (h.providers || []).length > 0"
                class="mt-4 fs-xs text-[var(--text-faint)] italic">
             <span x-text="t('host_drawer.charts.no_source_hint_prefix')"></span>
             <button type="button" x-show="isAdmin()"
@@ -8665,13 +8663,13 @@
           </div>
 
           <div class="mt-3 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"
-               x-show="(h.beszel_id || h.ne_url || h.pulse_name || h.webmin_name) && (h.status === 'up' || isStale(h) || chartFreshness(h))"
+               x-show="hostHasHistory(h) && (h.status === 'up' || isStale(h) || chartFreshness(h))"
                :class="hostHistoryRangeBusy ? 'charts-refreshing' : ''">
             <!-- CPU % — hidden for ping-only hosts. The
                      grid wrapper now opens for ping_enabled too so the
                      Ping chart renders, but ping doesn't contribute a
                      CPU gauge. -->
-            <div class="metric-card metric-card--cpu" x-show="h.beszel_id || h.ne_url || h.pulse_name || h.webmin_name">
+            <div class="metric-card metric-card--cpu" x-show="hostHasHistory(h)">
               <div class="metric-card-head">
                 <div class="metric-card-title">
                   <span x-text="t('columns.cpu')"></span><span class="unit">%</span>
@@ -8734,7 +8732,7 @@
             </div>
 
             <!-- Memory % — same telemetry gate as CPU. -->
-            <div class="metric-card metric-card--mem" x-show="h.beszel_id || h.ne_url || h.pulse_name || h.webmin_name">
+            <div class="metric-card metric-card--mem" x-show="hostHasHistory(h)">
               <div class="metric-card-head">
                 <div class="metric-card-title">
                   <span x-text="t('columns.memory')"></span><span class="unit">%</span>
@@ -8789,7 +8787,7 @@
             </div>
 
             <!-- Disk % — same telemetry gate. -->
-            <div class="metric-card metric-card--disk" x-show="h.beszel_id || h.ne_url || h.pulse_name || h.webmin_name">
+            <div class="metric-card metric-card--disk" x-show="hostHasHistory(h)">
               <div class="metric-card-head">
                 <div class="metric-card-title">
                   <span x-text="t('columns.disk')"></span><span class="unit">%</span>
@@ -8854,7 +8852,7 @@
                    B/s gauges. The wrapper's gate no longer carries
                    `|| h.ping_enabled` for that reason. -->
           <div class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4"
-               x-show="(h.beszel_id || h.ne_url || h.pulse_name || h.webmin_name) && (h.status === 'up' || isStale(h) || chartFreshness(h))">
+               x-show="hostHasHistory(h) && (h.status === 'up' || isStale(h) || chartFreshness(h))">
 
             <!-- ====== Network (combined In + Out) ======
                      Two polylines on one SVG, shared y-axis via
@@ -8862,7 +8860,7 @@
                      directly comparable. Legend at top shows both
                      metrics with their min/max from `hostMetricStats`. -->
             <div class="metric-card metric-card--net"
-                 x-show="(h.beszel_id || h.ne_url || h.pulse_name || h.webmin_name) && !hostChartIsPermanentlyFlat(hostHistoryKey(h), ['nr','ns'])"
+                 x-show="hostHasHistory(h) && !hostChartIsPermanentlyFlat(hostHistoryKey(h), ['nr','ns'])"
                  :class="hostChartMax(hostHistoryKey(h), ['nr','ns']) === 0 ? 'metric-card--flat' : ''">
               <div class="metric-card-head">
                 <div class="metric-card-title">
@@ -9067,7 +9065,7 @@
                      both source types — the "idle" hint correctly
                      surfaces a genuinely-quiet disk regardless of source. -->
             <div class="metric-card metric-card--disk"
-                 x-show="(h.beszel_id || h.ne_url || h.pulse_name || h.webmin_name) && !hostChartIsPermanentlyFlat(hostHistoryKey(h), ['dr','dw'])"
+                 x-show="hostHasHistory(h) && !hostChartIsPermanentlyFlat(hostHistoryKey(h), ['dr','dw'])"
                  :class="hostChartMax(hostHistoryKey(h), ['dr','dw']) === 0 ? 'metric-card--flat' : ''">
               <div class="metric-card-head">
                 <div class="metric-card-title">
@@ -10311,7 +10309,7 @@
           <div class="p-5">
             <div class="flex items-start justify-between gap-3">
               <div class="min-w-0">
-                <div class="fs-2xs uppercase tracking-wider text-[var(--text-faint)]" x-text="t('nodes.beszel.drawer_kicker')"></div>
+                <div class="fs-2xs text-[var(--text-faint)]" x-text="t('nodes.beszel.drawer_kicker')"></div>
                 <h2 class="fs-display-sm font-semibold mt-1 mono break-all" x-text="drawerNode.name"></h2>
               </div>
               <button type="button" @click="drawerNode=null" class="btn btn-ghost fs-xs flex items-center"
@@ -10325,7 +10323,7 @@
             <div class="mt-5 space-y-5">
               <!-- Beszel alias editor -->
               <section>
-                <h3 class="fs-sm uppercase tracking-wider text-[var(--text-dim)] mb-2"
+                <h3 class="fs-sm text-[var(--text-dim)] mb-2"
                     x-text="t('nodes.beszel.alias_section_title')"></h3>
                 <p class="fs-sm text-[var(--text-faint)] mb-3 leading-snug"
                    x-html="t('nodes.beszel.alias_section_desc')"></p>
@@ -10511,8 +10509,8 @@
 
             <!-- Catalog binding -->
             <template x-if="drawerApp.catalog">
-              <div class="mt-4 rounded-md border border-[var(--border)] bg-[var(--surface-2)] p-3">
-                <div class="fs-2xs uppercase tracking-wide text-[var(--text-faint)] mb-1"
+              <div class="mt-4 p-3 well">
+                <div class="fs-2xs text-[var(--text-faint)] mb-1"
                      x-text="t('apps.drawer.catalog') || 'Catalog template'"></div>
                 <div class="fs-sm font-medium" x-text="drawerApp.catalog.name"></div>
                 <div class="fs-xs text-[var(--text-dim)]" x-show="drawerApp.catalog.description"
@@ -10525,12 +10523,12 @@
 
             <!-- Instances -->
             <div class="mt-4">
-              <div class="fs-2xs uppercase tracking-wide text-[var(--text-faint)] mb-2"
+              <div class="fs-2xs text-[var(--text-faint)] mb-2"
                    x-text="t('apps.drawer.instances') || 'Instances'"></div>
               <div class="space-y-2">
                 <template x-for="inst in (drawerApp.instances || [])" :key="inst.host_id + ':' + inst.service_idx">
                   <div class="space-y-2">
-                    <div class="rounded-md border border-[var(--border)] p-3">
+                    <div class="p-3 well">
                       <div class="flex items-center gap-2">
                         <span class="apps-card-dot" :class="'apps-card-dot--' + inst.status" aria-hidden="true"></span>
                         <span class="flex-1 truncate fs-sm mono" :title="appsInstanceHostTitle(inst)"
@@ -10669,7 +10667,7 @@
                       <!-- x-if (not x-show) so the heavy fetched debug JSON unmounts
                            when collapsed — user-toggled panel, safe to unmount. -->
                       <template x-if="appDebugOpen[appInstanceKey(inst)] && me && me.role === 'admin' && (settings && settings.debug_panel_enabled !== false)">
-                        <div class="mt-2 rounded-md bg-[var(--surface-2)] border border-[var(--border)] p-2">
+                        <div class="mt-2 p-2 well">
                           <!-- App-data endpoint diagnostics (out['_debug'] from
                                fetch_data) — the upstream's actual per-request
                                status + body snippet + self-diagnosed hint, so a
@@ -10695,7 +10693,7 @@
                                    and/or this chip's probe disabled). Empty => eligible. -->
                               <div x-show="(appDebug[appInstanceKey(inst)].data.live_probe_blockers || []).length"
                                    class="rounded-md px-2 py-1.5 bg-[var(--pill-warning-bg)] text-[var(--pill-warning-fg)] border border-[var(--pill-warning-br)]">
-                                <div class="fs-2xs uppercase tracking-wide mb-1"
+                                <div class="fs-2xs mb-1"
                                      x-text="t('apps.drawer.live_probe_blocked') || 'Live probing not running — reasons:'"></div>
                                 <ul class="list-disc ps-4 space-y-0.5">
                                   <template x-for="b in (appDebug[appInstanceKey(inst)].data.live_probe_blockers || [])" :key="b">
@@ -10704,7 +10702,7 @@
                                 </ul>
                               </div>
                               <div x-show="(appDebug[appInstanceKey(inst)].data.resolved_targets || []).length">
-                                <div class="fs-2xs uppercase tracking-wide text-[var(--text-faint)] mb-1"
+                                <div class="fs-2xs text-[var(--text-faint)] mb-1"
                                      x-text="t('apps.drawer.resolved_targets') || 'Resolved probe targets'"></div>
                                 <template x-for="rt in appDebug[appInstanceKey(inst)].data.resolved_targets" :key="rt.target">
                                   <div class="mono fs-2xs break-all">
@@ -10764,7 +10762,7 @@
                              defining the flag also stops a partial's bare
                              `appsExtrasInDrawer && …` from throwing a
                              ReferenceError (the card wrappers set it false). -->
-                        <div class="rounded-md border border-[var(--border)] p-3 apps-drawer-extras-box"
+                        <div class="p-3 apps-drawer-extras-box well"
                              x-data="{ appsExtrasInDrawer: true }">
                           <!-- Data-freshness line — "Updated Xs/m/h ago" for
                                THIS instance's app-data, mirroring the host
@@ -10803,8 +10801,8 @@
                          operator toggles the per-instance "show extras" checkbox —
                          actions must never render while extras is unchecked. -->
                     <template x-if="isAdmin() && appInstanceSkillsEnabled(inst) && !anyAppAggExtrasMatch(drawerApp) && appsShowExtras(drawerApp, inst, null)">
-                      <div class="rounded-md border border-[var(--border)] p-3">
-                        <div class="fs-2xs uppercase tracking-wide text-[var(--text-faint)] mb-2"
+                      <div class="p-3 well">
+                        <div class="fs-2xs text-[var(--text-faint)] mb-2"
                              x-text="t('apps.drawer.skills_title') || 'App skills'"></div>
                         <div class="flex items-center gap-2 flex-wrap">
                           <template x-for="sk in appInstanceSkills(inst)" :key="sk.id">
@@ -10832,7 +10830,7 @@
                                    result box (hides it + drops its data until
                                    the skill button is run again). -->
                               <div class="flex items-start justify-between gap-2 mb-1.5">
-                                <div class="fs-2xs uppercase tracking-wide text-[var(--text-faint)] inline-flex items-center gap-1.5">
+                                <div class="fs-2xs text-[var(--text-faint)] inline-flex items-center gap-1.5">
                                   <!-- Spinner while a background skill (e.g. the
                                        Tdarr bloated scan) is still running and
                                        auto-polling — clears itself when done. -->
@@ -10868,7 +10866,7 @@
                                         <!-- Group divider (e.g. Tautulli Movies /
                                              Series) rendered at each group boundary. -->
                                         <div x-show="appSkillItemShowGroup(inst, sk.id, ii)"
-                                             class="fs-2xs uppercase tracking-wide text-[var(--text-faint)] font-semibold mt-1"
+                                             class="fs-2xs text-[var(--text-faint)] font-semibold mt-1"
                                              x-text="it.group ? (it.group_raw ? it.group : t(it.group)) : ''"></div>
                                         <div class="apps-skill-item flex items-center gap-2 min-w-0">
                                           <img x-show="it.poster" :src="appSkillItemPoster(inst, it)" alt="" loading="lazy"
@@ -11070,7 +11068,7 @@
                          drawer). The card include has no such flag, so the
                          actions' `typeof appsExtrasInDrawer` check reads
                          undefined there and hides them. -->
-                    <div class="rounded-md border border-[var(--border)] p-3 apps-drawer-extras-box mt-2"
+                    <div class="p-3 apps-drawer-extras-box mt-2 well"
                          x-data="{ appsExtrasInDrawer: true }">
                       <!-- Data-freshness line — fleet apps (AdGuard / Pi-hole)
                            render ONE aggregated box across instances, so the
@@ -11141,7 +11139,7 @@
 
             <!-- Apps on this host -->
             <div class="mt-4">
-              <div class="fs-2xs uppercase tracking-wide text-[var(--text-faint)] mb-2"
+              <div class="fs-2xs text-[var(--text-faint)] mb-2"
                    x-text="t('apps.host_drawer.apps') || 'Apps on this host'"></div>
               <div class="space-y-2">
                 <template x-for="a in (drawerAppHost.apps || [])" :key="a.group_id + ':' + a.service_idx">
@@ -11256,7 +11254,7 @@
                   <span x-text="t('drawer.local_images.button')"></span>
                 </button>
                 <div x-show="localImages && localImages.service_id === drawerItem.raw_id"
-                     class="mt-2 bg-[var(--surface-2)] border border-[var(--border)] rounded-md p-3">
+                     class="mt-2 well p-3">
                   <p class="fs-xs text-[var(--text-faint)] leading-snug mb-2"
                      x-text="t('drawer.local_images.help')"></p>
                   <label class="flex items-start gap-2 fs-xs cursor-pointer select-none mb-2">
@@ -11372,7 +11370,7 @@
 
             <div class="mt-6 space-y-4">
               <div x-show="drawerItem.stack">
-                <div class="fs-3xs text-[var(--text-faint)] uppercase tracking-wider" x-text="t('drawer.stack')"></div>
+                <div class="fs-3xs text-[var(--text-faint)]" x-text="t('drawer.stack')"></div>
                 <div class="mono mt-1 fs-md" x-text="drawerItem.stack"></div>
               </div>
               <!-- Running app version (OCI org.opencontainers.image.version
@@ -11380,12 +11378,12 @@
                    running image doesn't expose a version label. Useful when the
                    tag itself is just :latest. -->
               <div x-show="drawerItem.app_version">
-                <div class="fs-3xs text-[var(--text-faint)] uppercase tracking-wider" x-text="t('item.running_version') || 'Running version'"></div>
+                <div class="fs-3xs text-[var(--text-faint)]" x-text="t('item.running_version') || 'Running version'"></div>
                 <div class="mono mt-1 fs-md"
                      x-text="(drawerItem.app_version && /^[0-9]/.test(drawerItem.app_version)) ? ('v' + drawerItem.app_version) : drawerItem.app_version"></div>
               </div>
               <div>
-                <div class="fs-3xs text-[var(--text-faint)] uppercase tracking-wider" x-text="t('drawer.replicas')"></div>
+                <div class="fs-3xs text-[var(--text-faint)]" x-text="t('drawer.replicas')"></div>
                 <div class="mt-1">
                 <span class="fs-display-xs font-semibold mono"
                       :class="(drawerItem.replicas.running < drawerItem.replicas.desired) ? 'text-[var(--warning)]' : 'text-[var(--success)]'"
@@ -11396,7 +11394,7 @@
                 </div>
               </div>
               <div x-show="drawerItem.placements && drawerItem.placements.length">
-                <div class="fs-3xs text-[var(--text-faint)] uppercase tracking-wider" x-text="t('drawer.placement')"></div>
+                <div class="fs-3xs text-[var(--text-faint)]" x-text="t('drawer.placement')"></div>
                 <div class="mt-1 space-y-1">
                   <template x-for="(p,i) in drawerItem.placements" :key="i">
                     <div class="fs-sm mono flex items-center gap-2 flex-wrap">
@@ -11431,7 +11429,7 @@
                    can be resolved, the row renders without a link
                    (the mapping is still visible). -->
               <div x-show="drawerItem.ports && drawerItem.ports.length">
-                <div class="fs-3xs text-[var(--text-faint)] uppercase tracking-wider" x-text="t('drawer.ports')"></div>
+                <div class="fs-3xs text-[var(--text-faint)]" x-text="t('drawer.ports')"></div>
                 <div class="mt-1 space-y-1">
                   <template x-for="(pt,i) in drawerItem.ports" :key="i">
                     <div class="fs-sm mono flex items-center gap-2 flex-wrap">
@@ -11460,7 +11458,7 @@
                    role="alert"
                    class="mt-2 p-2 rounded border"
                    :style="'background: var(--surface-2); border-color: var(--danger);'">
-                <div class="fs-3xs text-[var(--text-faint)] uppercase tracking-wider mb-1"
+                <div class="fs-3xs text-[var(--text-faint)] mb-1"
                      x-text="t('drawer.network_issue_title')"></div>
                 <div class="fs-xs text-[var(--text-dim)]" x-text="t('drawer.network_issue_body')"></div>
                 <div x-show="networkIssueAction(drawerItem)" class="mt-3 flex flex-wrap items-center gap-2">
@@ -11505,7 +11503,7 @@
               <div x-show="drawerItem.task_error && drawerItem.task_error.length"
                    class="mt-2 p-2 rounded border"
                    :style="'background: var(--surface-2); border-color: var(--' + (drawerItem.health === 'healthy' ? 'warning' : 'danger') + ');'">
-                <div class="fs-3xs text-[var(--text-faint)] uppercase tracking-wider mb-1"
+                <div class="fs-3xs text-[var(--text-faint)] mb-1"
                      x-text="drawerItem.health === 'healthy' ? (t('drawer.task_error_resolved_label') || t('drawer.task_error_label')) : t('drawer.task_error_label')"></div>
                 <div class="mono fs-xs whitespace-pre-wrap break-all"
                      :style="'color: var(--' + (drawerItem.health === 'healthy' ? 'warning' : 'danger') + ');'"
@@ -11569,7 +11567,7 @@
                                above. Labelling them the same either way let a
                                benign "missing certificate" warning read as the
                                proof of an out-of-memory kill. -->
-                          <div class="fs-3xs text-[var(--text-faint)] uppercase tracking-wider mb-1"
+                          <div class="fs-3xs text-[var(--text-faint)] mb-1"
                                x-text="drawerItem._diagnosis.evidence_supports_cause === false
                                  ? t('drawer.diagnose.evidence_label_unmatched')
                                  : t('drawer.diagnose.evidence_label')"></div>
@@ -11670,21 +11668,21 @@
                 </div>
               </div>
               <div x-show="drawerItem.command">
-                <div class="fs-3xs text-[var(--text-faint)] uppercase tracking-wider flex justify-between">
+                <div class="fs-3xs text-[var(--text-faint)] flex justify-between">
                   <span x-text="t('drawer.command')"></span>
                   <button type="button" @click="copy(drawerItem.command)" class="hover:text-[var(--text)]" x-text="t('drawer.copy')"></button>
                 </div>
                 <div class="mono fs-2xs break-all mt-1 text-[var(--text-dim)]" x-text="drawerItem.command"></div>
               </div>
               <div x-show="drawerItem.current_digest">
-                <div class="fs-3xs text-[var(--text-faint)] uppercase tracking-wider flex justify-between">
+                <div class="fs-3xs text-[var(--text-faint)] flex justify-between">
                   <span x-text="t('drawer.local_digest')"></span>
                   <button type="button" @click="copy(drawerItem.current_digest)" class="hover:text-[var(--text)]" x-text="t('drawer.copy')"></button>
                 </div>
                 <div class="mono fs-2xs break-all mt-1 text-[var(--text-dim)]" x-text="drawerItem.current_digest"></div>
               </div>
               <div x-show="drawerItem.remote_digest">
-                <div class="fs-3xs text-[var(--text-faint)] uppercase tracking-wider flex justify-between">
+                <div class="fs-3xs text-[var(--text-faint)] flex justify-between">
                   <span x-text="t('drawer.remote_digest')"></span>
                   <button type="button" @click="copy(drawerItem.remote_digest)" class="hover:text-[var(--text)]" x-text="t('drawer.copy')"></button>
                 </div>
@@ -11696,7 +11694,7 @@
                    x-text="t(drawerItem.status === 'error' ? 'drawer.digest_check_failed' : 'drawer.digest_check_kept',
                              { reason: drawerItem.digest_check_error, time: fmtDateTimeShort(drawerItem.digest_checked_ts) })"></div>
               <div x-show="drawerItem.updated">
-                <div class="fs-3xs text-[var(--text-faint)] uppercase tracking-wider" x-text="t('drawer.last_updated')"></div>
+                <div class="fs-3xs text-[var(--text-faint)]" x-text="t('drawer.last_updated')"></div>
                 <div class="mt-1 fs-sm mono" x-text="drawerItem.updated"></div>
               </div>
             </div>
@@ -11838,7 +11836,7 @@
   <div x-show="lastCreatedToken" class="fixed inset-0 z-50 fade-in">
     <div class="absolute inset-0 backdrop-strong"></div>
     <div class="relative flex items-center justify-center p-4 h-full overflow-auto scrollbar">
-      <div class="bg-[var(--surface)] border border-[var(--border)] rounded-md max-w-lg w-full"
+      <div class="panel panel--float max-w-lg w-full"
            role="dialog" aria-modal="true" :aria-label="t('admin.token_modal.title')"
            @keydown="_focusTrapKeydown($event, $el)">
         <div class="p-4 border-b border-[var(--border)]">
@@ -11890,7 +11888,7 @@
            :aria-label="notifyTemplateEditor.readOnly ? t('profile.notify_templates.modal_title') : t('admin.notify_templates.modal_title')"
            @keydown="_focusTrapKeydown($event, $el)"
            @keydown.escape.window="closeNotifyTemplateEditor()">
-        <div class="bg-[var(--surface)] border border-[var(--border)] rounded-md max-w-3xl w-full max-h-[90vh] overflow-y-auto scrollbar mt-[5vh]">
+        <div class="panel panel--float max-w-3xl w-full max-h-[90vh] overflow-y-auto scrollbar mt-[5vh]">
           <!-- Sticky header — title + reset link + close. -->
           <div class="p-4 border-b border-[var(--border)] flex justify-between items-start gap-3 sticky top-0 bg-[var(--surface)] z-10">
             <div class="min-w-0 flex-1">
@@ -12065,7 +12063,7 @@
            role="dialog" aria-modal="true" :aria-label="t('notifications.heading')"
            @keydown="_focusTrapKeydown($event, $el)"
            @keydown.escape.window="showNotificationsPopup=false">
-        <div class="bg-[var(--surface)] border border-[var(--border)] rounded-md max-w-3xl w-full max-h-[90vh] overflow-y-auto scrollbar mt-[5vh]">
+        <div class="panel panel--float max-w-3xl w-full max-h-[90vh] overflow-y-auto scrollbar mt-[5vh]">
           <div class="p-4 border-b border-[var(--border)] flex justify-between items-center sticky top-0 bg-[var(--surface)] z-10">
             <div>
               <h2 class="fs-xl font-semibold" x-text="t('notifications.heading')"></h2>
@@ -12884,7 +12882,7 @@
                   :class="aiSidebarSlashIdx === sIdx ? 'cmdpal-row-active' : ''"
                   @click="runAiSidebarSlashAction(act)"
                   @mouseenter="aiSidebarSlashIdx = sIdx">
-            <span class="cmdpal-kind-pill fs-3xs uppercase tracking-wider px-1.5 py-0.5 rounded"
+            <span class="cmdpal-kind-pill fs-3xs px-1.5 py-0.5 rounded"
                   :class="'cmdpal-kind-' + (act.group || 'actions')"
                   x-text="t('command_palette.group.' + (act.group || 'actions')) || (act.group || 'Action')"></span>
             <span class="flex-1 min-w-0">
@@ -12892,7 +12890,7 @@
               <span x-show="act.sub" class="block fs-2xs text-[var(--text-faint)] truncate mono" x-text="act.sub"></span>
             </span>
             <span x-show="act.destructive"
-                  class="pill pill-error fs-3xs uppercase tracking-wider inline-flex items-center gap-1">
+                  class="pill pill-error fs-3xs inline-flex items-center gap-1">
               <svg width="9" height="9" aria-hidden="true">
                 <use :href="'/img/ui-sprite.svg?v=' + (window.OG_VERSION || '') + '#icon-alert-triangle'"/>
               </svg>
@@ -13052,7 +13050,7 @@
              the panel even though the keydown was firing. -->
         <div id="cmdpal-card"
              style="max-height: 80vh;"
-             class="bg-[var(--surface)] border border-[var(--border)] rounded-md max-w-2xl w-full flex flex-col overflow-hidden shadow-xl"
+             class="panel panel--float max-w-2xl w-full flex flex-col overflow-hidden"
              @click.stop>
           <div class="flex items-center gap-2 p-3 border-b border-[var(--border)]">
             <svg width="16" height="16" class="text-[var(--text-faint)]" aria-hidden="true">
@@ -13133,7 +13131,7 @@
                           @mouseenter="commandPaletteSelectedIdx = i"
                           class="cmdpal-row w-full text-start px-3 py-2 cursor-pointer flex items-center gap-3 border-b border-[var(--border)] last:border-0"
                           :class="commandPaletteSelectedIdx === i ? 'cmdpal-row-active' : ''">
-                  <span class="cmdpal-kind-pill fs-3xs uppercase tracking-wider px-1.5 py-0.5 rounded"
+                  <span class="cmdpal-kind-pill fs-3xs px-1.5 py-0.5 rounded"
                         :class="'cmdpal-kind-' + r.group"
                         x-text="t('command_palette.group.' + r.group)"></span>
                     <span class="flex-1 min-w-0">
@@ -13163,7 +13161,7 @@
       <div class="relative flex items-center justify-center p-4 h-full overflow-auto scrollbar"
            role="dialog" aria-modal="true" :aria-label="t('hotkeys.title')"
            @keydown="_focusTrapKeydown($event, $el)">
-        <div class="bg-[var(--surface)] border border-[var(--border)] rounded-md max-w-2xl w-full max-h-[90vh] overflow-y-auto scrollbar">
+        <div class="panel panel--float max-w-2xl w-full max-h-[90vh] overflow-y-auto scrollbar">
           <div class="p-4 border-b border-[var(--border)] flex justify-between items-center sticky top-0 bg-[var(--surface)] z-10">
             <div class="flex items-start gap-2">
               <!-- Header icon matches the Settings sidebar's `shortcuts`
@@ -13184,7 +13182,7 @@
           <div class="p-5 grid grid-cols-1 md:grid-cols-2 gap-5">
             <template x-for="group in hotkeyGroups()" :key="group.title">
               <section>
-                <h3 class="font-semibold fs-sm uppercase tracking-wider text-[var(--text-faint)] mb-2" x-text="group.title"></h3>
+                <h3 class="font-semibold fs-sm text-[var(--text-faint)] mb-2" x-text="group.title"></h3>
                 <ul class="space-y-1.5">
                   <template x-for="entry in group.items" :key="entry.label">
                     <li class="flex items-center justify-between gap-3 fs-sm">
@@ -13222,7 +13220,7 @@
     <!-- A click beside the window must not end a live shell. The X and Shift+Esc still do. -->
     <div @click="terminalState !== 'connected' && closeHostTerminal()" class="absolute inset-0 backdrop-strong"></div>
     <div class="relative flex items-center justify-center p-4 h-full overflow-auto scrollbar">
-      <div class="bg-[var(--surface)] border border-[var(--border)] rounded-md max-w-5xl w-full flex flex-col modal-panel--default-height"
+      <div class="panel panel--float max-w-5xl w-full flex flex-col modal-panel--default-height"
            role="dialog" aria-modal="true" :aria-label="t('hosts_extra_ssh.terminal.modal_title', { host: terminalHost && (terminalHost.label || terminalHost.id) || '' })"
            @keydown="_focusTrapKeydown($event, $el)">
         <header class="p-3 border-b border-[var(--border)] flex justify-between items-center gap-3 bg-[var(--surface)] z-10 flex-shrink-0">

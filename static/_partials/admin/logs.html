@@ -13,7 +13,7 @@
             x-text="t('admin.logs.subtab_files')"></button>
   </div>
 
-  <section x-show="logsSubTab==='live'" class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-4">
+  <section x-show="logsSubTab==='live'" class="panel p-4">
     <div class="flex flex-wrap items-center gap-2 mb-3">
       <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
         <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-file-text"/>
@@ -103,7 +103,7 @@
          Each chip carries a count of matching lines in the LIVE
          ring buffer. -->
     <div class="log-pattern-bar flex flex-wrap items-center gap-1.5 mb-3 pb-3 border-b border-[var(--border)]">
-      <span class="fs-2xs text-[var(--text-faint)] uppercase tracking-wider"
+      <span class="fs-2xs text-[var(--text-faint)]"
             x-text="t('admin.logs.patterns.strip_label')"></span>
       <template x-for="def in logPatternDefs" :key="def.id">
         <button type="button"
@@ -170,7 +170,7 @@
        a Save here triggers the same POST /api/settings call
        and the same effective-value re-resolution as a Save
        there. -->
-  <section x-show="logsSubTab==='files' && tuningLoaded" class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-4">
+  <section x-show="logsSubTab==='files' && tuningLoaded" class="panel p-4">
     <div class="flex items-center gap-2 mb-3">
       <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
         <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-clock"/>
@@ -226,7 +226,7 @@
     </div>
   </section>
 
-  <section x-show="logsSubTab==='files'" class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-4 space-y-3">
+  <section x-show="logsSubTab==='files'" class="panel p-4 space-y-3">
     <div class="flex flex-wrap items-center gap-2">
       <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
         <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-archive"/>
@@ -252,7 +252,7 @@
     </div>
     <div class="overflow-x-auto scrollbar" x-show="logFilesLoaded">
       <table class="w-full fs-sm">
-        <thead class="bg-[var(--surface-2)] fs-2xs uppercase tracking-wider text-[var(--text-faint)]">
+        <thead class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)]">
         <tr>
           <th class="text-start px-3 py-2" x-text="t('columns.name')"></th>
           <th class="text-start px-3 py-2" x-text="t('columns.size')"></th>
@@ -382,7 +382,7 @@
            severity-filter cross-tab pattern. Counts come from
            `logFilePatternCount` (parsed file lines, not the ring). -->
       <div class="log-pattern-bar flex flex-wrap items-center gap-1.5 pb-2 mb-1">
-        <span class="fs-2xs text-[var(--text-faint)] uppercase tracking-wider"
+        <span class="fs-2xs text-[var(--text-faint)]"
               x-text="t('admin.logs.patterns.strip_label')"></span>
         <template x-for="def in logPatternDefs" :key="def.id">
           <button type="button"

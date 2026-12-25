@@ -444,7 +444,9 @@ The legacy `/api/hosts` endpoint composes `/list` + `/one` per-row and shares th
 
 `POST /api/hosts/test` (admin) validates one host row from the Admin → Hosts editor before it is saved, using the same probe code as the live path, so a pass here is a pass in the Hosts view. Body: the row's provider fields (`host_id`, `beszel_name`, `pulse_name`, `ne_url`, `webmin_url`, `address`, …) plus an optional `snmp_enabled` boolean — when present it decides whether SNMP is walked, so an unsaved row with SNMP unticked is not probed; without it the saved row's SNMP setting applies. Answers one `{ok, skipped, detail}` object per provider.
 
-For time-series charts (1 / 6 / 24 / 168 hour windows):
+For time-series charts (1 / 6 / 24 / 168 hour windows). `host_id` alone is enough: it answers from the first of
+node-exporter, Beszel, Pulse and Webmin that has stored readings, also while that host's agent is silent. Adding the
+host's Beszel id as `system_id` picks its Beszel readings:
 
 ```bash
 curl -sS -H "Authorization: Bearer $TOKEN" \

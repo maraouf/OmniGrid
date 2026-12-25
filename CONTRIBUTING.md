@@ -94,9 +94,16 @@ storage backend, etc.) the issue + design conversation should land
 OmniGrid runs without containers for development.
 
 ```bash
+# Python 3.15 in the project's own .venv (git-ignored; the commit hook uses it).
+#   macOS:   brew install --skip-link python@3.15
+#            "$(brew --prefix python@3.15)/bin/python3.15" -m venv .venv
+#            source .venv/bin/activate
+#   Windows: py -3.15 -m venv .venv
+#            .venv\Scripts\activate
+
 # Python deps (httpx, fastapi, uvicorn, prometheus-client, pydantic, bcrypt,
 #   python-multipart, python-dotenv, pysnmp, asyncssh, beautifulsoup4, …)
-pip install -r requirements.txt
+pip install -r requirements.txt -r requirements-dev.txt
 
 # Frontend deps (Alpine.js, SweetAlert2, Tailwind v4 browser JIT, xterm.js).
 # These live committed under node_modules/ — no build step.

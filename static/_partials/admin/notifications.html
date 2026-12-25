@@ -1,5 +1,5 @@
 <!--suppress HtmlUnknownAttribute, HtmlUnknownTag, HtmlFormInputWithoutLabel -->
-<section x-show="adminTab==='notifications'" class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5">
+<section x-show="adminTab==='notifications'" class="panel p-5">
   <!-- Title row. Pill state mirrors whichever medium is most
        visibly enabled (the in-app store is always on; Apprise +
        Telegram show their own per-medium gate in their tabs). -->
@@ -77,7 +77,7 @@
          (DB retention window, popup pagination, SPA poll cadence),
          so they live inside the In-app tab body. -->
     <details x-show="isAdmin()"
-             class="mt-4 bg-[var(--surface-2)] border border-[var(--border)] rounded-md p-3">
+             class="mt-4 well p-3">
       <summary class="cursor-pointer fs-sm font-medium select-none flex items-center gap-2">
         <svg width="12" height="12" class="transition-transform" aria-hidden="true">
           <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-right"/>
@@ -287,7 +287,7 @@
          don't fit. -->
     <!-- Telegram tunables — collapsible, matching the Public IP / Weather /
          Portainer / OIDC Tunables sections. -->
-    <details x-show="isAdmin()" class="mt-4 bg-[var(--surface-2)] border border-[var(--border)] rounded-md p-3">
+    <details x-show="isAdmin()" class="mt-4 well p-3">
       <summary class="cursor-pointer fs-sm font-medium select-none flex items-center gap-2">
         <svg width="12" height="12" class="transition-transform" aria-hidden="true">
           <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-right"/>
@@ -473,7 +473,7 @@
         <table x-show="telegramLinksLoaded && telegramLinks.length > 0"
                class="w-full fs-xs">
           <thead>
-          <tr class="bg-[var(--surface-2)] fs-2xs uppercase tracking-wider text-[var(--text-faint)]">
+          <tr class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)]">
             <th class="text-start px-2 py-1.5" x-text="t('admin.notifications.telegram_links_col_user')"></th>
             <th class="text-start px-2 py-1.5" x-text="t('admin.notifications.telegram_links_col_role')"></th>
             <th class="text-start px-2 py-1.5" x-text="t('admin.notifications.telegram_links_col_tg_id')"></th>
@@ -575,7 +575,7 @@
      snapshots, don't share POSTs, and don't share success/error
      chips. ============ -->
 <section x-show="adminTab==='notifications'"
-         class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5 mt-4">
+         class="panel p-5 mt-4">
   <div class="flex items-center gap-2 mb-1">
     <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
       <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-zap"/>
@@ -626,7 +626,7 @@
           <template x-if="cat.groups">
             <template x-for="grp in notifyCategoryFilteredGroups(cat)" :key="'admin-grp-' + grp.label">
               <div>
-                <div class="fs-xs font-semibold text-[var(--text)] uppercase tracking-wider pt-2 pb-1 mt-1"
+                <div class="fs-xs font-semibold text-[var(--text)] pt-2 pb-1 mt-1"
                      style="border-top: 1px solid var(--border);"
                      x-text="t('admin.notifications.events.' + grp.label)"></div>
                 <template x-for="kind in ['success', 'failure']" :key="'admin-grp-' + grp.label + '-' + kind">

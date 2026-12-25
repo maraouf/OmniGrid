@@ -1071,7 +1071,7 @@ export default {
       // Skipping NE-only hosts here was the bug that left the new
       // historical-charts path unreachable from the bulk-expand
       // entry point.
-      if (key && (host.beszel_id || host.ne_url || host.pulse_name || host.webmin_name) && !this.hostHistory[key]) {
+      if (key && this.hostHasHistory(host) && !this.hostHistory[key]) {
         this.loadHostHistory(host.beszel_id || '', host.id);
       }
     }
@@ -1090,7 +1090,7 @@ export default {
       if (!host) {
         continue;
       }
-      if (host.beszel_id || host.ne_url || host.pulse_name || host.webmin_name) {
+      if (this.hostHasHistory(host)) {
         const key = this.hostHistoryKey(host);
         const cached = key && this.hostHistory && this.hostHistory[key];
         if (this._historyWanted(cached, 'series')) {
@@ -1122,7 +1122,7 @@ export default {
     // chart values + the freshness stamp stay in sync with the
     // host-list refresh interval.
     if (this.drawerHost
-      && (this.drawerHost.beszel_id || this.drawerHost.ne_url || this.drawerHost.pulse_name || this.drawerHost.webmin_name)) {
+      && this.hostHasHistory(this.drawerHost)) {
       this.loadHostHistory(
         this.drawerHost.beszel_id || '',
         this.drawerHost.id,
@@ -1278,7 +1278,7 @@ export default {
       // kick off the history fetch immediately if the cache is
       // still empty. Same gate the observer + 15s poll uses.
       try {
-        if (row.beszel_id || row.ne_url || row.pulse_name || row.webmin_name) {
+        if (this.hostHasHistory(row)) {
           const histKey = this.hostHistoryKey(row);
           const cached = histKey && this.hostHistory && this.hostHistory[histKey];
           if (this._historyWanted(cached, 'series')) {

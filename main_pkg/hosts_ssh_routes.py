@@ -2171,6 +2171,21 @@ def _with_page_disk(series: list, host_id: str, own_table: str, hours: int) -> l
         return series
 
 
+def _beszel_history(hid: str, h: int) -> dict:
+    """One host's charts from the stored Beszel readings, never from the hub."""
+    from logic import host_beszel_sampler as _hbs
+    try:
+        series = _hbs.history_series(hid, h)
+    except Exception as e:  # noqa: BLE001
+        return {"series": [], "error": f"host_beszel_sampler: {e}"}
+    return {
+        "series": _bucket_drawer_series(
+            _with_page_disk(series, hid, "host_beszel_samples", h), h),
+        "source": "beszel_local",
+        "error": None,
+    }
+
+
 @app.get("/api/hosts/history")
 def api_hosts_history(system_id: str = "", hours: int = 1, host_id: str = ""):
     """Return time-series stats for one host.
@@ -2191,7 +2206,9 @@ def api_hosts_history(system_id: str = "", hours: int = 1, host_id: str = ""):
        into the same series envelope Beszel returns, so the SPA's chart
        helpers work unchanged. Lets node-exporter-only hosts (no Beszel
        agent at all) get historical CPU / Memory / Disk / Network
-       charts in the host drawer.
+       charts in the host drawer. With no such rows the stored Beszel
+       readings are next, then Pulse and Webmin: the page has no Beszel
+       id to send while the agent is silent.
     """
     h = max(1, min(168, int(hours)))
     sid = (system_id or "").strip()
@@ -2200,13 +2217,14 @@ def api_hosts_history(system_id: str = "", hours: int = 1, host_id: str = ""):
     if not sid and hid:
         # NE / Pulse path — dispatch on which sampler has rows for
         # this host. Beszel-only hosts come through the system_id
-        # branch below; the host_id branch is for hosts whose
-        # primary surface is node-exporter OR Pulse.
+        # branch below while their agent reports; while it is silent
+        # the row has no id and they land here too.
         #
         # Resolution order:
         # 1. Try host_metrics_sampler first (NE-only host) — most
         #    common case on this branch.
-        # 2. Fall through to host_pulse_sampler when the curated
+        # 2. Stored Beszel readings, when there are any.
+        # 3. Fall through to host_pulse_sampler when the curated
         #    row has a `pulse_name` AND the NE table has no rows
         #    for this host. Pulse-only hosts (Proxmox VMs without
         #    a Beszel agent or node-exporter) land here so the
@@ -2227,9 +2245,12 @@ def api_hosts_history(system_id: str = "", hours: int = 1, host_id: str = ""):
         # provider's identifier. Avoids unnecessary queries on an
         # NE-only host that's temporarily empty (no need to mask
         # "host is idle" with a confusing Pulse / Webmin zero).
-        # Order: Pulse → Webmin. Pulse first because Pulse-only hosts
-        # are more common (Proxmox VMs); Webmin-only hosts are rare.
+        # Order: Beszel → Pulse → Webmin. Beszel first because its page
+        # charts come from there whenever the agent reports.
         if not series:
+            beszel = _beszel_history(hid, h)
+            if beszel["series"]:
+                return beszel
             try:
                 curated = _load_hosts_config()
             except (json.JSONDecodeError, ValueError, OSError):
@@ -2321,17 +2342,7 @@ def api_hosts_history(system_id: str = "", hours: int = 1, host_id: str = ""):
     #      dead code for that future need.
     if not hid:
         return {"series": [], "error": "host_id required for Beszel local-only path"}
-    from logic import host_beszel_sampler as _hbs
-    try:
-        local_series = _hbs.history_series(hid, h)
-    except Exception as e:  # noqa: BLE001
-        return {"series": [], "error": f"host_beszel_sampler: {e}"}
-    return {
-        "series": _bucket_drawer_series(
-            _with_page_disk(local_series, hid, "host_beszel_samples", h), h),
-        "source": "beszel_local",
-        "error": None,
-    }
+    return _beszel_history(hid, h)
 
 
 # noinspection PyTypeChecker,PyUnresolvedReferences

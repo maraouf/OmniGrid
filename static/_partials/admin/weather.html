@@ -18,7 +18,7 @@
      section-owned save that bundles per-section tunables + plain
      settings into one POST. Test-before-Save gate only applies to
      WeatherAPI (Open-Meteo has no key to validate). -->
-<section x-show="adminTab==='weather'" class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5">
+<section x-show="adminTab==='weather'" class="panel p-5">
   <div class="flex items-center justify-between gap-2 mb-2">
     <div class="flex items-center gap-2">
       <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
@@ -57,7 +57,7 @@
        moon data) vs WeatherAPI.com (requires free key, full moon
        astronomy). Radio-group ARIA so screen readers announce as
        a single mutually-exclusive choice. -->
-  <fieldset class="mb-4 border border-[var(--border)] rounded-md p-3"
+  <fieldset class="mb-4 p-3 well"
             :disabled="isReadonly() || !settings.weather_enabled">
     <legend class="fs-xs font-medium px-1" x-text="t('admin.weather.provider_label')"></legend>
     <p class="fs-xs text-[var(--text-faint)] mb-2" x-text="t('admin.weather.provider_hint')"></p>
@@ -131,7 +131,7 @@
        NOT operator-set here. Removes the old default_label/lat/lon
        form fields that were confusing alongside the user-side
        location pref. -->
-  <div class="mb-4 p-3 rounded-md border border-[var(--border)] bg-[var(--surface-2)]">
+  <div class="mb-4 p-3 well">
     <div class="flex items-start gap-2">
       <svg width="14" height="14" class="text-[var(--text-dim)] flex-shrink-0 mt-0.5" aria-hidden="true">
         <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-map-pin"/>
@@ -194,7 +194,7 @@
        that every other admin tab's tunable block uses — matches
        Assets / Notifications / AI / Port-scan tabs visually. -->
   <details x-show="isAdmin()"
-           class="bg-[var(--surface-2)] border border-[var(--border)] rounded-md p-3 mb-4">
+           class="well p-3 mb-4">
     <summary class="cursor-pointer fs-sm font-medium select-none flex items-center gap-2">
       <svg width="12" height="12" class="transition-transform" aria-hidden="true">
         <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-right"/>
@@ -264,7 +264,7 @@
        Settings > Profile > Formats datetime_format pref (the
        canonical SPA date formatter — single source of truth across
        every history-rendering surface). -->
-  <details class="bg-[var(--surface-2)] border border-[var(--border)] rounded-md p-3 mb-4"
+  <details class="well p-3 mb-4"
            @toggle="if ($event.target.open) { loadWeatherHistory(); }">
     <summary class="cursor-pointer fs-sm font-medium select-none flex items-center gap-2">
       <svg width="12" height="12" class="transition-transform" aria-hidden="true">

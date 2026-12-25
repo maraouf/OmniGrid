@@ -9,7 +9,7 @@
 <div x-show="adminTab==='port_scan'" class="space-y-4">
 
   <!-- HEADER CARD: master toggle + intro -->
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5">
+  <section class="panel p-5">
     <!-- Title row + Enabled/Disabled pill — matches Admin →
          SSH / Portainer / Notifications visual rhythm. Port Scan
          was originally filed under Admin → Providers but it isn't
@@ -64,7 +64,7 @@
 
   <!-- TCP CARD: default-port CSV + the four TCP tunables
        (timeout / concurrency / outer budget / banner-grab). -->
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5">
+  <section class="panel p-5">
     <div class="flex items-center gap-2 mb-2">
       <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
         <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-search"/>
@@ -266,7 +266,7 @@
          default — UDP is more conspicuous on the network and the
          probe templates trigger logged events on some services
          (Asterisk SIP, IPMI BMC). -->
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5">
+  <section class="panel p-5">
     <div class="flex items-center gap-2 mb-2">
       <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
         <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-search"/>
@@ -374,7 +374,7 @@
        Disabled when the master toggle is off (the runner short-
        circuits with a no-op anyway, but disabling matches the
        existing TCP / UDP block behaviour). -->
-  <section class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5">
+  <section class="panel p-5">
     <div class="flex items-center gap-2 mb-2">
       <svg width="14" height="14" class="text-[var(--text-dim)]" aria-hidden="true">
         <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-calendar"/>

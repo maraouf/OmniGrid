@@ -26,7 +26,6 @@
       label: <string>,              // visible chip text
       title?: <string>,             // optional :title for tooltip
       dotColor?: <CSS colour>,      // optional leading dot (Live/Off)
-      activeBg?: <Tailwind class>,  // override active bg (default: --primary)
       activeText?: <Tailwind class> // paired active text token
     }
 
@@ -54,7 +53,7 @@
   others crashed on every mount). `$data['rpLeadingLabel']` returns
   undefined cleanly when the parent scope doesn't declare it.
 -->
-<div class="flex items-center gap-0 bg-[var(--surface-2)] rounded-md p-0.5 border border-[var(--border)]"
+<div class="seg gap-0.5"
      :class="$data['rpExtraClass'] ? $data['rpExtraClass'] : ''"
      role="radiogroup"
      :aria-label="rpAriaLabel"
@@ -67,7 +66,7 @@
        aria-hidden — screen-readers hear only the radio options. -->
   <span x-show="$data['rpLeadingLabel']"
         aria-hidden="true"
-        class="px-1.5 fs-3xs text-faint uppercase tracking-wider"
+        class="px-1.5 fs-3xs text-faint"
         x-text="$data['rpLeadingLabel']"></span>
   <template x-for="opt in rpOptions" :key="opt.value">
     <button type="button"
@@ -78,9 +77,7 @@
             :disabled="$data['rpBusy']"
             :title="opt.title || ''"
             :class="rpCurrent === opt.value
-              ? (opt.activeBg
-                  ? (opt.activeBg + ' ' + (opt.activeText || 'text-[var(--text-on-primary)]'))
-                  : 'bg-[var(--primary)] text-[var(--text-on-primary)]')
+              ? (opt.activeText || 'text-[var(--text)]')
               : 'text-[var(--text-dim)] hover:text-[var(--text)]'"
             class="px-2 py-0.5 rounded fs-xs font-medium transition flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
             @click="rpOnChange(opt.value)">

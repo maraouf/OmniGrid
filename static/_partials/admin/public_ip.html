@@ -1,5 +1,5 @@
 <!--suppress HtmlUnknownAttribute -->
-<section x-show="adminTab==='public_ip'" class="bg-[var(--surface)] border border-[var(--border)] rounded-md p-5">
+<section x-show="adminTab==='public_ip'" class="panel p-5">
   <!-- Title row + Enabled/Disabled pill — matches every other
        master-toggled admin tab (Asset Inventory / SSH /
        Portainer / OIDC) for visual consistency. -->
@@ -68,7 +68,7 @@
        `savePublicIpSection()` POSTs them in one body so dirty
        / undirty round-trip cleanly. Same bounds-chips +
        effective-label shape every Admin → Config row uses. -->
-  <details x-show="isAdmin()" class="mt-3 bg-[var(--surface-2)] border border-[var(--border)] rounded-md p-3">
+  <details x-show="isAdmin()" class="mt-3 well p-3">
     <summary class="cursor-pointer fs-sm font-medium select-none flex items-center gap-2">
       <svg width="12" height="12" class="transition-transform" aria-hidden="true">
         <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-right"/>
@@ -160,7 +160,7 @@
        CHANGES (public_ip_history). Lazy-loaded on first expand; the refresh
        button reloads the table in place. Mirrors the Weather Recent-samples
        panel (same details + chevron + database icon + refresh shape). -->
-  <details class="mt-3 bg-[var(--surface-2)] border border-[var(--border)] rounded-md p-3"
+  <details class="mt-3 well p-3"
            @toggle="if ($event.target.open) { loadPublicIpHistory(); }">
     <summary class="cursor-pointer fs-sm font-medium select-none flex items-center gap-2">
       <svg width="12" height="12" class="transition-transform" aria-hidden="true">
