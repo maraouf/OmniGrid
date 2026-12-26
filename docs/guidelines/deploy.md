@@ -362,6 +362,10 @@ Secrets tab should list:
 - `DEPLOY_SSH_KEY` (added `<timestamp>`)
 - `REGISTRY_TOKEN`
 
+When a deploy fails with "The registry refused REGISTRY_TOKEN", that token was deleted or has expired: create a new one
+with read and write permission for packages, save it here under the same name, and re-run the failed deploy. No new
+commit is needed.
+
 Variables tab should list the five required variables above. `SERVICE_NAME` stays unset (resolved
 at run time).
 

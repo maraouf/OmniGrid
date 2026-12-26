@@ -70,6 +70,33 @@ for _ in range(2):
 ''')
 
 
+def test_a_value_the_device_stopped_sending_expires_while_it_answers(tmp_path):
+    """Switches showed 100 % CPU they never reported. The device keeps answering
+    and is looked at all day, and neither may start the value's day again."""
+    run_isolated(tmp_path, _SETUP + r'''
+from logic import snmp
+SW = {"id": "sw", "enabled": True, "address": "192.0.2.9", "snmp_name": "sw", "snmp": {"enabled": True}}
+set_setting("hosts_config", json.dumps([SW]))
+async def answers(*_a, **_k):
+    return {"hosts": {"sw": {"host_hostname": "sw", "host_uptime_s": 500, "snmp_name": "sw"}}, "error": None}
+snmp.probe_snmp = answers
+gather.save_host_snapshots({"sw": {"host_cpu_percent": 100.0, "host_uptime_s": 400}})
+began = time.time(); clock = [began]; time.time = lambda: clock[0]
+def cpu(hours):
+    clock[0] = began + hours * 3600
+    gather.forget_cached_snapshots()
+    st = state(); st["active"] = {"snmp"}
+    got, merged = status(st, SW)
+    assert (got, merged["host_uptime_s"]) == ("up", 500), (hours, got, merged)
+    return merged.get("host_cpu_percent"), "host_cpu_percent" in (merged.get("_stale_fields") or [])
+for hours in (0, 1, 8, 16, 23):
+    assert cpu(hours) == (100.0, True), hours
+for hours in (25, 26, 60):
+    assert cpu(hours) == (None, False), hours
+assert "host_cpu_percent" not in json.loads(sql("SELECT data FROM host_snapshots WHERE host='sw'")[0][0])
+''')
+
+
 def test_the_list_does_not_call_a_silent_host_up(tmp_path):
     run_isolated(tmp_path, _SETUP + r'''
 from logic import reachability

@@ -383,6 +383,7 @@ this whole block to `[X.Y.0]` and adds a fresh empty `[Unreleased]` above.
 
 ### Internal
 
+- **A deploy that can't sign in to the image registry says why.** The log and the failure message name the problem, such as a token that has to be renewed, and never show the token. A network fault is tried again first.
 - **The project can be worked on from a Mac as well as from Windows.** The commit checks use the project's own Python environment on both, the check that refuses assistant lines in commit messages also runs on a Mac, and the style checker works on a fresh copy, where a file it needs was left out.
 - **The page's own code is now tested by running it.** The tests build the real page, press every Save against a throwaway server and check that nothing is refused or dropped. The commit hook also adds its line-ending fixes to the commit again, and a check that couldn't run counts as failed.
 - **The old review-ideas backlog is gone.** `notes/note_review_ideas.txt` held ideas from earlier review rounds that are no longer wanted, so it was deleted (it remains in git history). The code and performance reviewer agents no longer expect it; the UX reviewer starts a fresh file with new ideas only.
