@@ -321,13 +321,15 @@ export default {
   // new external image source, add its host to BOTH this regex AND that
   // backend allowlist. Current sources: TMDB poster art (tmdb.org /
   // themoviedb.org) for Seerr suggestions.
-  proxiedImageUrl(url) {
+  // `size` is one of TMDB's widths (w185, w342) for a picture shown small;
+  // without it the file is the one the address names.
+  proxiedImageUrl(url, size) {
     const u = (url || '').toString().trim();
     if (!u) {
       return '';
     }
     if (/^https?:\/\/(?:[a-z0-9-]+\.)*(?:tmdb\.org|themoviedb\.org)\//i.test(u)) {
-      return '/api/image-proxy?url=' + encodeURIComponent(u);
+      return '/api/image-proxy?url=' + encodeURIComponent(size ? u.replace(/\/t\/p\/[^/]+\//, '/t/p/' + size + '/') : u);
     }
     return u;  // not a proxied host — leave direct (relative / internal / LAN)
   },

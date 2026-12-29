@@ -1040,53 +1040,29 @@ def _sniff_image_type(data: bytes) -> str:
     return ""
 
 
-@app.get("/api/services/{host_id}/{service_idx}/image-proxy")
-async def api_service_image_proxy(host_id: str, service_idx: int,
-                                  _admin: AdminUser, path: str = ""):
-    """Admin-only: proxy ONE authenticated thumbnail for a chip's app.
-
-    ``path`` is an OPAQUE, app-relative image reference that the chip's own
-    skill emitted in its rich-items result (e.g. a Plex metadata thumb key for
-    Tautulli, a ``/...`` poster path for Bazarr). The per-app module's
-    ``image_proxy_url(chip, base, path) -> (url, headers)`` hook validates the
-    path (rejecting absolute URLs / traversal — SSRF guard) and builds the
-    absolute upstream URL + auth headers against the chip's OWN base, so the
-    fetch can only ever hit the configured app host. We stream the bytes back
-    with the upstream content-type so the api_key never lands in the browser.
-
-    Apps whose thumbnails are public CDN URLs (the *arr family via TMDB
-    ``remoteUrl``, Seerr avatars via plex.tv) do NOT route here — the SPA loads
-    those direct. Apps without an ``image_proxy_url`` hook return 400."""
-    host_row, chip, mod = _resolve_chip_app_module(host_id, service_idx)
-    if mod is None or not hasattr(mod, "image_proxy_url"):
-        raise HTTPException(400, "no image proxy for this app")
-    # The module resolves its own base URL internally (encapsulation — the
-    # route stays free of the apps package's internals) and raises ValueError
-    # on a bad / missing path or unconfigured URL.
+def _app_image_url(mod, host_row: dict, chip: dict, path: str) -> "tuple[str, dict]":
+    """Where a chip's image lives and the headers to fetch it with. The module
+    resolves its own base URL and refuses a bad or missing path."""
+    from urllib.parse import urlsplit  # noqa: PLC0415
     try:
-        url, headers = mod.image_proxy_url(host_row, chip, path or "")
+        url, headers = mod.image_proxy_url(host_row, chip, path)
     except (ValueError, TypeError) as e:
         raise HTTPException(400, f"bad image path: {e}")
-    from urllib.parse import urljoin, urlsplit  # noqa: PLC0415
     try:
         parts = urlsplit((url or "").strip())
     except (ValueError, TypeError):
         raise HTTPException(400, "module produced a bad url")
     if parts.scheme not in ("http", "https") or not parts.netloc:
         raise HTTPException(400, "module produced a non-http url")
-    # Disk-cache hit — serve without re-fetching. Keyed by the resolved upstream
-    # URL + a NON-SENSITIVE per-chip cache tag (never the raw credential — see
-    # logic/image_cache.py:_key). A public-CDN cover (no auth header) gets an
-    # empty tag so it dedups across providers; an authenticated per-chip image
-    # gets a coarse "<host>:<idx>" tag so it stays distinct.
-    from logic import image_cache  # noqa: PLC0415
-    _authed = bool(headers and (headers.get("Authorization") or headers.get("X-Api-Key")))
-    _cache_tag = f"{host_id}:{service_idx}" if _authed else ""
-    # Disk get/put run off the event loop (file I/O + opportunistic prune scan).
-    _hit = await asyncio.to_thread(image_cache.get, url, _cache_tag)
-    if _hit is not None:
-        return Response(content=_hit[0], media_type=_hit[1],
-                        headers=image_cache.image_headers("hit"))
+    return url, headers
+
+
+async def _fetch_app_image(mod, host_row: dict, chip: dict, url: str, headers: dict) -> "tuple[bytes, str]":
+    """Fetch one image: ``(bytes, content type)``. Raises ``HTTPException`` for
+    what the site answered and ``ConnectionError`` when it didn't."""
+    from urllib.parse import urljoin, urlsplit  # noqa: PLC0415
+    from logic.tls import shared_context  # noqa: PLC0415
+    parts = urlsplit(url)
     # Manual redirect loop (follow_redirects=False) so EACH hop's host is
     # re-validated before following — the module hook only validated hop 1, so a
     # 30x off an allowlisted host is otherwise an SSRF escape (a redirect to a LAN
@@ -1107,7 +1083,7 @@ async def api_service_image_proxy(host_id: str, service_idx: int,
         # so auto-following would defeat the guard. Pinned against a future
         # httpx default change.
         # noinspection PyArgumentEqualDefault
-        async with httpx.AsyncClient(verify=False, timeout=15.0,
+        async with httpx.AsyncClient(verify=await shared_context("unverified"), timeout=15.0,
                                      follow_redirects=False) as cli:
             for _hop in range(4):  # initial GET + up to 3 redirects
                 r = await cli.get(cur_url, headers=cur_headers)
@@ -1129,7 +1105,7 @@ async def api_service_image_proxy(host_id: str, service_idx: int,
             else:
                 raise HTTPException(502, "too many upstream redirects")
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
-        raise HTTPException(502, f"upstream image fetch failed: {type(e).__name__}")
+        raise ConnectionError(f"upstream image fetch failed: {type(e).__name__}")
     if r is None:
         raise HTTPException(502, "upstream image fetch failed")
     if r.status_code == 404:
@@ -1169,6 +1145,57 @@ async def api_service_image_proxy(host_id: str, service_idx: int,
                 f"{len(body)} bytes, starts: {snippet[:60]!r}) — if this is HTML "
                 f"the upstream isn't authenticating the image fetch")
         ctype = sniffed
+    return body, ctype
+
+
+@app.get("/api/services/{host_id}/{service_idx}/image-proxy")
+async def api_service_image_proxy(host_id: str, service_idx: int,
+                                  _admin: AdminUser, path: str = ""):
+    """Admin-only: proxy ONE authenticated thumbnail for a chip's app.
+
+    ``path`` is an OPAQUE, app-relative image reference that the chip's own
+    skill emitted in its rich-items result (e.g. a Plex metadata thumb key for
+    Tautulli, a ``/...`` poster path for Bazarr). The per-app module's
+    ``image_proxy_url(chip, base, path) -> (url, headers)`` hook validates the
+    path (rejecting absolute URLs / traversal — SSRF guard) and builds the
+    absolute upstream URL + auth headers against the chip's OWN base, so the
+    fetch can only ever hit the configured app host. We stream the bytes back
+    with the upstream content-type so the api_key never lands in the browser.
+
+    Apps whose thumbnails are public CDN URLs (the *arr family via TMDB
+    ``remoteUrl``, Seerr avatars via plex.tv) do NOT route here — the SPA loads
+    those direct. Apps without an ``image_proxy_url`` hook return 400."""
+    host_row, chip, mod = _resolve_chip_app_module(host_id, service_idx)
+    if mod is None or not hasattr(mod, "image_proxy_url"):
+        raise HTTPException(400, "no image proxy for this app")
+    # A small version where the app's module knows one, else the image itself.
+    small = getattr(mod, "image_thumb", None)
+    refs = [p for p in ((small(path) if small else ""), path or "") if p] or [""]
+    wanted = [_app_image_url(mod, host_row, chip, p) for p in refs]
+    url, headers = wanted[0]
+    # Disk-cache hit — serve without re-fetching. Keyed by the resolved upstream
+    # URL + a NON-SENSITIVE per-chip cache tag (never the raw credential — see
+    # logic/image_cache.py:_key). A public-CDN cover (no auth header) gets an
+    # empty tag so it dedups across providers; an authenticated per-chip image
+    # gets a coarse "<host>:<idx>" tag so it stays distinct. An image without a
+    # small version is kept under the small one's key, so that is asked for once.
+    from logic import image_cache  # noqa: PLC0415
+    _authed = bool(headers and (headers.get("Authorization") or headers.get("X-Api-Key")))
+    _cache_tag = f"{host_id}:{service_idx}" if _authed else ""
+    # Disk get/put run off the event loop (file I/O + opportunistic prune scan).
+    _hit = await asyncio.to_thread(image_cache.get, url, _cache_tag)
+    if _hit is not None:
+        return Response(content=_hit[0], media_type=_hit[1],
+                        headers=image_cache.image_headers("hit"))
+    try:
+        try:
+            body, ctype = await _fetch_app_image(mod, host_row, chip, *wanted[0])
+        except HTTPException:
+            if len(wanted) == 1:
+                raise
+            body, ctype = await _fetch_app_image(mod, host_row, chip, *wanted[1])
+    except ConnectionError as e:
+        raise HTTPException(502, str(e))
     await asyncio.to_thread(image_cache.put, url, body, ctype, _cache_tag)
     return Response(content=body, media_type=ctype,
                     headers=image_cache.image_headers("miss"))

@@ -10347,7 +10347,7 @@
                               <template x-if="appSkillResult(inst, sk.id).image_url">
                                 <a :href="proxiedImageUrl(appSkillResult(inst, sk.id).image_url)" target="_blank" rel="noopener"
                                    class="block mt-2">
-                                  <img :src="proxiedImageUrl(appSkillResult(inst, sk.id).image_url)" alt=""
+                                  <img :src="proxiedImageUrl(appSkillResult(inst, sk.id).image_url, 'w342')" alt=""
                                        loading="lazy"
                                        class="apps-skill-img rounded border border-[var(--border)]"
                                        :class="appSkillResult(inst, sk.id).image_wide ? 'apps-skill-img--wide' : ''"/>
@@ -12042,7 +12042,7 @@
           <template x-if="turn.role === 'assistant' && turn.skill_panel">
             <div class="ai-skill-panel">
               <img x-show="turn.skill_panel.image_url"
-                   :src="proxiedImageUrl(turn.skill_panel.image_url)" alt=""
+                   :src="proxiedImageUrl(turn.skill_panel.image_url, 'w185')" alt=""
                    class="ai-skill-poster img-shimmer" loading="lazy"
                    @load="$event.target.classList.add('img-loaded')"
                    @error="$event.target.style.display='none'">

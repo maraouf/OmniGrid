@@ -87,6 +87,7 @@ _command_skill = _partial(_servarr.command_skill, app_label="Radarr", api_versio
 # Per-app image-proxy hook (local MediaCover via X-Api-Key, server-side) — the
 # registry looks this up by name on the module, so re-export it here.
 image_proxy_url = _servarr.image_proxy_url
+image_thumb = _servarr.image_thumb
 # Cross-host redirect guard for the per-app image proxy (coverartarchive
 # -> ia*.archive.org is the load-bearing case; everything off-allowlist is
 # rejected). Re-exported from the shared base alongside the image hook.

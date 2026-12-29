@@ -2053,6 +2053,7 @@ async def api_image_proxy(url: str):
     # TMDB poster shared across providers (Radarr / Seerr / Tracearr …) keys to
     # the same cache entry, so it downloads once.
     from logic import image_cache  # noqa: PLC0415
+    from logic.tls import shared_context  # noqa: PLC0415
     # Disk get/put run off the event loop (file I/O + an opportunistic prune
     # scan would otherwise stall /api/healthz on a poster fan-out).
     _hit = await asyncio.to_thread(image_cache.get, url)
@@ -2066,7 +2067,8 @@ async def api_image_proxy(url: str):
     # visible at the call site (hence the inspection suppression).
     try:
         # noinspection PyArgumentEqualDefault
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as cli:
+        async with httpx.AsyncClient(verify=await shared_context("http"), timeout=15.0,
+                                     follow_redirects=False) as cli:
             r = await cli.get(url)
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         raise HTTPException(502, f"upstream image fetch failed: {type(e).__name__}")

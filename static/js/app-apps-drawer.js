@@ -440,7 +440,7 @@ export default {
       return this._themeIcon(it.poster);
     }
     return it.poster_proxy ? this.appsImageProxyUrl(inst, it.poster)
-      : this.proxiedImageUrl(it.poster);
+      : this.proxiedImageUrl(it.poster, 'w185');
   },
 
   // Resolve a rich-item avatar URL (e.g. Seerr "requested by" user thumbnail).
@@ -453,7 +453,7 @@ export default {
       return '';
     }
     return it.avatar_proxy ? this.appsImageProxyUrl(inst, it.avatar)
-      : this.proxiedImageUrl(it.avatar);
+      : this.proxiedImageUrl(it.avatar, 'w185');
   },
 
   // Build the per-app server-side image-proxy URL for an app-relative or

@@ -303,6 +303,25 @@ def poster_proxy_path(item: Any, *, id_fallback: bool = False) -> str:
 local_poster_path = poster_proxy_path
 
 
+def image_thumb(path: str) -> str:
+    """The small version of a poster reference, or ``""`` when the site has none.
+
+    Posters are shown 28 to 92 pixels wide, and the reference an *arr app gives
+    is the full-size file. It is a guess from how each site names its files, so
+    the route falls back to the reference itself."""
+    p = (path or "").strip()
+    low = p.lower()
+    if "tmdb.org/t/p/" in low:
+        small = re.sub(r"/t/p/[^/]+/", "/t/p/w185/", p)
+    elif "thetvdb.com/banners/" in low:
+        small = re.sub(r"(?<!_t)(?P<ext>\.(?:jpg|png))$", r"_t\g<ext>", p, flags=re.I)
+    elif p.startswith("/"):
+        small = re.sub(r"/(?P<kind>poster|cover)(?P<ext>\.(?:jpe?g|png))(?=\?|$)", r"/\g<kind>-250\g<ext>", p, flags=re.I)
+    else:
+        small = p
+    return small if small != p else ""
+
+
 def image_proxy_url(host_row: dict, chip: dict, path: str) -> "tuple[str, dict]":
     """Per-app image-proxy hook shared by every *arr module. Resolves a poster
     reference (from ``poster_proxy_path``) to ``(absolute_url, headers)`` for a

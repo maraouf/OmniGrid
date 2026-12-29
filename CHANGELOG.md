@@ -227,6 +227,7 @@ this whole block to `[X.Y.0]` and adds a fresh empty `[Unreleased]` above.
 
 ### Fixed
 
+- **Posters appear much faster.** The release calendar and the lists of Radarr, Sonarr, Lidarr, Readarr and Seerr loaded each poster in full size to show it as a thumbnail. They now load a small one, and the full one only where a site has nothing smaller.
 - **Speedtest Tracker shows your latest speed test.** OmniGrid asked for results without an order and was given the oldest, so the card, its averages, the assistant and Telegram could show a test from long ago. The long-term trend stayed empty for the same reason and fills up again after this update.
 - **An app card with many hosts no longer draws over its own figures.** The squares, one per host, get smaller when there are many and stay in their corner.
 - **The response time chart keeps a place for every day.** Days without an AI call were left out, so two days weeks apart stood side by side. They are now empty places, and the table below still lists only the days with calls.
