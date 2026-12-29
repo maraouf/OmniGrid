@@ -6165,8 +6165,12 @@
           "url_label": "URL",
           "url_placeholder": "https://example.com",
           "icon_label": "Icon",
-          "icon_placeholder": "brand slug, URL, or blank",
-          "icon_hint": "A brand slug (e.g. ftth, plex), a full URL, or blank to auto-resolve from the name."
+          "icon_placeholder": "plex, phone, router…",
+          "icon_hint": "Type a name (plex, phone, voip) or an image address, or pick one below. Blank finds one by the link's name.",
+          "icon_found": "This is the icon it will have.",
+          "icon_missing": "There is no icon called \"{name}\", so the first letter is shown.",
+          "icon_letter": "No icon found for this link, so its first letter is shown.",
+          "icon_matches": "Matching icons"
         },
         "clock": {
           "follow_user": "Follow user profile (timezone + format)",

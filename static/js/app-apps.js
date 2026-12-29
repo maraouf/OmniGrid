@@ -1501,13 +1501,15 @@ export default {
 
   addAppsSection() {
     this._hydrateAppsCustomLayout();
+    const id = this._newSectionId();
     this.appsCustomLayout.sections.push({
-      id: this._newSectionId(),
+      id,
       name: this.t('apps.custom.new_section_name') || 'New section',
       collapsed: false,
       items: [],
     });
     this._persistAppsCustomLayout();
+    this._appsShowNew('[data-apps-section-id="' + id + '"]', '.apps-section-name');
   },
 
   renameAppsSection(sectionId, name) {
@@ -1564,8 +1566,10 @@ export default {
     if (!sec) {
       return;
     }
-    sec.items.push({uid: this._newId('it-'), kind: 'widget', widget: widgetKind});
+    const uid = this._newId('it-');
+    sec.items.push({uid, kind: 'widget', widget: widgetKind});
     this._persistAppsCustomLayout();
+    this._appsShowNew('[data-apps-tile-uid="' + uid + '"]');
   },
 
   // Add a bookmark (external link) tile to a section. `name` / `url` from
@@ -1581,12 +1585,14 @@ export default {
     if (!u && !nm) {
       return;
     }
+    const uid = this._newId('it-');
     sec.items.push({
-      uid: this._newId('it-'), kind: 'bookmark',
+      uid, kind: 'bookmark',
       name: nm.slice(0, 80), url: u.slice(0, 2048), icon: (icon || '').trim().slice(0, 80),
       opts: {size: 'normal', height: 'slim'},  // a name and an address need one line
     });
     this._persistAppsCustomLayout();
+    this._appsShowNew('[data-apps-tile-uid="' + uid + '"]');
   },
 
   submitAppsBookmark(sectionId) {

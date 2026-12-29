@@ -277,3 +277,52 @@ def test_checking_all_instances_says_which_chips_are_meant(tmp_path) -> None:
     done(asked.filter(r => r.method === 'POST').map(r => r.url));
     """)
     assert out == ["/api/services/a.example.com/0/probe?chip=ref-1"]
+
+
+def test_pointing_at_a_card_moves_nothing_on_it() -> None:
+    """The check button took room when the pointer came, so the name beside it jumped."""
+    moves = re.compile(r"(?:^|[;\s])(?:display|transform|box-shadow|width|height|margin[\w-]*|padding[\w-]*|position)\s*:")
+    seen = 0
+    for rule in re.finditer(r"(?P<selectors>[^{}]+)\{(?P<body>[^{}]*)}", CSS):
+        for selector in rule["selectors"].split(","):
+            if re.search(r"\.(?:apptile|apps-widget)[\w-]*[^,]*:(?:hover|focus-within)", selector):
+                seen += 1
+                assert not moves.search(rule["body"]), selector.strip()
+    assert seen >= 5
+    assert "position: absolute" in CSS[CSS.index(".apptile-check {"):][:200]
+
+
+def test_what_is_added_to_a_board_comes_into_view(tmp_path) -> None:
+    """A new section landed below the screen, and the button seemed to do nothing."""
+    out = run_page(tmp_path, PAGE + r"""
+    board([{id: 's1', items: []}]);
+    const went = [];
+    const field = {focus: () => went.push('focus'), select: () => went.push('select')};
+    globalThis.requestAnimationFrame = f => f();
+    globalThis.window.matchMedia = () => ({matches: true});
+    document.querySelector = sel => /data-apps-(section-id|tile-uid)=/.test(sel) ? {
+      scrollIntoView: o => went.push(sel.replace(/"[^"]*"/, '') + o.block + ' ' + o.behavior),
+      classList: {add() {}, remove() {}}, querySelector: () => field} : null;
+    const did = f => { went.length = 0; f(); return [...went]; };
+    done({section: did(() => page.addAppsSection()), app: did(() => page.addAppsApp('s1', 'x')),
+      widget: did(() => page.addAppsWidget('s1', 'clock')),
+      link: did(() => { page.appsBookmarkUrl = 'x.example.com'; page.submitAppsBookmark('s1'); })});
+    """)
+    assert out["section"] == ["[data-apps-section-id=]center auto", "focus", "select"]
+    assert out["app"] == out["widget"] == out["link"] == ["[data-apps-tile-uid=]nearest auto"]
+
+
+def test_icons_are_offered_while_a_name_is_typed(tmp_path) -> None:
+    out = run_page(tmp_path, PAGE + r"""
+    done({things: page.iconThings(), voip: page.iconMatches('voip'), home: page.iconMatches('home', 50), phone: page.iconMatches('Phone'), pi: page.iconMatches('pi'), url: page.iconMatches('https://x/y.svg'),
+      none: page.iconMatches('qqqq'), blank: page.iconMatches(' '), src: page.appsBookmarkIconUrl({icon: 'phone'}),
+      auto: page.iconUrlFor('phone')});
+    """)
+    assert out["phone"][0] == "phone" and out["src"] == "/img/icons/phone.svg"
+    assert out["url"] == out["none"] == out["blank"] == [] and not out["auto"]
+    assert 1 < len(out["pi"]) <= 12 and out["pi"][0].startswith("pi")
+    assert not [n for n in out["pi"] if n.endswith("-dark")]
+    assert out["voip"][0] == "phone" and "house" in out["home"]
+    assert len(out["things"]) > 50
+    for name in out["things"]:
+        assert (ROOT / f"static/img/icons/{name}.svg").is_file(), name

@@ -10795,11 +10795,6 @@ select.field-invalid {
   overflow: hidden;
   container: apptile / size;
   color: inherit;
-  transition: box-shadow .2s, background-color .2s;
-}
-
-.apptile:hover {
-  box-shadow: var(--shadow-float);
 }
 
 .apptile:focus-visible,
@@ -10961,19 +10956,30 @@ select.field-invalid {
 }
 
 /* Checking again is offered on the card once it is pointed at or tabbed into;
-   a touch screen finds it in the app's details. */
+   a touch screen finds it in the app's details. It lies over the end of the
+   name instead of beside it: pointing at a card must not move anything on it. */
+.apptile-check {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 100%;
+  background: var(--surface-2);
+}
+
 .apptile-check:not(:disabled) {
-  display: none;
+  opacity: 0;
+  pointer-events: none;
 }
 
 @media (hover: hover) {
   .apptile:hover .apptile-check {
-    display: grid;
+    opacity: 1;
+    pointer-events: auto;
   }
 }
 
 .apptile:focus-within .apptile-check {
-  display: grid;
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .apptile-hero {
@@ -11969,6 +11975,14 @@ select.field-invalid {
   cursor: pointer;
 }
 
+/* What was just added, for a moment. */
+.apps-section-head.is-new,
+.apps-custom-cell.is-new {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+
 .is-editing .apps-section-head[draggable="true"] {
   cursor: grab;
 }
@@ -12372,6 +12386,50 @@ select.field-invalid {
   color: var(--text-dim);
 }
 
+/* What icon a link will have, and others to pick instead. */
+.apps-icon-preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+}
+
+.apps-icon-preview-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-4);
+  font-size: var(--fs-sm);
+  color: var(--text-dim);
+}
+
+.apps-icon-matches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+.apps-icon-match {
+  width: 40px;
+  height: 40px;
+  padding: var(--s-3);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+
+.apps-icon-match:hover {
+  background: var(--surface-3);
+}
+
+.apps-icon-match[aria-pressed="true"],
+.apps-icon-match:focus-visible {
+  outline: 2px solid var(--primary);
+}
+
+.apps-icon-match img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
 /* ----- An app's details ----- */
 .apps-drawer-problem {
   margin-block-start: var(--s-6);
@@ -12572,7 +12630,6 @@ select.field-invalid {
     animation: none;
   }
 
-  .apptile,
   .apptile-action,
   .apps-filter,
   .apps-size-cell,
@@ -13343,11 +13400,6 @@ select.field-invalid {
   padding: var(--s-5) var(--s-6);
   overflow: hidden;
   background: color-mix(in srgb, var(--widget-accent) 5%, var(--surface));
-  transition: box-shadow .2s;
-}
-
-.apps-widget-tile:hover {
-  box-shadow: var(--shadow-float);
 }
 
 /* Per-kind accent — each kind sets `--widget-accent` from its :root token
@@ -13443,11 +13495,6 @@ select.field-invalid {
   color: var(--widget-accent);
   border-color: var(--widget-accent);
   background: var(--widget-accent-soft);
-  transform: scale(1.08);
-}
-
-.apps-widget-arr-cal-nav:active {
-  transform: scale(0.94);
 }
 
 .apps-widget-arr-cal-weekdays,
@@ -13500,8 +13547,7 @@ select.field-invalid {
   font: inherit;
   cursor: default;
   padding: 2px;
-  transition: background 150ms ease, border-color 150ms ease,
-  transform 150ms ease, box-shadow 150ms ease;
+  transition: background 150ms ease, border-color 150ms ease;
 }
 
 .apps-widget-arr-cal-cell.is-out .apps-widget-arr-cal-daynum {
@@ -13518,8 +13564,6 @@ select.field-invalid {
 .apps-widget-arr-cal-cell.is-active {
   border-color: var(--widget-accent);
   background: var(--widget-accent-soft);
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px var(--widget-accent-glow);
 }
 
 .apps-widget-arr-cal-daynum {
@@ -13879,11 +13923,6 @@ select.field-invalid {
   .apps-widget-arr-cal-cell,
   .apps-widget-arr-cal-nav {
     transition: none;
-  }
-
-  .apps-widget-arr-cal-cell.has-rel:hover,
-  .apps-widget-arr-cal-cell.is-active {
-    transform: none;
   }
 }
 

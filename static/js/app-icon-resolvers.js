@@ -7,7 +7,7 @@
 /* jshint esversion: 11, browser: true, devel: true, strict: implied, curly: false, bitwise: false, laxbreak: true, eqeqeq: false, forin: false, -W069 */
 // SPA brand-icon resolvers.
 
-import {KNOWN_DARK_ICONS, KNOWN_ICONS} from './app-icons.js?v=__APP_VERSION__';
+import {GENERIC_ICONS, KNOWN_DARK_ICONS, KNOWN_ICONS} from './app-icons.js?v=__APP_VERSION__';
 
 // Module-scope memo caches — these helpers are pure functions of
 // their string inputs (no reactive deps beyond `this.themePref`
@@ -107,6 +107,19 @@ export default {
     _ICON_THEMED_CACHE.set(cacheKey, final);
     return final;
   },
+  // Icon names holding what was typed: those starting with it first, then the
+  // pictures of things it is another word for (voip: phone).
+  iconMatches(typed, most = 14) {
+    const q = String(typed || '').trim().toLowerCase().replace(/[\s_]+/g, '-');
+    if (!q || /[/:.]/.test(q)) {
+      return [];
+    }
+    const names = [...new Set([...this.iconThings(), ...KNOWN_ICONS])].filter((n) => !n.endsWith('-dark'));
+    const word = (n) => (' ' + (GENERIC_ICONS[n] || '')).includes(' ' + q.replace(/-/g, ' '));
+    const rank = (n) => (n.startsWith(q) ? 0 : n.includes(q) ? 1 : word(n) ? 2 : 3);
+    return names.filter((n) => rank(n) < 3).sort((a, b) => rank(a) - rank(b) || a.localeCompare(b)).slice(0, most);
+  },
+  iconThings: () => Object.keys(GENERIC_ICONS),
   iconUrlFor(name) {
     // Fast path — full themed-URL cache keyed by `name|themePref`.
     // The keyword table is ~100 entries and walked from declaration

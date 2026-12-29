@@ -396,15 +396,37 @@ export default {
   appsIsPlaced(groupId) {
     return this._appsPlacedRefs().has(groupId);
   },
+  // Go to what was just added and mark it for a moment. It lands at the end of
+  // the board or of its section, often out of sight, which looked as if the
+  // button had done nothing. `focus` names a field in it to type in at once.
+  _appsShowNew(selector, focus) {
+    this.$nextTick(() => requestAnimationFrame(() => {
+      const el = document.querySelector(selector);
+      if (!el) {
+        return;
+      }
+      const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      el.scrollIntoView({behavior: still ? 'auto' : 'smooth', block: focus ? 'center' : 'nearest'});
+      el.classList.add('is-new');
+      setTimeout(() => el.classList.remove('is-new'), 1600);
+      const field = focus && el.querySelector(focus);
+      if (field) {
+        field.focus({preventScroll: true});
+        field.select();
+      }
+    }));
+  },
   addAppsApp(sectionId, groupId) {
     const sec = this._findAppsSection(sectionId);
     if (!sec || !groupId) {
       return;
     }
-    sec.items.push({uid: this._newId('it-'), kind: 'app', ref: String(groupId), opts: {}});
+    const uid = this._newId('it-');
+    sec.items.push({uid, kind: 'app', ref: String(groupId), opts: {}});
     sec.collapsed = false;
     this._persistAppsCustomLayout();
     this.showToast(this.t('apps.custom.added'));
+    this._appsShowNew('[data-apps-tile-uid="' + uid + '"]');
   },
   // The first thing on an empty board: a section, ready to be filled.
   appsStartBoard() {

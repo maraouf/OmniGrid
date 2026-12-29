@@ -327,7 +327,9 @@
        or blank (auto-resolve from the name).
        ============================================================ -->
   <template x-if="item.kind === 'bookmark'">
-    <div class="space-y-2 mt-1">
+    <div class="space-y-2 mt-1"
+         x-data="{ typed: null, get probe() { return { name: item.name, url: item.url, icon: this.typed === null ? item.icon : this.typed }; },
+                   pick(n) { this.typed = null; setAppsItemField(item.uid, 'icon', n); } }">
       <label class="apps-card-settings-row">
         <span class="apps-card-settings-label"
               x-text="t('apps.custom.settings.bookmark.name_label') || 'Name'"></span>
@@ -348,12 +350,13 @@
         <span class="apps-card-settings-label"
               x-text="t('apps.custom.settings.bookmark.icon_label') || 'Icon'"></span>
         <input type="text" class="input fs-xs"
-               :value="item.icon || ''"
+               :value="item.icon || ''" @input.debounce.350ms="typed = $event.target.value.trim()"
                @change.stop="setAppsItemField(item.uid, 'icon', $event.target.value.trim())"
                :placeholder="t('apps.custom.settings.bookmark.icon_placeholder') || 'brand slug, URL, or blank'">
         <span class="apps-card-settings-hint"
-              x-text="t('apps.custom.settings.bookmark.icon_hint') || 'A brand slug (e.g. ftth, plex), a full URL, or blank to auto-resolve from the name.'"></span>
+              x-text="t('apps.custom.settings.bookmark.icon_hint') || 'Type a name (plex, phone, router) or an image address. Blank finds one by the link\'s name.'"></span>
       </label>
+      <!-- INCLUDE: _components/apps-icon-preview.html -->
     </div>
   </template>
 

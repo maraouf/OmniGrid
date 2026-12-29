@@ -55,7 +55,11 @@
         </div>
       </template>
       <template x-if="appsAddTab === 'link'">
-        <form class="apps-panel-body scrollbar" @submit.prevent="submitAppsBookmark(appsAddTo)">
+        <!-- The preview waits until typing stops: an address can mean asking that site for its icon. -->
+        <form class="apps-panel-body scrollbar"
+              x-data="{ probe: { name: '', icon: '', url: '' }, pick(n) { this.appsBookmarkIcon = n; this.probe = { ...this.probe, icon: n }; } }"
+              @input.debounce.350ms="probe = { name: appsBookmarkName, icon: appsBookmarkIcon.trim(), url: appsBookmarkUrl.trim() }"
+              @submit.prevent="submitAppsBookmark(appsAddTo); probe = { name: '', icon: '', url: '' }">
           <label class="apps-field">
             <span x-text="t('apps.custom.settings.bookmark.url_label')"></span>
             <input type="text" inputmode="url" autocapitalize="off" x-model="appsBookmarkUrl" :placeholder="t('apps.custom.settings.bookmark.url_placeholder')">
@@ -69,7 +73,8 @@
             <input type="text" autocapitalize="off" x-model="appsBookmarkIcon" :placeholder="t('apps.custom.settings.bookmark.icon_placeholder')">
             <small x-text="t('apps.custom.settings.bookmark.icon_hint')"></small>
           </label>
-          <button type="submit" class="btn btn-primary fs-sm" :disabled="!appsBookmarkUrl.trim()" x-text="t('apps.custom.add_link_button')"></button>
+          <button type="submit" class="btn btn-primary fs-sm justify-center" :disabled="!appsBookmarkUrl.trim()" x-text="t('apps.custom.add_link_button')"></button>
+          <!-- INCLUDE: _components/apps-icon-preview.html -->
         </form>
       </template>
     </div>

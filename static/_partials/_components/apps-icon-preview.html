@@ -1,0 +1,24 @@
+<!-- The icon a link will have, while its name, address or icon is typed, and the
+     icons that match what was typed, or every general one while that is blank. Needs in scope: `probe` ({name, icon,
+     url}, updated a moment after typing stops) and `pick(name)`. -->
+<!--suppress HtmlUnknownAttribute -->
+<div class="apps-icon-preview" x-data="{ broken: '' }">
+  <template x-for="src in [appsBookmarkIconUrl(probe) || '']" :key="'preview'">
+    <div class="apps-icon-preview-row" x-show="probe.name || probe.icon || probe.url">
+      <span class="apptile-icon" aria-hidden="true">
+        <img x-show="src && broken !== src" :src="src || null" alt="" @error="broken = src">
+        <span x-show="!src || broken === src" x-text="appsInitial(probe.name || probe.url)"></span>
+      </span>
+      <span role="status" x-text="src && broken !== src ? t('apps.custom.settings.bookmark.icon_found')
+            : probe.icon ? t('apps.custom.settings.bookmark.icon_missing', { name: probe.icon })
+            : t('apps.custom.settings.bookmark.icon_letter')"></span>
+    </div>
+  </template>
+  <div class="apps-icon-matches" role="group" :aria-label="t('apps.custom.settings.bookmark.icon_matches')">
+    <template x-for="n in (probe.icon ? iconMatches(probe.icon) : iconThings())" :key="n">
+      <button type="button" class="apps-icon-match" :aria-pressed="n === probe.icon ? 'true' : 'false'" :title="n" :aria-label="n" @click="pick(n)">
+        <img :src="appsBookmarkIconUrl({ icon: n })" alt="" loading="lazy" @error="$el.parentElement.hidden = true">
+      </button>
+    </template>
+  </div>
+</div>
