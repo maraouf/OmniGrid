@@ -725,14 +725,11 @@ export default {
     if (!Array.isArray(points) || points.length === 0) {
       return '';
     }
-    // Operator-flagged: at 90d the ~14 weekly `dd/MM/yyyy` x-axis
-    // labels overlap horizontally. Tilt labels -45° at 90d (and any
-    // future long range) so dense date labels stay readable; reserve
-    // ~60px of bottom padding to fit the rotated text without
-    // clipping the SVG viewBox.
-    const W = 720, H = 220;
-    const rotateXLabels = ((range || '').toString() === '90d');
-    const PAD_L = 56, PAD_R = 12, PAD_T = 12, PAD_B = rotateXLabels ? 60 : 28;
+    // As wide as it is shown (the page less its margins), so letters keep their shape.
+    const page = document.querySelector('.page-content');
+    const W = page && page.clientWidth ? Math.max(280, page.clientWidth - 66) : 720;
+    const H = 220;
+    const PAD_L = 56, PAD_R = 12, PAD_T = 12, PAD_B = 28;
     const plotW = W - PAD_L - PAD_R;
     const plotH = H - PAD_T - PAD_B;
     const n = points.length;
@@ -758,44 +755,6 @@ export default {
       return {v, y: Y(v).toFixed(1), label: Math.round(v).toLocaleString()};
     });
     const r = (range || '90d').toString();
-    // X-axis tick density per range — operator-flagged that 90d
-    // showed labels on only some bars (default tickCount=6 across
-    // ~14 weekly buckets left 8 unlabeled). Now: sparse ranges
-    // label EVERY bucket; 30d shows ~10 evenly-spaced; 24h shows
-    // every 4th hour; 1h is single-bucket.
-    let tickCount;
-    if (r === '1h') {
-      tickCount = 1;
-    } else {
-      if (r === '24h') {
-        tickCount = Math.min(n, 6);
-      } else {
-        if (r === '7d') {
-          tickCount = n;
-        }       // all 7 days
-        else {
-          if (r === '30d') {
-            tickCount = Math.min(n, 10);
-          } else {
-            if (r === '90d') {
-              tickCount = n;
-            }       // all ~14 weeks
-            else {
-              tickCount = Math.min(6, n);
-            }
-          }
-        }
-      }
-    }
-    const xIdxs = [];
-    if (tickCount === 1) {
-      xIdxs.push(0);
-    } else {
-      for (let i = 0; i < tickCount; i++) {
-        xIdxs.push(Math.round((i / (tickCount - 1)) * (n - 1)));
-      }
-    }
-    const dedup = Array.from(new Set(xIdxs));
     // Format the x-tick label per range. Routes through the user's
     // Formats preference (Settings → Profile → Formats) so labels
     // honour the same `dd/MM/yyyy, HH:mm:ss` / `MM/dd/yyyy` / etc.
@@ -818,8 +777,10 @@ export default {
         const [hh, mm] = key.slice(t + 1).split(':').map(s => parseInt(s, 10));
         return new Date(Date.UTC(y, (mo || 1) - 1, da || 1, hh || 0, mm || 0));
       }
+      // A day is a name, not a moment: read as UTC it was the day before
+      // everywhere west of Greenwich.
       const [y, mo, da] = key.split('-').map(s => parseInt(s, 10));
-      return new Date(Date.UTC(y, (mo || 1) - 1, da || 1));
+      return new Date(y, (mo || 1) - 1, da || 1);
     };
     // Date + time format helpers — route through the shared
     // `_user{Date,Time}OnlyFormat` strippers (canonical "derive
@@ -849,7 +810,7 @@ export default {
       }
       if (r === '90d') {
         const end = new Date(d.getTime());
-        end.setUTCDate(end.getUTCDate() + 6);
+        end.setDate(end.getDate() + 6);
         return this._applyDateTimeFormat(d, dateOnlyFmt)
           + ' – '
           + this._applyDateTimeFormat(end, dateOnlyFmt);
@@ -879,26 +840,16 @@ export default {
         + '<title>' + esc(this.t('stats.samples.daily_chart.bar_tooltip', {date: fmtTooltipDate(p.date), count: total.toLocaleString()})) + '</title>'
         + '</rect>';
     }
-    // X-axis tick labels — rotated -45° at 90d so the ~14 weekly
-    // `dd/MM/yyyy` labels stop overlapping. With `text-anchor="end"`
-    // + `rotate(-45 cx ly)` the label's RIGHT edge anchors at the
-    // bar centre and the text extends up-left from there; the
-    // operator's date pref still flows through `fmtXLabel`.
-    for (const i of dedup) {
-      const p = points[i];
-      if (!p) {
-        continue;
-      }
-      const cx = (X(i) + barW / 2).toFixed(1);
-      if (rotateXLabels) {
-        const ly = (H - PAD_B + 16).toFixed(1);
-        svg += '<text x="' + cx + '" y="' + ly + '" text-anchor="end" fill="var(--text-faint)" class="stats-chart-axis"'
-          + ' transform="rotate(-45 ' + cx + ' ' + ly + ')">'
-          + esc(fmtXLabel(p.date)) + '</text>';
-      } else {
-        svg += '<text x="' + cx + '" y="' + (H - 8) + '" text-anchor="middle" fill="var(--text-faint)" class="stats-chart-axis">'
-          + esc(fmtXLabel(p.date)) + '</text>';
-      }
+    // As many labels as fit side by side, evenly spread. The room one needs
+    // comes from the user's own date format, which can be long.
+    const labels = points.map((p) => fmtXLabel(p.date));
+    const room = Math.max(...labels.map((l) => l.length)) * 6.6 + 14;
+    const step = Math.max(1, Math.ceil(room / barW));
+    for (let i = Math.floor(((n - 1) % step) / 2); i < n; i += step) {
+      const half = (room - 14) / 2;
+      const cx = Math.min(W - half, Math.max(half, X(i) + barW / 2)).toFixed(1);
+      svg += '<text x="' + cx + '" y="' + (H - 8) + '" text-anchor="middle" fill="var(--text-faint)" class="stats-chart-axis">'
+        + esc(labels[i]) + '</text>';
     }
     svg += '</svg>';
     return svg;

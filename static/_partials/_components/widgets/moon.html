@@ -69,7 +69,6 @@
                  "Waning Crescent") fit cleanly on one line at the
                  widget's typical narrow width. -->
             <div class="apps-widget-hero apps-widget-moon-phase"
-                 :class="moonPhaseLenClass(appsWidgetMoonPhase().phase_full || appsWidgetMoonPhase().phase_short)"
                  x-text="appsWidgetMoonPhase().phase_full || appsWidgetMoonPhase().phase_short"></div>
             <div class="apps-widget-subtitle"
                  x-text="t('apps.custom.widget_moon_illumination_label', { pct: appsWidgetMoonPhase().illumination_pct })
@@ -104,7 +103,7 @@
                   ? (t('apps.custom.widget_weather_admin_disabled') || 'Weather service is disabled. Ask an admin to enable it in Admin → Weather.')
                   : (weather && !weather.supports_moon)
                     ? (t('apps.custom.widget_moon_provider_hint') || 'Switch to WeatherAPI.com in Admin → Weather to enable moon data')
-                    : (!userLat || !userLon)
+                    : !weatherPlaceKnown()
                       ? (t('apps.custom.widget_weather_no_location') || 'Set your location in Settings → Profile to see moon phases here.')
                       : (t('apps.custom.widget_moon_no_data') || 'No moon data — configure Weather in admin')"></span>
       </div>

@@ -229,8 +229,40 @@ function unifiTrendPath(arr, peer) {
 export const extender = {
   slugs: ['unifi-os-server', 'unifi', 'unifi-network', 'unifi-os'],
   requiresApiKey: true,
-  eyebrowTitle: true,
-  verticalLayout: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.unifiData(inst);
+    if (!d) {
+      return null;
+    }
+    const t = (k, v) => c.t('apps.unifi.' + k, v);
+    const trend = d.trend || {};
+    const offline = Number(d.devices_offline) || 0;
+    const updates = Number(d.devices_update_available) || 0;
+    let note = null;
+    if (offline > 0) {
+      note = {text: t('offline_summary', {n: offline}), tone: 'warning'};
+    } else if (updates > 0) {
+      note = {text: t('updates_summary', {n: updates}), tone: ''};
+    }
+    return {
+      value: g.count(d.clients),
+      label: t('clients'),
+      stats: [
+        {label: t('devices'), value: g.of(d.devices_online, d.devices), tone: g.above(offline, 0, 'warning')},
+        {label: t('aps'), value: g.count(d.aps)},
+        {label: t('switches'), value: g.count(d.switches)},
+        {label: t('wlans'), value: g.count(d.wlans)},
+      ],
+      list: {
+        title: t('ap_load'),
+        rows: c.unifiApLoad(inst).map((a) => ({label: a.name, value: g.count(a.clients)})),
+      },
+      series: trend.series_clients,
+      caption: t('clients_trend', {days: trend.days}),
+      note,
+    };
+  },
   cardSpan(app) {
     return isUnifiApp(app) ? 2 : 1;
   },

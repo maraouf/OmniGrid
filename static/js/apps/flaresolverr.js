@@ -133,6 +133,26 @@ function flaresolverrAge(seconds) {
 export const extender = {
   slugs: ['flaresolverr'],
   requiresApiKey: false,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.flaresolverrData(inst);
+    if (!d) {
+      return null;
+    }
+    const t = (k, v) => c.t('apps.flaresolverr.' + k, v);
+    const usage = d.usage || {};
+    return {
+      value: g.count(d.sessions),
+      label: t('sessions'),
+      stats: [
+        {label: t('status'), value: d.ready ? t('ready') : t('up')},
+        {label: t('usage_peak'), value: g.count(usage.peak)},
+        {label: t('usage_active_days'), value: g.count(usage.active_days)},
+      ],
+      series: usage.series,
+      caption: t('usage_caption', {days: usage.days}),
+    };
+  },
 };
 
 // Helpers attached to the Alpine `app()` component via the merge in

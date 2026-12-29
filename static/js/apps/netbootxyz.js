@@ -116,6 +116,29 @@ function netbootxyzSize(n) {
 export const extender = {
   slugs: ['netboot-xyz', 'netbootxyz'],
   requiresApiKey: false,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.netbootxyzData(inst);
+    if (!d) {
+      return null;
+    }
+    const t = (k, v) => c.t('apps.netbootxyz.' + k, v);
+    return {
+      value: g.count(d.boot_endpoints),
+      label: t('boot_options'),
+      stats: [
+        {label: t('assets'), value: g.count(d.assets_count)},
+        {label: t('assets_disk'), value: c.netbootxyzSize(d.assets_disk_bytes)},
+        {label: t('boot_menu'), value: d.menu_version || '—'},
+      ],
+      list: {
+        title: t('downloaded_assets'),
+        rows: c.netbootxyzAssets(inst).map((a) => ({label: a.name, value: c.netbootxyzSize(a.size_bytes)})),
+      },
+      note: d.update_available && d.latest_menu_version
+        ? {text: t('update_available', {v: d.latest_menu_version}), tone: 'warning'} : null,
+    };
+  },
 };
 
 // Helpers attached to the Alpine `app()` component via the merge in

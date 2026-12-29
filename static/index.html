@@ -421,8 +421,10 @@
              so they don't hug the left edge awkwardly. -->
         <div x-show="headerClockEnabled || (headerWeatherEnabled && weather && !weather.error && weather.temp_c != null)"
              class="desk-only flex items-center gap-2 pe-1 fs-xs text-[var(--text-dim)]">
-          <span x-show="headerClockEnabled" class="mono font-semibold tracking-wide"
-                x-text="currentClock"></span>
+          <div x-show="headerClockEnabled" class="flex flex-col leading-tight text-end" :title="currentClockZoneTitle">
+            <span class="mono font-semibold tracking-wide" x-text="currentClock"></span>
+            <span class="fs-2xs text-[var(--text-faint)]" x-text="currentClockZone"></span>
+          </div>
           <template x-if="headerWeatherEnabled && weather && !weather.error && weather.temp_c != null">
             <div class="flex items-center gap-1.5">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" x-html="weatherIconPath(weather.icon)"></svg>
@@ -3578,707 +3580,9 @@
     </div>
     </template>
 
-    <!-- ===== APPS VIEW =====
-         Cross-host aggregate. One card per distinct app (grouped by
-         catalog_id or name); each card shows status pill + per-host
-         instance list + per-port chips. Data shape from /api/apps. -->
+    <!-- ===== APPS VIEW ===== -->
     <template x-if="view==='apps'">
-    <div class="space-y-3">
-      <div class="flex items-center justify-between flex-wrap gap-2 px-1">
-        <div class="desk-only">
-          <h2 class="font-semibold fs-xl" x-text="t('apps.title') || 'Apps'"></h2>
-          <div class="fs-xs text-[var(--text-faint)]">
-            <span x-text="t('apps.subtitle') || 'Services running across your fleet.'"></span>
-            <template x-if="appsListLoaded">
-              <span class="ms-2">
-                <span class="chip pill-ok fs-2xs" x-text="t('apps.counts.up', { n: appsCounts().up })"></span>
-                <span class="chip pill-warning fs-2xs" x-show="appsCounts().degraded" x-text="t('apps.counts.degraded', { n: appsCounts().degraded })"></span>
-                <span class="chip pill-error fs-2xs" x-show="appsCounts().down" x-text="t('apps.counts.down', { n: appsCounts().down })"></span>
-                <span class="chip pill-muted fs-2xs" x-show="appsCounts().unknown" x-text="t('apps.counts.unknown', { n: appsCounts().unknown })"></span>
-              </span>
-            </template>
-          </div>
-        </div>
-        <div class="phone-toolrow flex items-center gap-2 flex-wrap">
-          <input aria-label="Search apps…" :aria-label="t('apps.search_placeholder') || 'Search apps'" type="search" class="desk-only fs-sm"
-                 :placeholder="t('apps.search_placeholder') || 'Search apps…'"
-                 x-model="appsSearchQuery"
-                 style="min-width:200px;">
-          <div role="group" :aria-label="t('apps.status_filter_label') || 'Filter by status'" class="chip-scroll flex gap-1">
-            <button type="button" class="chip fs-2xs"
-                    :class="appsStatusFilter === '' ? 'pill-info' : 'pill-muted'"
-                    :aria-pressed="appsStatusFilter === ''"
-                    @click="appsStatusFilter = ''"
-                    x-text="t('apps.filter_all') || 'All'"></button>
-            <!-- Down + degraded together — the set the Apps nav badge counts. -->
-            <button type="button" class="chip fs-2xs"
-                    x-show="appsDownCount() > 0 || appsStatusFilter === 'problem'"
-                    :class="appsStatusFilter === 'problem' ? 'pill-error' : 'pill-muted'"
-                    :aria-pressed="appsStatusFilter === 'problem'"
-                    @click="appsStatusFilter = appsStatusFilter === 'problem' ? '' : 'problem'"
-                    x-text="t('apps.filter_problem', { count: appsDownCount() })"></button>
-            <button type="button" class="chip fs-2xs"
-                    :class="appsStatusFilter === 'up' ? 'pill-ok' : 'pill-muted'"
-                    :aria-pressed="appsStatusFilter === 'up'"
-                    @click="appsStatusFilter = appsStatusFilter === 'up' ? '' : 'up'"
-                    x-text="t('apps.filter_up') || 'Up'"></button>
-            <button type="button" class="chip fs-2xs"
-                    :class="appsStatusFilter === 'degraded' ? 'pill-warning' : 'pill-muted'"
-                    :aria-pressed="appsStatusFilter === 'degraded'"
-                    @click="appsStatusFilter = appsStatusFilter === 'degraded' ? '' : 'degraded'"
-                    x-text="t('apps.filter_degraded') || 'Degraded'"></button>
-            <button type="button" class="chip fs-2xs"
-                    :class="appsStatusFilter === 'down' ? 'pill-error' : 'pill-muted'"
-                    :aria-pressed="appsStatusFilter === 'down'"
-                    @click="appsStatusFilter = appsStatusFilter === 'down' ? '' : 'down'"
-                    x-text="t('apps.filter_down') || 'Down'"></button>
-          </div>
-          <!-- INCLUDE: _components/phone-tools-btn.html -->
-          <!-- "Extras only" capability filter — show only apps that have a
-               per-app rich card / AI skills (extras-capable). Distinct from the
-               status group (it filters by capability, not health). -->
-          <div role="group" :aria-label="t('apps.extras_filter_label') || 'Filter by extras'" class="phone-tools flex gap-1" :class="phoneToolsOpen ? 'is-open' : ''">
-            <button type="button" class="chip fs-2xs inline-flex items-center gap-1"
-                    :class="appsExtrasOnly ? 'pill-info' : 'pill-muted'"
-                    :aria-pressed="appsExtrasOnly"
-                    @click="appsExtrasOnly = !appsExtrasOnly"
-                    :title="t('apps.filter_extras_only_title') || 'Show only apps with a rich card / AI skills'">
-              <svg width="11" height="11" aria-hidden="true">
-                <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-layers"/>
-              </svg>
-              <span x-text="t('apps.filter_extras_only') || 'Extras only'"></span>
-            </button>
-          </div>
-          <!-- Group-by toggle — App (card per app, instances inside) vs
-               Host (card per host, app icons beneath). Persisted to
-               localStorage via setAppsViewGroupBy. -->
-          <div role="group" :aria-label="t('apps.group_by_label') || 'Group apps by'" class="phone-tools flex gap-1" :class="phoneToolsOpen ? 'is-open' : ''">
-            <button type="button" class="chip fs-2xs"
-                    :class="appsViewGroupBy === 'app' ? 'pill-info' : 'pill-muted'"
-                    :aria-pressed="appsViewGroupBy === 'app'"
-                    @click="setAppsViewGroupBy('app')"
-                    x-text="t('apps.group_by_app') || 'By app'"></button>
-            <button type="button" class="chip fs-2xs"
-                    :class="appsViewGroupBy === 'host' ? 'pill-info' : 'pill-muted'"
-                    :aria-pressed="appsViewGroupBy === 'host'"
-                    @click="setAppsViewGroupBy('host')"
-                    x-text="t('apps.group_by_host') || 'By host'"></button>
-            <button type="button" class="chip fs-2xs"
-                    :class="appsViewGroupBy === 'custom' ? 'pill-info' : 'pill-muted'"
-                    :aria-pressed="appsViewGroupBy === 'custom'"
-                    @click="setAppsViewGroupBy('custom')"
-                    x-text="t('apps.group_by_custom') || 'Custom'"></button>
-          </div>
-          <button type="button" class="phone-tools btn btn-soft fs-sm" :class="phoneToolsOpen ? 'is-open' : ''" @click="loadAppsList(true)"
-                  :disabled="appsListLoading"
-                  :aria-label="t('actions.refresh') || 'Refresh'">
-            <svg width="13" height="13" :class="appsListLoading ? 'spin-md' : ''" aria-hidden="true">
-              <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-cw"/>
-            </svg>
-          </button>
-        </div>
-      </div>
-      <!-- INCLUDE: _components/active-filters.html -->
-
-      <!-- Instant skeleton card grid — painted the MOMENT the Apps view
-           mounts, BEFORE /api/apps returns, so the operator sees the page
-           STRUCTURE immediately instead of a multi-second blank spinner
-           (perf finding 1: the view used to gate entirely on appsListLoaded
-           with only a centred spinner). Matches the Stacks/Services
-           instant-skeleton convention; the real cards reconcile in when the
-           fetch lands + appsListLoaded flips true. 8 placeholder shells in
-           the SAME grid layout as the real card grids below so there's no
-           layout shift on swap. aria-hidden — the load state is conveyed by
-           the visible shimmer, not announced. -->
-      <!-- The skeleton ALSO stays up while a custom dashboard's server-backed
-           views collection is still loading (appsViewsLoaded false), so the
-           flow is one continuous skeleton → board instead of skeleton → a
-           separate "loading dashboards" spinner → board. The x-effect kicks the
-           views load the moment the skeleton renders in custom mode, so it runs
-           in parallel with the /api/apps fetch (single-flight + me.ui_prefs-
-           guarded inside ensureAppViewsLoaded). -->
-      <div x-show="(!appsListLoaded || (appsViewGroupBy === 'custom' && !appsViewsLoaded && !appsViewsLoadError)) && !appsListError"
-           class="grid content-start grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3"
-           x-effect="appsViewGroupBy === 'custom' && ensureAppViewsLoaded()"
-           aria-hidden="true">
-        <template x-for="i in 8" :key="'apps-skel-' + i">
-          <div class="apps-card p-3 flex items-start gap-3 panel">
-            <div class="apps-card-logo">
-              <div class="skeleton-cell" style="width: 100%; height: 100%;"></div>
-            </div>
-            <div class="flex-1 min-w-0 space-y-2">
-              <div class="skeleton-cell short" style="width: 60%;"></div>
-              <div class="skeleton-cell short" style="width: 40%;"></div>
-              <div class="skeleton-cell bar" style="width: 80%;"></div>
-              <div class="skeleton-cell bar" style="width: 70%;"></div>
-            </div>
-          </div>
-        </template>
-      </div>
-
-      <!-- Error banner -->
-      <div x-show="appsListError && appsListLoaded === false"
-           class="rounded-md px-3 py-2 fs-sm bg-[var(--pill-error-bg)] text-[var(--pill-error-fg)] border border-[var(--pill-error-br)]"
-           role="alert">
-        <span x-text="(t('apps.error_loading') || 'Failed to load apps: ') + appsListError"></span>
-      </div>
-      <!-- The cards on screen are from an earlier load; say so. -->
-      <div x-show="appsListError && appsListLoaded"
-           class="rounded-md px-3 py-2 fs-xs text-[var(--pill-update-fg)] bg-[var(--pill-update-bg)] border border-[var(--pill-update-br)]"
-           role="status" :title="appsListError"
-           x-text="t('apps.refresh_failed')"></div>
-
-      <!-- Card grid. Tailwind: 1 col mobile, 2 col sm, 3 col lg, 4 col xl.
-           Per-card status accent border on left, per-port chips beneath
-           the instance list. -->
-      <!-- x-if (not x-show) so the two INACTIVE view-mode grids are torn out
-           of the reactive graph entirely (perf finding 3) — x-show only
-           toggles display:none, leaving the hidden grids' x-for card builders
-           running on every flush (2-3x mount work). Caveat-6 N/A: these are
-           container gates, not memoized getters feeding a count badge. -->
-      <template x-if="appsListLoaded && appsViewGroupBy === 'app' && filteredApps().length">
-        <div class="grid content-start grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-          <template x-for="app in filteredApps()" :key="app.group_id">
-            <!-- INCLUDE: _components/apps-card.html -->
-          </template>
-        </div>
-      </template>
-
-      <!-- Host-grouped card grid. One card per host carrying the apps
-           that run on it; each app renders as an icon tile (brand icon
-           + status dot) beneath the host header. Clicking the header
-           opens the host-app drawer; clicking a tile jumps straight to
-           that app's drawer. -->
-      <template x-if="appsListLoaded && appsViewGroupBy === 'host' && appsHostGroups().length">
-        <div class="grid content-start grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-          <template x-for="grp in appsHostGroups()" :key="grp.host_id">
-            <article class="apps-card p-3 panel"
-                     :class="'apps-card--' + grp.status">
-              <!-- Host header — clickable, opens the host-app drawer.
-                   role=button div (not a <button>) so the <h3> heading
-                   stays valid markup inside the clickable region. -->
-              <div class="flex items-start gap-2 mb-2 w-full cursor-pointer"
-                   role="button" tabindex="0"
-                   @click="openAppHostDrawer(grp)"
-                   @keydown.enter="openAppHostDrawer(grp)"
-                   @keydown.space.prevent="openAppHostDrawer(grp)"
-                   :aria-label="t('apps.host_drawer.open_aria', {name: (grp.host_label || grp.host_address)})">
-              <span class="apps-host-avatar" aria-hidden="true">
-                <svg width="18" height="18" class="text-[var(--text-dim)]">
-                  <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-server"/>
-                </svg>
-              </span>
-                <div class="flex-1 min-w-0">
-                  <div class="flex items-center justify-between gap-1">
-                    <h3 class="font-semibold fs-sm truncate mono" x-text="grp.host_address || grp.host_id"></h3>
-                    <span class="chip fs-3xs whitespace-nowrap"
-                          :class="appStatusPillClass(grp.status)"
-                          x-text="appStatusLabel(grp)"></span>
-                  </div>
-                  <p class="fs-3xs text-[var(--text-faint)] truncate">
-                  <span x-show="grp.host_label && grp.host_label !== (grp.host_address || grp.host_id)"
-                        x-text="grp.host_label + ' · '"></span>
-                    <span x-text="t('apps.counts.apps_up', { up: grp.up_count, total: grp.app_count })"></span>
-                  </p>
-                </div>
-              </div>
-              <!-- App icon tiles -->
-              <div class="apps-host-tiles">
-                <template x-for="a in grp.apps" :key="a.group_id + ':' + a.service_idx">
-                  <button type="button" class="apps-host-tile"
-                          @click="openAppFromHostDrawer(a)"
-                          :title="appsChipTitle(a)"
-                          :aria-label="appsChipAriaLabel(a)">
-                  <span class="apps-host-tile-icon">
-                    <img :src="iconUrlFor(a.icon || a.name)" alt="" width="34" height="34" class="rounded"
-                         @error="$event.target.style.visibility='hidden'">
-                    <span class="apps-card-dot apps-host-tile-dot" :class="'apps-card-dot--' + a.status" aria-hidden="true"></span>
-                  </span>
-                    <span class="apps-host-tile-name truncate" x-text="a.name"></span>
-                  </button>
-                </template>
-              </div>
-            </article>
-          </template>
-        </div>
-      </template>
-
-      <!-- Custom layout (Homarr-style) — the user organises app cards into
-           their own collapsible sections; the layout (sections + order +
-           collapse state) persists PER-USER in ui_prefs.apps_custom_layout
-           via the existing /api/me/ui-prefs channel. Two views toggled by
-           `appsCustomEditMode`: a LOCKED view (default) renders the big app
-           cards (the same shared apps-card the by-app grid uses) so the
-           board can't be moved accidentally; EDIT mode swaps in condensed
-           draggable tiles + section CRUD (native HTML5 DnD: tiles carry
-           group_id, section headers carry the section id). -->
-      <!-- Custom dashboards are server-backed (app_views table) so a view can
-           be shared public across users. The loading state is the shared
-           skeleton above (continuous skeleton → board); this pane only appears
-           if the views collection FAILS to load, offering a retry. -->
-      <template x-if="appsListLoaded && appsViewGroupBy === 'custom' && !appsViewsLoaded && appsViewsLoadError">
-        <div class="loading-state flex items-center justify-center gap-2 py-8 fs-sm">
-          <span class="inline-flex items-center gap-2 text-[var(--danger)]">
-            <span x-text="t('apps.custom.views_load_failed') || 'Couldn’t load dashboards.'"></span>
-            <button type="button" class="btn btn-soft fs-xs" @click="ensureAppViewsLoaded(true)"
-                    x-text="t('actions.retry') || 'Retry'"></button>
-          </span>
-        </div>
-      </template>
-      <template x-if="appsListLoaded && appsViewGroupBy === 'custom' && appsViewsLoaded">
-        <div class="space-y-3">
-          <!-- Named-view picker — switch / create / rename / duplicate / delete
-               the user's custom dashboards + share them. Views live server-side
-               in the app_views table (owner_username + visibility +
-               edit_permission); the active view's layout is what every section /
-               drag / collapse control below operates on. -->
-          <div class="flex items-center gap-1.5 flex-wrap px-1">
-            <svg width="14" height="14" class="text-[var(--text-dim)] flex-shrink-0" aria-hidden="true">
-              <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-layers"/>
-            </svg>
-            <!-- Selected option is set via `:selected` on each <option>, NOT
-                 `:value` on the <select> — the latter hits the Alpine
-                 select-mount race (the select commits its value BEFORE the
-                 x-for options exist, so it falls back to the first option
-                 and the dropdown shows the wrong view vs the one actually
-                 displayed). Each option self-selects when it renders, and
-                 re-evaluates when appsActiveViewId() changes (create /
-                 duplicate / delete), so it stays in sync both ways. -->
-            <select aria-label="Custom view" class="fs-sm py-1 max-w-[180px]"
-                    @change="appsSwitchView($event.target.value)"
-                    :aria-label="t('apps.custom.view_picker_label') || 'Custom view'">
-              <template x-for="v in appsViews()" :key="v.id">
-                <option :value="v.id" :selected="v.id === appsActiveViewId()" x-text="v.name"></option>
-              </template>
-            </select>
-            <!-- Dashboard-switch loading indicator — heavy dashboards take a
-                 couple seconds to rebuild + mount; appsSwitchView yields so
-                 this paints before the work starts. -->
-            <span x-show="appsViewSwitching" class="inline-flex items-center gap-1 fs-xs text-[var(--text-faint)]">
-            <span class="spin" aria-hidden="true"></span>
-            <span x-text="t('apps.custom.view_loading') || 'Loading…'"></span>
-          </span>
-            <button type="button" class="user-action-btn" @click="appsPromptCreateView()"
-                    :title="t('apps.custom.view_new') || 'New view'"
-                    :aria-label="t('apps.custom.view_new') || 'New view'">
-              <svg width="14" height="14" aria-hidden="true">
-                <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-plus"/>
-              </svg>
-            </button>
-            <!-- Settings — unified rename + share (one dialog). Shown to anyone
-                 who can edit the active board (owner sees the sharing section;
-                 an editor sees the name only). -->
-            <button type="button" class="user-action-btn" x-show="appsCanEditActiveView()"
-                    @click="openAppsViewSettings(appsActiveViewId())"
-                    :title="t('apps.custom.view_settings') || 'Dashboard settings'"
-                    :aria-label="t('apps.custom.view_settings') || 'Dashboard settings'">
-              <svg width="14" height="14" aria-hidden="true">
-                <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-settings"/>
-              </svg>
-            </button>
-            <!-- Duplicate — always allowed (a copy becomes your own private view). -->
-            <button type="button" class="user-action-btn" @click="appsDuplicateView(appsActiveViewId())"
-                    :title="t('apps.custom.view_duplicate') || 'Duplicate view'"
-                    :aria-label="t('apps.custom.view_duplicate') || 'Duplicate view'">
-              <svg width="14" height="14" aria-hidden="true">
-                <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-copy"/>
-              </svg>
-            </button>
-            <!-- Delete — owner only. Deleting the last view seeds a fresh
-                 default, so no min-one disable is needed. -->
-            <button type="button" class="user-action-btn user-action-btn--danger"
-                    x-show="appsActiveView() && appsActiveView().can_manage"
-                    @click="appsConfirmDeleteView(appsActiveViewId())"
-                    :title="t('apps.custom.view_delete') || 'Delete view'"
-                    :aria-label="t('apps.custom.view_delete') || 'Delete view'">
-              <svg width="14" height="14" aria-hidden="true">
-                <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-trash"/>
-              </svg>
-            </button>
-            <!-- Sharing-state badge: 'Shared by <owner>' for a view you don't
-                 own, 'Public · Editable/Read-only' for your own shared one. -->
-            <template x-if="appsViewShareLabel(appsActiveView())">
-              <span class="chip pill-info inline-flex items-center gap-1 fs-xs">
-                <svg width="11" height="11" aria-hidden="true">
-                  <use :href="'/img/ui-sprite.svg?v=__APP_VERSION__#' + ((appsActiveView() && !appsActiveView().is_owner) ? 'icon-users' : 'icon-globe')"/>
-                </svg>
-                <span x-text="appsViewShareLabel(appsActiveView())"></span>
-              </span>
-            </template>
-          </div>
-          <div class="flex items-center justify-between gap-2 px-1">
-            <p class="fs-xs text-[var(--text-faint)]"
-               x-text="!appsCanEditActiveView()
-               ? (t('apps.custom.readonly_hint') || 'This is a shared, read-only dashboard. Duplicate it to make your own editable copy.')
-               : (appsCustomEditMode
-                 ? (t('apps.custom.hint') || 'Drag app cards between sections to organise them. Drag a section header to reorder. Your layout is saved automatically.')
-                 : (t('apps.custom.locked_hint') || 'Your custom board. Click Edit to rearrange sections.'))"></p>
-            <!-- Edit / Add-section controls only when the caller may edit the
-                 active board (owner, or a non-readonly user on a public-
-                 editable view). Read-only viewers get no edit affordances. -->
-            <div class="flex items-center gap-2 flex-shrink-0" x-show="appsCanEditActiveView()">
-              <button type="button" x-show="appsCustomEditMode"
-                      class="btn btn-soft fs-sm inline-flex items-center gap-1"
-                      @click="addAppsSection()">
-                <svg width="13" height="13" aria-hidden="true">
-                  <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-plus"/>
-                </svg>
-                <span x-text="t('apps.custom.add_section') || 'Add section'"></span>
-              </button>
-              <!-- Edit ⇄ Done toggle — pencil when locked, check when editing.
-                   Switching OFF re-locks to the big-card view. "Done", not
-                   "Save": every change is stored as it is made. -->
-              <button type="button"
-                      class="btn fs-sm inline-flex items-center gap-1"
-                      :class="appsCustomEditMode ? 'btn-primary' : 'btn-soft'"
-                      :aria-pressed="appsCustomEditMode ? 'true' : 'false'"
-                      @click="appsCustomEditMode = !appsCustomEditMode"
-                      :title="appsCustomEditMode ? (t('apps.custom.done_title') || 'Finish arranging the board') : (t('apps.custom.edit_title') || 'Rearrange the board')">
-                <svg width="13" height="13" aria-hidden="true" x-show="!appsCustomEditMode">
-                  <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-pencil"/>
-                </svg>
-                <svg width="13" height="13" aria-hidden="true" x-show="appsCustomEditMode">
-                  <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-check"/>
-                </svg>
-                <span x-text="appsCustomEditMode ? (t('apps.custom.done') || 'Done') : (t('apps.custom.edit') || 'Edit')"></span>
-              </button>
-            </div>
-          </div>
-
-          <!-- Unified sections — ONE template serves both the LOCKED view
-               (big cards, read-only) and the EDIT view (condensed draggable
-               tiles + section CRUD): the chrome (rename input vs static name,
-               delete, add-widget / add-bookmark, header drag) and the app-tile
-               size (big card vs condensed tile) gate on appsCustomEditMode.
-               Widget / bookmark tiles self-gate their drag + remove. Items are
-               heterogeneous (kind=app|widget|bookmark) — see _buildAppsCustom. -->
-          <template x-for="sec in appsCustomSections()" :key="sec.id">
-            <section class="apps-section"
-                     x-show="appsCustomEditMode || sec.items.length"
-                     @dragover.prevent
-                     @drop.stop="appsCustomEditMode ? appsSectionDrop(sec.id) : null">
-              <!-- The ENTIRE header row toggles collapse (operator-flagged:
-                   clicking anywhere on the header, not just the chevron).
-                   The guard ignores clicks that originate on an interactive
-                   control (the rename input, the add/delete buttons, the
-                   number/select inputs shown in edit mode) so those keep
-                   their own behaviour — only "bare" header clicks toggle.
-                   `cursor: pointer` on the header signals the affordance. -->
-              <header class="apps-section-head flex items-center gap-2 px-2 py-1.5 cursor-pointer"
-                      :draggable="appsCustomEditMode ? 'true' : 'false'"
-                      :data-apps-section-id="sec.id"
-                      :tabindex="appsCustomEditMode ? 0 : null"
-                      :aria-label="appsCustomEditMode ? (t('apps.custom.section_reorder_aria', { name: (sec.name || '') }) || 'Reorder section — use arrow keys to move') : null"
-                      @keydown="_appsSectionMoveKey($event, sec.id)"
-                      @dragstart="appsCustomEditMode ? appsSectionDragStart($event, sec.id) : null"
-                      @click="(($event.target.closest('input, select, textarea, button, a')) ? null : toggleAppsSectionCollapsed(sec.id))">
-                <button type="button" class="user-action-btn"
-                        @click.stop="toggleAppsSectionCollapsed(sec.id)"
-                        :aria-expanded="(!sec.collapsed).toString()"
-                        :aria-label="sec.collapsed ? (t('actions.expand') || 'Expand') : (t('actions.collapse') || 'Collapse')">
-                  <svg width="14" height="14" aria-hidden="true" class="flip-rtl" :class="sec.collapsed ? '' : 'rotate-90'">
-                    <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-right"/>
-                  </svg>
-                </button>
-                <input aria-label="Section name" x-show="appsCustomEditMode" type="text"
-                       class="apps-section-name flex-1 fs-display-sm font-semibold bg-transparent border-0"
-                       :value="sec.name"
-                       :placeholder="t('apps.custom.section_name_placeholder') || 'Section name'"
-                       :aria-label="t('apps.custom.section_name_aria') || 'Section name'"
-                       @change="renameAppsSection(sec.id, $event.target.value)"
-                       @keydown.enter.prevent="$event.target.blur()">
-                <span x-show="!appsCustomEditMode" class="fs-display-sm font-semibold flex-1 truncate"
-                      x-text="sec.name || (t('apps.custom.unsectioned') || 'Unsectioned')"></span>
-                <!-- Per-section status rollup chips (up / degraded / down) so a
-                     COLLAPSED section signals at a glance which one has an issue
-                     to expand. Mirrors the fleet summary pills at the top of the
-                     Apps page. Each chip hides at count 0; the green up chip shows
-                     whenever the section has at least one app. Shown in both edit
-                     and locked mode. -->
-                <!-- appsSectionCounts(sec) computed ONCE via a single-element
-                     x-for (was read 9x across the gate + 3 chips, each looping
-                     sec.items) — the chips reference the local `c`. NOT
-                     memoized (header-chip consumers, caveat-6 freeze risk), so
-                     call-once-and-destructure is the right shape. Each chip
-                     carries :aria-label (not just :title) so a screen reader
-                     announces "N up / degraded / down", not a bare number. -->
-                <template x-for="c in [appsSectionCounts(sec)]" :key="'seccounts'">
-                <span x-show="c.total" class="flex items-center gap-1 flex-shrink-0">
-                  <span class="chip pill-ok fs-3xs" x-show="c.up"
-                        x-text="c.up"
-                        :title="t('apps.counts.up', { n: c.up })"
-                        :aria-label="t('apps.counts.up', { n: c.up })"></span>
-                  <span class="chip pill-warning fs-3xs" x-show="c.degraded"
-                        x-text="c.degraded"
-                        :title="t('apps.counts.degraded', { n: c.degraded })"
-                        :aria-label="t('apps.counts.degraded', { n: c.degraded })"></span>
-                  <span class="chip pill-error fs-3xs" x-show="c.down"
-                        x-text="c.down"
-                        :title="t('apps.counts.down', { n: c.down })"
-                        :aria-label="t('apps.counts.down', { n: c.down })"></span>
-                </span>
-                </template>
-                <template x-if="appsCustomEditMode">
-                <span class="flex items-center gap-1 flex-shrink-0">
-                  <select aria-label="+ Widget" class="fs-2xs" :aria-label="t('apps.custom.add_widget') || 'Add widget'"
-                          @change="addAppsWidget(sec.id, $event.target.value); $event.target.value=''">
-                    <option value="" x-text="t('apps.custom.add_widget') || '+ Widget'"></option>
-                    <template x-for="wk in appsAvailableWidgetKinds()" :key="wk">
-                      <option :value="wk" x-text="appsWidgetLabel(wk)"></option>
-                    </template>
-                  </select>
-                  <button type="button" class="user-action-btn"
-                          @click="openAppsBookmarkForm(sec.id)"
-                          :aria-label="t('apps.custom.add_bookmark') || 'Add bookmark'"
-                          :title="t('apps.custom.add_bookmark') || 'Add bookmark'">
-                    <svg width="14" height="14" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-link"/></svg>
-                  </button>
-                  <button type="button" class="user-action-btn user-action-btn--danger"
-                          @click="deleteAppsSection(sec.id)"
-                          :aria-label="t('apps.custom.delete_section') || 'Delete section'"
-                          :title="t('apps.custom.delete_section') || 'Delete section'">
-                    <svg width="14" height="14" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-trash-2"/></svg>
-                  </button>
-                </span>
-                </template>
-              </header>
-              <div x-show="appsCustomEditMode && appsBookmarkOpenFor === sec.id"
-                   class="flex items-center gap-2 px-2 py-1.5 border-t border-[var(--border)] flex-wrap">
-                <input aria-label="Name" type="text" class="fs-xs apps-bookmark-quickadd-input"
-                       x-model="appsBookmarkName"
-                       :placeholder="t('apps.custom.bookmark_name_placeholder') || 'Name'"
-                       :aria-label="t('apps.custom.bookmark_name_placeholder') || 'Name'">
-                <input aria-label="https://…" type="url" class="fs-xs apps-bookmark-quickadd-input apps-bookmark-quickadd-input--url"
-                       x-model="appsBookmarkUrl"
-                       :placeholder="t('apps.custom.bookmark_url_placeholder') || 'https://…'"
-                       :aria-label="t('apps.custom.bookmark_url_placeholder') || 'URL'"
-                       @keydown.enter.prevent="submitAppsBookmark(sec.id)">
-                <!-- Optional icon — a brand SLUG (e.g. ftth, plex), a full
-                     SVG / PNG / favicon URL, or blank to auto-resolve from
-                     the name. MUST be type="text" (NOT type="url"): a bare
-                     brand slug like `ftth` is not a valid URL, so type=url
-                     silently rejected it and the slug never persisted —
-                     the tile then fell back to the bookmark URL as the
-                     icon source (operator saw it try to load `https://5g/`
-                     as the image). appsBookmarkIconUrl resolves the slug
-                     through the same brand resolver the hosts use. -->
-                <input aria-label="Optional icon — paste a URL or type a brand slug" type="text" class="fs-xs apps-bookmark-quickadd-input apps-bookmark-quickadd-input--icon"
-                       x-model="appsBookmarkIcon"
-                       :placeholder="t('apps.custom.bookmark_icon_placeholder') || 'Icon slug, URL, or blank'"
-                       :aria-label="t('apps.custom.bookmark_icon_aria') || 'Icon slug or URL (optional)'"
-                       @keydown.enter.prevent="submitAppsBookmark(sec.id)">
-                <button type="button" class="btn btn-primary fs-2xs" @click="submitAppsBookmark(sec.id)"
-                        x-text="t('actions.add') || 'Add'"></button>
-                <button type="button" class="btn btn-ghost fs-2xs" @click="cancelAppsBookmarkForm()"
-                        x-text="t('actions.cancel') || 'Cancel'"></button>
-              </div>
-              <!-- COLLAPSED SECTIONS RENDER NOTHING — `x-if` (not `x-show`)
-                   so a collapsed section's cards are TORN OUT of the DOM +
-                   the reactive graph entirely: no card bodies, no
-                   IntersectionObservers, no sparkline / spark memos, and no
-                   per-app `app-data` fetches run for a section the user
-                   can't see. `x-show` only set `display:none`, which kept
-                   every card live + polling — the overhead the operator
-                   asked to eliminate. Expanding the section re-mounts the
-                   grid, which re-arms the observers + lazy-render queue, so
-                   probing resumes only when the section is back in view. -->
-              <template x-if="!sec.collapsed">
-                <!-- BOTH edit AND locked mode use the span-aware
-                     `.apps-section-grid` (fixed 12-column grid) so the
-                     per-card width presets (half=span 2 / normal=span 3 /
-                     double=span 4 / xlarge=span 6 — even 12-fractions that
-                     tile flush, no right-edge gap) render at the SAME width
-                     in both modes. Locked mode previously used a Tailwind
-                     equal-column grid that ignored the span classes entirely,
-                     so a width set while editing silently reverted the moment
-                     edit mode closed (reported on bookmark tiles). -->
-                <div class="apps-section-body-grid apps-section-grid"
-                     @dragover.prevent @drop="appsCustomEditMode ? appsTileDrop(sec.id, null) : null">
-                  <template x-for="item in sec.items" :key="item.uid">
-                    <!-- apps-custom-cell wraps a flip-capable container.
-                         `apps-card-flip` sets the perspective; the size
-                         class (`apps-card--size-half|normal|double`)
-                         drives grid-span + body-density; the flipped
-                         class toggles via the front-face gear button. -->
-                    <div class="apps-custom-cell min-w-0 apps-card-flip"
-                         :class="appsCardSizeClass(item) + ' ' + appsCardHeightClass(item) + (appsCardIsFlipped(item.uid) ? ' apps-card--flipped' : '') + (appsCustomEditMode ? ' apps-card--editing' : '')"
-                         :draggable="appsCustomEditMode && !_appsResizing ? 'true' : 'false'"
-                         :data-apps-tile-uid="item.uid"
-                         :tabindex="appsCustomEditMode ? 0 : null"
-                         :aria-label="appsCustomEditMode ? (t('apps.custom.tile_reorder_aria') || 'Reorder tile — arrow keys move it within its section') : null"
-                         @keydown="appsCustomEditMode ? _appsTileMoveKey($event, item.uid) : null"
-                         @dragstart="(appsCustomEditMode && !_appsResizing) ? appsItemDragStart($event, item.uid) : $event.preventDefault()"
-                         @dragover.prevent
-                         @drop.stop="appsCustomEditMode ? appsTileDrop(sec.id, item.uid) : null">
-                      <div class="apps-card-flip-inner">
-                        <div class="apps-card-face-front">
-                          <!-- Edit-mode RIGHT-EDGE resize handle. Drag it
-                               left / right to snap the card between the three
-                               size presets (half / normal / double). This is
-                               the "drag the edge to resize" affordance — the
-                               tiny corner N/H/D button is a secondary
-                               tap-to-cycle. @pointerdown.stop.prevent so the
-                               cell's reorder-drag doesn't fire (appsSizeControl
-                               also sets `_appsResizing`, which the cell's
-                               @dragstart reads to preventDefault the move). -->
-                          <div class="apps-card-resize-handle" x-show="appsCustomEditMode"
-                               @pointerdown.stop.prevent="appsSizeControl($event, item.uid)"
-                               :title="t('apps.custom.size_drag_title') || 'Drag to resize (half / normal / double)'"
-                               :aria-label="t('apps.custom.size_drag_title') || 'Drag to resize'"
-                               aria-hidden="false"></div>
-                          <!-- Edit-mode BOTTOM-EDGE resize handle. Drag it
-                               up / down to snap the card between its two
-                               height presets (short / tall). Vertical
-                               analogue of the right-edge width handle;
-                               applies to apps, widgets AND bookmarks. -->
-                          <div class="apps-card-resize-handle-v" x-show="appsCustomEditMode"
-                               @pointerdown.stop.prevent="appsHeightControl($event, item.uid)"
-                               :title="t('apps.custom.height_drag_title') || 'Drag to resize height (short / tall)'"
-                               :aria-label="t('apps.custom.height_drag_title') || 'Drag to resize height'"
-                               aria-hidden="false"></div>
-                          <!-- Floating gear (bookmark cards only). The
-                               edit-mode resize affordance is the right-edge
-                               drag handle above — the old corner size-cycle
-                               button ("Normal"/"Half" text) was removed: it
-                               overlapped the trash / gear icons in the
-                               top-right corner and is redundant now that the
-                               edge handle does the resize. -->
-                          <div class="apps-card-corner-actions">
-                            <!-- Floating gear: bookmark cards only. App cards
-                                 render the gear as the first pill in their
-                                 status-pill stack (apps-card.html) and widget
-                                 tiles render it as a pill in their actions row
-                                 (apps-widget-tile.html) — both per the
-                                 requested consistent pill design — so suppress
-                                 the floating gear for those to avoid a
-                                 duplicate sitting over the card. -->
-                            <button type="button" class="apps-card-gear"
-                                    x-show="item.kind !== 'app' && item.kind !== 'widget' && item.kind !== 'bookmark'"
-                                    @click.stop="toggleAppsCardFlipped(item.uid)"
-                                    :title="t('apps.custom.gear_title') || 'Card settings'"
-                                    :aria-label="t('apps.custom.gear_aria') || 'Card settings'"
-                                    :aria-pressed="appsCardIsFlipped(item.uid) ? 'true' : 'false'">
-                              <svg aria-hidden="true">
-                                <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-settings"/>
-                              </svg>
-                            </button>
-                          </div>
-                          <!-- App card — rendered at FULL fidelity in BOTH
-                               locked AND edit mode (operator-flagged: edit
-                               must show the real card at its current size
-                               with the title + settings/refresh pills, in a
-                               shimmer treatment — NOT the old small icon
-                               tile). The cell carries `.apps-card--editing`
-                               in edit mode (shimmer + grab cursor + dashed
-                               outline) and is draggable for reorder; the
-                               corner size button resizes between the three
-                               presets. `appsCardSizeClass` drives the grid
-                               span so half / normal / double are visibly
-                               distinct widths. -->
-                          <template x-if="item.kind === 'app'">
-                            <template x-for="app in [item.app]" :key="app.group_id">
-                              <!-- INCLUDE: _components/apps-card.html -->
-                            </template>
-                          </template>
-                          <template x-if="item.kind === 'widget'">
-                            <!-- INCLUDE: _components/apps-widget-tile.html -->
-                          </template>
-                          <template x-if="item.kind === 'bookmark'">
-                            <!-- INCLUDE: _components/apps-bookmark-tile.html -->
-                          </template>
-                        </div>
-                        <div class="apps-card-face-back" x-show="appsCardIsFlipped(item.uid)">
-                          <!-- INCLUDE: _components/apps-card-settings.html -->
-                        </div>
-                      </div>
-                    </div>
-                  </template>
-                  <div x-show="appsCustomEditMode && !sec.items.length" class="apps-section-empty fs-2xs text-[var(--text-faint)]"
-                       x-text="t('apps.custom.section_empty') || 'Drop apps here'"></div>
-                </div>
-              </template>
-            </section>
-          </template>
-
-          <!-- Unsectioned (apps only) — EDIT MODE ONLY. In locked mode the
-               whole bucket is torn out of the DOM (x-if, not x-show) so apps
-               the user never placed into a section are both HIDDEN and NOT
-               PROBED: no card mounts, so no IntersectionObserver + no
-               app-data / probe fetch runs for them. The reasoning: an app
-               left unsectioned in locked mode is one the user chose not to
-               surface, so it shouldn't cost render or network work. Edit
-               mode shows them as a condensed draggable staging area to drag
-               into a section (or knowingly leave out → hidden). -->
-          <template x-if="appsCustomEditMode">
-            <section class="apps-section apps-section--unsectioned"
-                     x-show="appsCustomUnsectioned().length || !appsCustomSections().length">
-              <header class="apps-section-head flex items-center gap-2 px-2 py-1.5 cursor-pointer"
-                      @click="(($event.target.closest('input, select, textarea, button, a')) ? null : toggleAppsUnsectionedCollapsed())">
-                <button type="button" class="user-action-btn"
-                        @click.stop="toggleAppsUnsectionedCollapsed()"
-                        :aria-expanded="(!appsUnsectionedCollapsed()).toString()"
-                        :aria-label="appsUnsectionedCollapsed() ? (t('actions.expand') || 'Expand') : (t('actions.collapse') || 'Collapse')">
-                  <svg width="14" height="14" aria-hidden="true" class="flip-rtl"
-                       :class="appsUnsectionedCollapsed() ? '' : 'rotate-90'">
-                    <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-right"/>
-                  </svg>
-                </button>
-                <span class="fs-display-sm font-semibold text-[var(--text-dim)] flex-1"
-                      x-text="t('apps.custom.unsectioned') || 'Unsectioned'"></span>
-                <span class="fs-2xs text-[var(--text-faint)]" x-text="appsCustomUnsectioned().length"></span>
-              </header>
-              <div x-show="!appsUnsectionedCollapsed()"
-                   class="apps-section-grid"
-                   @dragover.prevent @drop="appsCustomEditMode ? appsTileDrop('__unsectioned', null) : null">
-                <template x-for="app in appsCustomUnsectioned()" :key="app.group_id">
-                  <div class="apps-custom-cell min-w-0">
-                    <!-- Edit-mode only (the enclosing section is x-if'd to edit
-                         mode) — a condensed draggable staging tile. No locked-
-                         mode card branch here: unsectioned apps never render
-                         (or probe) outside edit mode. -->
-                    <template x-if="appsCustomEditMode">
-                      <article class="apps-tile" :class="'apps-tile--' + app.status" draggable="true"
-                               @dragstart.stop="appsUnsectionedDragStart($event, app.group_id)"
-                               @dragover.prevent @drop.stop="appsTileDrop('__unsectioned', null)"
-                               role="button" tabindex="0"
-                               :aria-label="t('apps.drawer.open_aria', {name: app.name})"
-                               @click="openAppDrawer(app)"
-                               @keydown.enter="openAppDrawer(app)"
-                               @keydown.space.prevent="openAppDrawer(app)">
-                        <img :src="iconUrlFor(app.icon || app.name)" alt="" width="32" height="32"
-                             class="apps-tile-icon" @error="$event.target.style.visibility='hidden'">
-                        <span class="apps-tile-name truncate" x-text="app.name"></span>
-                        <span class="apps-tile-dot" :title="appStatusLabel(app)"></span>
-                      </article>
-                    </template>
-                  </div>
-                </template>
-                <div x-show="appsCustomEditMode && !appsCustomUnsectioned().length" class="apps-section-empty fs-2xs text-[var(--text-faint)]"
-                     x-text="t('apps.custom.all_sorted') || 'All apps are sorted into sections.'"></div>
-              </div>
-            </section>
-          </template>
-        </div>
-      </template>
-
-      <!-- Empty states -->
-      <div x-show="appsListLoaded && !appsListLoading && !filteredApps().length && (appsSearchQuery || appsStatusFilter || appsExtrasOnly)"
-           class="text-center py-12 text-[var(--text-faint)] fs-sm"
-           x-text="t('apps.empty_filtered') || 'No apps match the current filters.'"></div>
-      <div x-show="appsListLoaded && !appsListLoading && !appsList.length"
-           class="text-center py-16 text-[var(--text-faint)] fs-sm">
-        <span x-html="t('apps.empty_html') || 'No app instances yet. Pin services to hosts via <strong>Admin → Hosts</strong> to populate this view; reusable templates live under <strong>Admin → Apps</strong>.'"></span>
-        <div x-show="isAdmin()" class="mt-4">
-          <button type="button" @click="openDiscoveryFromAppsView()"
-                  class="btn btn-soft fs-sm inline-flex items-center gap-1.5">
-            <svg width="14" height="14" aria-hidden="true">
-              <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-search"/>
-            </svg>
-            <span x-text="t('apps.empty_cta_discover') || 'Run discovery on a host'"></span>
-          </button>
-        </div>
-      </div>
-    </div>
+      <!-- INCLUDE: _components/apps-view.html -->
     </template>
 
     <!-- ===== HISTORY VIEW ===== -->
@@ -4682,7 +3986,7 @@
          visual treatment matches Admin one-to-one. Sub-tabs are minimal
          today (Dashboard) and grow as more insight pages land. -->
     <template x-if="view==='stats'">
-    <div class="page-layout">
+    <div class="page-layout page-layout--charts">
       <div class="page-mobile-nav">
         <label class="desk-only fs-xs text-[var(--text-faint)] block mb-1" x-text="t('nav.stats')"></label>
         <select aria-label="Stats" :aria-label="t('nav.stats') || 'Stats section'" :value="statsTab" @change="openStatsTab($event.target.value)" class="w-full fs-md py-2">
@@ -10471,7 +9775,9 @@
                 <img :src="iconUrlFor(drawerApp.icon || drawerApp.name)" alt=""
                      class="drawer-item-icon" @error="$event.target.style.display='none'">
                 <div class="min-w-0">
-                  <h2 class="fs-display-sm font-semibold break-all" x-text="drawerApp.name"></h2>
+                  <h2 class="fs-display-sm font-semibold break-words" x-text="drawerApp.name"></h2>
+                  <p class="fs-sm text-[var(--text-dim)]" x-show="drawerApp.catalog && drawerApp.catalog.description"
+                     x-text="drawerApp.catalog && drawerApp.catalog.description"></p>
                   <div class="flex items-center gap-1.5 flex-wrap mt-1">
                     <span class="chip fs-3xs" :class="appStatusPillClass(drawerApp.status)"
                           x-text="appStatusLabel(drawerApp)"></span>
@@ -10507,18 +9813,72 @@
               </div>
             </div>
 
-            <!-- Catalog binding -->
-            <template x-if="drawerApp.catalog">
-              <div class="mt-4 p-3 well">
-                <div class="fs-2xs text-[var(--text-faint)] mb-1"
-                     x-text="t('apps.drawer.catalog') || 'Catalog template'"></div>
-                <div class="fs-sm font-medium" x-text="drawerApp.catalog.name"></div>
-                <div class="fs-xs text-[var(--text-dim)]" x-show="drawerApp.catalog.description"
-                     x-text="drawerApp.catalog.description"></div>
-                <div class="fs-2xs text-[var(--text-faint)] mt-1 mono"
-                     x-show="(drawerApp.catalog.default_ports || []).length"
-                     x-text="(t('apps.drawer.default_ports') || 'Default ports') + ': ' + (drawerApp.catalog.default_ports || []).map(p => p.port + '/' + p.protocol).join(', ')"></div>
+            <!-- What is wrong, then the figures, then where it runs. -->
+            <template x-if="appsProblem(drawerApp)">
+              <div class="apps-drawer-problem" :class="'apps-drawer-problem--' + drawerApp.status" role="status">
+                <p class="font-semibold" x-text="appsProblem(drawerApp).title + ' · ' + appsProblem(drawerApp).hosts"></p>
+                <p x-text="appsProblem(drawerApp).text"></p>
+                <p class="fs-xs text-[var(--text-dim)]" x-text="appsProblem(drawerApp).since"></p>
               </div>
+            </template>
+            <!-- The card's figures, for an app whose detail panel is switched off. -->
+            <template x-if="appsGlance(drawerApp) && !(drawerApp.instances || []).some((i) => appsShowExtras(drawerApp, i, null))">
+              <div class="apps-drawer-glance well">
+                <template x-for="tile in [appsTile(drawerApp)]" :key="'glance'">
+                  <div class="apps-drawer-figures">
+                    <div class="apptile-hero" :class="tile.tone ? 'is-' + tile.tone : ''">
+                      <p class="apptile-figure"><span class="apptile-value" x-text="tile.value"></span><span class="apptile-unit" x-text="tile.unit"></span></p>
+                      <p class="apptile-label" x-text="tile.label"></p>
+                    </div>
+                    <template x-for="(s, si) in tile.stats" :key="si">
+                      <div class="apps-card-ups-stat">
+                        <span class="apps-card-stat-value" :class="s.tone === 'warning' ? 'text-[var(--pill-warning-fg)]' : ''" x-text="s.value"></span>
+                        <span class="apps-card-stat-label" x-text="s.label"></span>
+                      </div>
+                    </template>
+                  </div>
+                </template>
+              </div>
+            </template>
+            <!-- App-LEVEL aggregated extras + fleet actions — rendered
+                 ONCE for the whole app (NOT per host): e.g. AdGuard's
+                 combined stats (blocked / queries / clients / …) + fleet
+                 Enable / Disable / Disable-for / Refresh. Same app-level
+                 slot the Apps grid card uses, so a fleet app shows its
+                 stats AND actions in ONE card here instead of a skill
+                 card duplicated per instance. -->
+            <template x-for="app in [drawerApp]" :key="'aggext'">
+              <!-- App-level extras honour the per-instance show_extras
+                   admin toggle (via appsShowExtras, resolved from the
+                   first instance → catalog → preset) — same gate as the
+                   Apps-grid card so the drawer + card agree. -->
+              <template x-if="anyAppAggExtrasMatch(app) && appsShowExtras(app, (app.instances && app.instances[0]) || null, (typeof item !== 'undefined' ? item : null))">
+                <!-- `appsExtrasInDrawer` flag: app-level extras (AdGuard /
+                     Pi-hole) render in BOTH the Apps-grid card AND here in
+                     the drawer from ONE shared partial. The stats grid
+                     shows in both; the fleet ACTION buttons are gated on
+                     this flag so they appear ONLY in the drawer (the card
+                     stays stats-only — actions + details live in the
+                     drawer). The card include has no such flag, so the
+                     actions' `typeof appsExtrasInDrawer` check reads
+                     undefined there and hides them. -->
+                <div class="p-3 apps-drawer-extras-box mt-4 well"
+                     x-data="{ appsExtrasInDrawer: true }">
+                  <!-- Data-freshness line — fleet apps (AdGuard / Pi-hole)
+                       render ONE aggregated box across instances, so the
+                       per-instance freshness line never reaches them; this
+                       shows the FRESHEST pull across the fleet via
+                       appsDataFreshnessApp(app). Same style + ticker as the
+                       per-instance line; hidden until data lands. -->
+                  <div x-show="appsDataFreshnessApp(app)"
+                       class="fs-2xs italic inline-flex items-center gap-1 text-[var(--text-faint)] mb-2"
+                       :title="t('apps.drawer.data_freshness_title') || 'When this app’s data was last pulled'">
+                    <svg width="10" height="10" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-clock"/></svg>
+                    <span x-text="appsDataFreshnessApp(app)"></span>
+                  </div>
+                  <!-- INCLUDE: _components/apps/_all_extras_app.html -->
+                </div>
+              </template>
             </template>
 
             <!-- Instances -->
@@ -10533,6 +9893,8 @@
                         <span class="apps-card-dot" :class="'apps-card-dot--' + inst.status" aria-hidden="true"></span>
                         <span class="flex-1 truncate fs-sm mono" :title="appsInstanceHostTitle(inst)"
                               x-text="inst.host_address || inst.host_id"></span>
+                        <span class="fs-xs text-[var(--text-dim)]" x-show="inst.last_probe && inst.last_probe.rtt_ms"
+                              x-text="(inst.last_probe && inst.last_probe.rtt_ms) ? appsLatencyMs(inst.last_probe.rtt_ms) : ''"></span>
                         <a x-show="inst.url" :href="inst.url" target="_blank" rel="noopener"
                            class="text-[var(--primary)]" :aria-label="t('apps.open_link') || 'Open service URL'" @click.stop>
                           <svg width="12" height="12" aria-hidden="true">
@@ -10557,33 +9919,15 @@
                           </a>
                         </template>
                       </div>
-                      <!-- Uptime / port-health sparkline + latency — the same
-                           appsInstanceSpark the apps-page card renders, surfaced
-                           in the drawer too (gated on >1 history point). The
-                           `--drawer` modifier forces it visible — the base
-                           .apps-card-spark-row is display:none and only the card
-                           SIZE classes (absent in the drawer) opt it in. -->
-                      <div class="apps-card-spark-row apps-card-spark-row--drawer mt-1"
-                           x-show="(inst.last_probe && inst.last_probe.rtt_ms) || (inst.status_history || []).length > 1">
-                        <template x-if="(inst.status_history || []).length > 1">
-                          <template x-for="sp in [appsInstanceSpark(inst)]" :key="'drawerspark'">
-                          <span class="apps-spark-wrap apps-spark-wrap--wide"
-                                :title="sp ? t('apps.spark_title', { pct: sp.pct, n: sp.n }) : ''">
-                            <svg class="apps-spark"
-                                 :class="(sp && sp.allUp) ? 'apps-spark--up' : 'apps-spark--mixed'"
-                                 height="14" viewBox="0 0 48 12" preserveAspectRatio="none" aria-hidden="true">
-                              <polyline :points="sp ? sp.points : ''"
-                                        fill="none" stroke="currentColor" stroke-width="1.25"
-                                        vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"/>
-                            </svg>
-                          </span>
-                          </template>
-                        </template>
-                        <span x-show="inst.last_probe && inst.last_probe.rtt_ms"
-                              class="apps-card-latency apps-card-latency--spark"
-                              x-text="(inst.last_probe && inst.last_probe.rtt_ms) ? appsLatencyMs(inst.last_probe.rtt_ms) : ''"></span>
-                      </div>
-                      <div class="flex items-center gap-2 mt-2 flex-wrap">
+                      <template x-for="ck in [appsChecks(inst)]" :key="'checks'">
+                        <svg x-show="ck" class="apps-drawer-checks" viewBox="0 0 100 32" preserveAspectRatio="none" role="img"
+                             :aria-label="ck ? t('apps.spark_title', { pct: ck.pct, n: ck.n }) : ''">
+                          <title x-text="ck ? t('apps.spark_title', { pct: ck.pct, n: ck.n }) : ''"></title>
+                          <path class="apptile-checks" :d="ck ? ck.up : null"/>
+                          <path class="apptile-checks apptile-checks--down" :d="ck ? ck.down : null"/>
+                        </svg>
+                      </template>
+                      <div class="apps-drawer-actions">
                         <button type="button" x-show="isAdmin()" @click.stop="appDrawerProbeNow(inst)"
                                 :disabled="appProbeBusy(inst)"
                                 class="btn btn-soft fs-xs inline-flex items-center gap-1.5">
@@ -11046,48 +10390,15 @@
                     </template>
                   </div>
                 </template>
-                <!-- App-LEVEL aggregated extras + fleet actions — rendered
-                     ONCE for the whole app (NOT per host): e.g. AdGuard's
-                     combined stats (blocked / queries / clients / …) + fleet
-                     Enable / Disable / Disable-for / Refresh. Same app-level
-                     slot the Apps grid card uses, so a fleet app shows its
-                     stats AND actions in ONE card here instead of a skill
-                     card duplicated per instance. -->
-                <template x-for="app in [drawerApp]" :key="'aggext'">
-                  <!-- App-level extras honour the per-instance show_extras
-                       admin toggle (via appsShowExtras, resolved from the
-                       first instance → catalog → preset) — same gate as the
-                       Apps-grid card so the drawer + card agree. -->
-                  <template x-if="anyAppAggExtrasMatch(app) && appsShowExtras(app, (app.instances && app.instances[0]) || null, (typeof item !== 'undefined' ? item : null))">
-                    <!-- `appsExtrasInDrawer` flag: app-level extras (AdGuard /
-                         Pi-hole) render in BOTH the Apps-grid card AND here in
-                         the drawer from ONE shared partial. The stats grid
-                         shows in both; the fleet ACTION buttons are gated on
-                         this flag so they appear ONLY in the drawer (the card
-                         stays stats-only — actions + details live in the
-                         drawer). The card include has no such flag, so the
-                         actions' `typeof appsExtrasInDrawer` check reads
-                         undefined there and hides them. -->
-                    <div class="p-3 apps-drawer-extras-box mt-2 well"
-                         x-data="{ appsExtrasInDrawer: true }">
-                      <!-- Data-freshness line — fleet apps (AdGuard / Pi-hole)
-                           render ONE aggregated box across instances, so the
-                           per-instance freshness line never reaches them; this
-                           shows the FRESHEST pull across the fleet via
-                           appsDataFreshnessApp(app). Same style + ticker as the
-                           per-instance line; hidden until data lands. -->
-                      <div x-show="appsDataFreshnessApp(app)"
-                           class="fs-2xs italic inline-flex items-center gap-1 text-[var(--text-faint)] mb-2"
-                           :title="t('apps.drawer.data_freshness_title') || 'When this app’s data was last pulled'">
-                        <svg width="10" height="10" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-clock"/></svg>
-                        <span x-text="appsDataFreshnessApp(app)"></span>
-                      </div>
-                      <!-- INCLUDE: _components/apps/_all_extras_app.html -->
-                    </div>
-                  </template>
-                </template>
               </div>
             </div>
+            <template x-if="drawerApp.catalog">
+              <p class="apps-drawer-foot">
+                <span x-text="t('apps.drawer.catalog')"></span>: <span x-text="drawerApp.catalog.name"></span>
+                <span x-show="(drawerApp.catalog.default_ports || []).length"
+                      x-text="' · ' + t('apps.drawer.default_ports') + ' ' + (drawerApp.catalog.default_ports || []).map(p => p.port + '/' + p.protocol).join(', ')"></span>
+              </p>
+            </template>
           </div>
         </template>
       </aside>

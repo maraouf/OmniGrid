@@ -421,6 +421,11 @@ state to scripted callers:
 - CPU, memory and disk on `/api/hosts/list` come from the newest
   background readings (at most three sampling rounds old). A field that
   has none keeps its last saved value and is named in `_stale_fields`.
+- `no_answer_for_s` / `no_answer_capped` on every host row — how long a
+  host watched by Ping or the HTTP probe has not answered, in seconds;
+  `capped` means it answered nothing in all the history kept, so read it
+  as "at least". `0` for a host that answers or isn't probed. The age of a
+  saved reading (`_stale_ts`) says nothing about this.
 
 Scripts that need authoritative data should poll until both flags read
 `false` (or use `?force=true` to await a fresh gather synchronously —

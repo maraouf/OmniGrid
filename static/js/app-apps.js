@@ -16,18 +16,10 @@
 // edited via Admin → Hosts (unchanged); this module handles the
 // catalog-template lifecycle + the cross-host viewing experience.
 
-// Per-instance uptime-sparkline memo — keyed on the instance's
-// `status_history` array REFERENCE (stable across reactive flushes until
-// /api/apps reloads), so the SVG points string + uptime % are built ONCE
-// per series, not on every Alpine flush (see the project conventions "Template-read
-// getters … MUST be flush-memoized"). Module-scope so Alpine reactivity
-// never wraps it; WeakMap so a cache entry is GC'd with its history array
-// when the app list reloads.
-//
 // Module-scope state moved to `app-apps-state.js` so every sibling
 // app-apps* file observes the SAME cache identity. Pre-split each file
 // declared its own copy and the per-flush memos diverged silently
-// (orchestration's filteredApps memo ≠ card-file's appsVisibleInstances
+// (orchestration's filteredApps memo ≠ card-file's extras
 // memo even though both read the same source). The shared module owns
 // the WeakMaps + `let`-bindings + setter helpers; this file imports
 // what it needs.
@@ -45,6 +37,7 @@ import {
   _appsTileQueueProcessing,
   _setAppsTileQueueProcessing,
 } from './app-apps-state.js?v=__APP_VERSION__';
+import {CARD_HEIGHTS, CARD_WIDTHS} from './app-apps-board.js?v=__APP_VERSION__';
 
 // Per-flush memo for `_buildAppsCustom()`. appsCustomSections() +
 // appsCustomUnsectioned() call it ~5x per reactive flush (the section
@@ -265,11 +258,8 @@ export default {
     }
     let out = src;
     if (ef) {
-      // "Extras only" — keep apps whose catalog template has a registered
-      // per-app module (extras-capable). appsTemplateSupportsExtras walks
-      // window.OG_APPS_EXTENDERS; pass the slug (fallback to the app name).
-      out = out.filter(a => this.appsTemplateSupportsExtras(
-        ((a.catalog && a.catalog.slug) || '') || (a.name || '')));
+      // "Live figures": the apps with a module of their own.
+      out = out.filter(a => this.appsExtender(a));
     }
     if (sf) {
       // Status filter: keep apps whose rollup status matches AND drill
@@ -660,6 +650,7 @@ export default {
   _arrCalPopRect: null,     // clicked-cell viewport rect → anchors the teleported fixed popover
   _arrCalGridMemo: null,    // { key, val } — memoised 6×7 grid
   _arrCalWeekdaysMemo: null,
+  _arrCalNextMemo: null,
 
   // Widget kinds offered in the Add-widget picker — drops any kind whose
   // registry record reports `available(c) === false` (e.g. 'arr_calendar'
@@ -1002,7 +993,7 @@ export default {
   // Sanitiser for the per-item `opts` sub-dict (Apps Custom dashboard
   // per-card settings). Every Custom-layout item carries an optional
   // opts dict via this shape:
-  //   {size: 'half' | 'normal' | 'double' | 'xlarge',
+  //   {size, height,                // see CARD_WIDTHS / CARD_HEIGHTS
   //    follow_user: bool,            // widget-specific (clock + weather)
   //    clock_tz: string,             // IANA TZ name (clock widget only)
   //    clock_format: string,         // datetime token string (clock only)
@@ -1021,15 +1012,12 @@ export default {
     }
     const out = {};
     const size = String(raw.size || '').toLowerCase();
-    if (size === 'half' || size === 'normal' || size === 'double' || size === 'xlarge') {
+    if (CARD_WIDTHS.includes(size)) {
       out.size = size;
     }
-    // HEIGHT preset (short / tall) — must be whitelisted here or it's
-    // stripped on every normalize pass, so a card's height reverted on
-    // reload while its width (size, above) persisted. This sanitizer is
-    // the single choke point for opts on BOTH load and save.
+    // The height must be allowed here too, or every load strips it.
     const height = String(raw.height || '').toLowerCase();
-    if (height === 'short' || height === 'tall') {
+    if (CARD_HEIGHTS.includes(height)) {
       out.height = height;
     }
     if (typeof raw.follow_user === 'boolean') {
@@ -1596,22 +1584,11 @@ export default {
     sec.items.push({
       uid: this._newId('it-'), kind: 'bookmark',
       name: nm.slice(0, 80), url: u.slice(0, 2048), icon: (icon || '').trim().slice(0, 80),
+      opts: {size: 'normal', height: 'slim'},  // a name and an address need one line
     });
     this._persistAppsCustomLayout();
   },
 
-  // Inline add-bookmark form (edit mode) — open / submit / cancel.
-  // `appsBookmarkIcon` is the OPTIONAL icon-URL field; empty leaves
-  // the tile rendering with the default initial-letter / favicon
-  // fallback. When populated, the bookmark tile's `<img>` renders
-  // the user-supplied URL directly (svg / png / favicon all work
-  // — the browser does the format detection).
-  openAppsBookmarkForm(sectionId) {
-    this.appsBookmarkOpenFor = (this.appsBookmarkOpenFor === sectionId) ? '' : sectionId;
-    this.appsBookmarkName = '';
-    this.appsBookmarkUrl = '';
-    this.appsBookmarkIcon = '';
-  },
   submitAppsBookmark(sectionId) {
     const name = (this.appsBookmarkName || '').trim();
     let url = (this.appsBookmarkUrl || '').trim();
@@ -1623,24 +1600,17 @@ export default {
     if (url && !/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) {
       url = 'https://' + url;
     }
-    // Same scheme-tolerance for the icon URL. Keep absolute URLs
-    // and `data:` URIs intact; default to https:// otherwise so a
-    // bare `cdn.simpleicons.org/github` works as expected.
-    if (icon && !/^[a-z][a-z0-9+.-]*:\/\//i.test(icon)
+    // The same for an icon address such as `cdn.example.com/x.svg`. A plain
+    // word (`plex`) is a brand name and stays as typed.
+    if (icon && /[./]/.test(icon) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(icon)
       && !icon.startsWith('data:') && !icon.startsWith('/')) {
       icon = 'https://' + icon;
     }
     this.addAppsBookmark(sectionId, name || this.appsBookmarkHost(url), url, icon);
-    this.appsBookmarkOpenFor = '';
     this.appsBookmarkName = '';
     this.appsBookmarkUrl = '';
     this.appsBookmarkIcon = '';
-  },
-  cancelAppsBookmarkForm() {
-    this.appsBookmarkOpenFor = '';
-    this.appsBookmarkName = '';
-    this.appsBookmarkUrl = '';
-    this.appsBookmarkIcon = '';
+    this.showToast(this.t('apps.custom.added'));
   },
 
   // Remove ONE item (widget / bookmark / app) from its section by uid.
@@ -1690,20 +1660,31 @@ export default {
 
   // Drop the dragged tile into `sectionId` ('__unsectioned' un-assigns an
   // app item), optionally BEFORE the item identified by `beforeUid`.
+  // A card moved down its own section lands AFTER the one it is dropped on,
+  // where the pointer is; before it, the card would not have moved at all.
   appsTileDrop(sectionId, beforeUid) {
+    if (this._appsDragSectionId) {
+      this.appsSectionDrop(sectionId);
+      return;
+    }
     const dragUid = this._appsDragUid;
     const dragRef = this._appsDragAppRef;
     this._appsDragUid = null;
     this._appsDragAppRef = null;
+    if (dragUid && dragUid === beforeUid) {
+      return;
+    }
     this._hydrateAppsCustomLayout();
     const secs = this.appsCustomLayout.sections;
 
     // 1) Pull the moving item out of wherever it currently lives.
     let moving = null;
+    let from = null;
     if (dragUid) {
       for (const s of secs) {
         const i = s.items.findIndex(it => it.uid === dragUid);
         if (i >= 0) {
+          from = {id: s.id, i};
           moving = s.items.splice(i, 1)[0];
           break;
         }
@@ -1740,7 +1721,7 @@ export default {
     if (beforeUid) {
       const bi = sec.items.findIndex(it => it.uid === beforeUid);
       if (bi >= 0) {
-        pos = bi;
+        pos = (from && from.id === sec.id && from.i <= bi) ? bi + 1 : bi;
       }
     }
     sec.items.splice(pos, 0, moving);
@@ -1775,8 +1756,12 @@ export default {
     s.items[i] = s.items[j];
     s.items[j] = tmp;
     this._persistAppsCustomLayout();
-    // Restore focus to the moved tile after Alpine re-renders the list.
+    // Restore focus to the moved tile after Alpine re-renders the list. Moved
+    // from its settings panel, the focus stays on the button there.
     this.$nextTick(() => {
+      if (this.appsSettingsUid) {
+        return;
+      }
       try {
         const el = document.querySelector('[data-apps-tile-uid="' + uid + '"]');
         if (el && typeof el.focus === 'function') {
@@ -1796,16 +1781,17 @@ export default {
     if (!this.appsCustomEditMode || ev.target !== ev.currentTarget) {
       return;
     }
-    const k = ev.key;
-    let dir;
-    if (k === 'ArrowUp' || k === 'ArrowLeft') {
-      dir = -1;
-    } else if (k === 'ArrowDown' || k === 'ArrowRight') {
-      dir = 1;
-    } else {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      this.openAppsCardSettings(uid);
       return;
     }
-    if (this.appsItemMove(uid, dir)) {
+    const step = this._appsArrowStep(ev);
+    if (!step) {
+      return;
+    }
+    // Shift + arrows size the card, plain arrows move it.
+    if (ev.shiftKey ? this.appsStepCardSize(uid, step[0], step[1]) : this.appsItemMove(uid, step[0] || step[1])) {
       ev.preventDefault();
     }
   },
@@ -1901,20 +1887,11 @@ export default {
   },
 
   // ============================================================
-  // Per-card setting helpers — size, flip-to-settings, per-widget
-  // overrides. Drives the Apps Custom dashboard's three-template
-  // sizing (half / normal / double), the gear-icon flip animation
-  // (card rotates 180° to reveal a back-face settings pane), and the
-  // per-widget configuration (clock TZ + format + analog/digital;
-  // weather location + units + forecast days + show-conditions).
-  // Persisted via the existing ui_prefs.apps_custom_layout channel —
-  // the per-item `opts` sub-dict carries everything.
+  // Per-card settings other than the size (see app-apps-board.js): the
+  // clock's timezone and style, the weather's place and units, and so
+  // on. They live in the item's `opts` and are saved with the board.
   // ============================================================
 
-  // Resolve the card-size CSS class for ONE Custom-layout item.
-  // Default 'normal' when no override is set. Used by the apps-card.html
-  // + apps-widget-tile.html + apps-bookmark-tile.html `:class`
-  // bindings to swap the grid-span + content-density rules.
   // Per-section status rollup for the section-header chips (up /
   // degraded / down / unknown counts across the section's APP items).
   // Widgets + bookmarks have no probe status so they're skipped. NOT
@@ -1943,223 +1920,6 @@ export default {
     }
     return {up, degraded, down, unknown, total: up + degraded + down + unknown};
   },
-  appsCardSizeClass(item) {
-    const size = item && item.opts && item.opts.size;
-    if (size === 'half' || size === 'double' || size === 'xlarge') {
-      return 'apps-card--size-' + size;
-    }
-    return 'apps-card--size-normal';
-  },
-  // Just the size value (without the class prefix) — used by the
-  // back-face radio bindings for `:checked` selection state.
-  appsCardSize(item) {
-    const size = item && item.opts && item.opts.size;
-    return (size === 'half' || size === 'double' || size === 'xlarge') ? size : 'normal';
-  },
-  // True when the card should render its body skeleton-only (just
-  // title + icon at a small footprint). Same gate the body-render
-  // templates consult — half-size cards hide their heavy body subtree
-  // so they read as a "what's pinned here" placeholder.
-  appsCardIsSkeleton(item) {
-    return this.appsCardSize(item) === 'half';
-  },
-
-  // Mutate the per-card size + persist. Cycles ascending half → normal
-  // → double → xlarge → (wrap) half when called without an explicit
-  // size. Called from the size-cycle tap on the front face (quick-toggle
-  // in edit mode) AND from the back-face size radio.
-  setAppsCardSize(uid, size) {
-    if (!uid) {
-      return;
-    }
-    const it = this._findAppsItemByUid(uid);
-    if (!it) {
-      return;
-    }
-    if (!it.opts) {
-      it.opts = {};
-    }
-    if (size === 'half' || size === 'normal' || size === 'double' || size === 'xlarge') {
-      it.opts.size = size;
-    } else {
-      // Cycle ascending through the four width presets, wrapping at the end.
-      const order = ['half', 'normal', 'double', 'xlarge'];
-      const idx = order.indexOf(it.opts.size || 'normal');
-      it.opts.size = order[(idx + 1) % order.length];
-    }
-    this._persistAppsCustomLayout();
-  },
-
-  // ---- HEIGHT presets (parallel to the width/size system above) -----
-  // Every card / widget / bookmark is locked to one of TWO fixed
-  // heights — `short` or `tall` — so a card can never grow past its
-  // preset (same containment guarantee the width presets give on the
-  // horizontal axis). Default is `short`. Stored under
-  // `item.opts.height`; the `.apps-card--height-<h>` class caps the
-  // flip cell's height in CSS.
-  appsCardHeightClass(item) {
-    const h = item && item.opts && item.opts.height;
-    return (h === 'tall') ? 'apps-card--height-tall' : 'apps-card--height-short';
-  },
-  // Just the height value (without the class prefix) — back-face radio
-  // `:checked` state + the drag-handle's start index.
-  appsCardHeight(item) {
-    const h = item && item.opts && item.opts.height;
-    return (h === 'tall') ? 'tall' : 'short';
-  },
-  // Mutate the per-card height + persist. Explicit value sets it; a
-  // null/absent arg TOGGLES short ↔ tall (the two-preset cycle).
-  setAppsCardHeight(uid, height) {
-    if (!uid) {
-      return;
-    }
-    const it = this._findAppsItemByUid(uid);
-    if (!it) {
-      return;
-    }
-    if (!it.opts) {
-      it.opts = {};
-    }
-    if (height === 'short' || height === 'tall') {
-      it.opts.height = height;
-    } else {
-      it.opts.height = (it.opts.height === 'tall') ? 'short' : 'tall';
-    }
-    this._persistAppsCustomLayout();
-  },
-  // Edit-mode VERTICAL resize control — mirror of appsSizeControl but on
-  // the Y axis + only TWO presets. Tap toggles short ↔ tall; a vertical
-  // drag snaps between the two by drag distance. Suppresses the cell's
-  // reorder-drag for the gesture duration (same _appsResizing guard the
-  // width handle uses).
-  appsHeightControl(ev, uid) {
-    if (!uid) {
-      return;
-    }
-    const item = this._findAppsItemByUid(uid);
-    if (!item) {
-      return;
-    }
-    this._appsResizing = true;
-    const heights = ['short', 'tall'];
-    const startY = (ev && typeof ev.clientY === 'number') ? ev.clientY : 0;
-    let startIdx = heights.indexOf(this.appsCardHeight(item));
-    if (startIdx < 0) {
-      startIdx = 0;
-    }
-    let dragged = false;
-    const STEP = 56;  // px of vertical drag per preset step
-    const self = this;
-    const move = (e) => {
-      const delta = e.clientY - startY;
-      if (Math.abs(delta) > 4) {
-        dragged = true;
-      }
-      let idx = startIdx + Math.round(delta / STEP);
-      idx = Math.max(0, Math.min(heights.length - 1, idx));
-      if (heights[idx] !== self.appsCardHeight(item)) {
-        self.setAppsCardHeight(uid, heights[idx]);
-      }
-    };
-    const up = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      if (!dragged) {
-        self.setAppsCardHeight(uid, null);  // tap = toggle
-      }
-      setTimeout(() => {
-        self._appsResizing = false;
-      }, 0);
-    };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
-  },
-  // Edit-mode size control — ONE pointer handler that's both a TAP and
-  // a DRAG: a tap cycles the preset (old behaviour), a horizontal drag
-  // snaps between the three presets (half / normal / double) by drag
-  // distance, so the operator can "drag to resize" as requested. The
-  // cell's `appsCardSizeClass` updates live as `setAppsCardSize` mutates
-  // the layout, so the tile visibly widens / narrows while dragging.
-  appsSizeControl(ev, uid) {
-    if (!uid) {
-      return;
-    }
-    const item = this._findAppsItemByUid(uid);
-    if (!item) {
-      return;
-    }
-    // Suppress the cell's HTML5 reorder-drag for the duration of this
-    // resize gesture. The cell is `draggable=true` for reorder, so a
-    // pointer-drag that STARTS on this size button would otherwise fire
-    // the cell's dragstart (move mode) instead of resizing — the
-    // operator-reported "cards go into move mode when trying to drag the
-    // edges". Set synchronously in this pointerdown handler (which fires
-    // BEFORE dragstart) so the cell's `@dragstart` guard preventDefaults
-    // the move. Cleared in `up`.
-    this._appsResizing = true;
-    const sizes = ['half', 'normal', 'double', 'xlarge'];
-    const startX = (ev && typeof ev.clientX === 'number') ? ev.clientX : 0;
-    let startIdx = sizes.indexOf(this.appsCardSize(item));
-    if (startIdx < 0) {
-      startIdx = 1;
-    }
-    let dragged = false;
-    const STEP = 64;  // px of horizontal drag per preset step
-    const self = this;
-    const move = (e) => {
-      const delta = e.clientX - startX;
-      if (Math.abs(delta) > 4) {
-        dragged = true;
-      }
-      let idx = startIdx + Math.round(delta / STEP);
-      idx = Math.max(0, Math.min(sizes.length - 1, idx));
-      if (sizes[idx] !== self.appsCardSize(item)) {
-        self.setAppsCardSize(uid, sizes[idx]);
-      }
-    };
-    const up = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      // A clean tap (no drag) keeps the legacy click-to-cycle behaviour.
-      if (!dragged) {
-        self.setAppsCardSize(uid, null);
-      }
-      // Re-enable the cell's reorder-drag now the resize gesture is
-      // done. Deferred one tick so a trailing dragstart from this same
-      // gesture (some browsers fire it late) still sees the flag set.
-      setTimeout(() => {
-        self._appsResizing = false;
-      }, 0);
-    };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
-  },
-
-  // Flip-state tracker — module-scope Set so a re-render doesn't
-  // reset the flipped flag (operator pops gear, flips the card, the
-  // 30s poll re-evaluates the template → we want the back face to
-  // stay visible across the poll). Keyed by item.uid.
-  appsCardIsFlipped(uid) {
-    if (!this._appsFlippedCards) {
-      this._appsFlippedCards = {};
-    }
-    return !!this._appsFlippedCards[uid];
-  },
-  toggleAppsCardFlipped(uid) {
-    if (!uid) {
-      return;
-    }
-    if (!this._appsFlippedCards) {
-      this._appsFlippedCards = {};
-    }
-    this._appsFlippedCards[uid] = !this._appsFlippedCards[uid];
-  },
-  closeAppsCardFlipped(uid) {
-    if (uid && this._appsFlippedCards) {
-      this._appsFlippedCards[uid] = false;
-    }
-  },
-
   // Find ONE persisted item across every section + unsectioned by
   // uid. Returns the raw layout item (not the rendered view-model)
   // so mutations persist via _persistAppsCustomLayout.
@@ -2222,21 +1982,16 @@ export default {
     this._persistAppsCustomLayout();
   },
 
-  // Gear-flip "Show extras" — EFFECTIVE checked state for the card. Reads
-  // the resolved show_extras (per-instance override → catalog default →
-  // size preset) via appsShowExtras on the card's first instance, so the
-  // checkbox reflects what's actually rendered (and matches the Admin →
-  // Apps instance editor once an explicit toggle has been made).
+  // The card settings' "Show live figures": what the card does right now.
   appsCardShowExtrasChecked(item) {
     const app = item && item.app;
-    const inst = (app && Array.isArray(app.instances)) ? app.instances[0] : null;
-    return !!this.appsShowExtras(app, inst, item);
+    return this.appsShowsFigures((app && Array.isArray(app.instances)) ? app.instances[0] : null);
   },
 
-  // Gear-flip "Show extras" — toggle handler. Writes the per-instance
+  // Its toggle handler. Writes the per-instance
   // show_extras (NOT the catalog flag) via the admin PATCH; the backend
   // syncs the value across EVERY instance of the app (same catalog_id),
-  // so the gear-flip + the Admin → Apps instance editor stay identical and
+  // so the card settings + the Admin → Apps instance editor stay identical and
   // change together. Optimistically mirrors onto the card's instances, then
   // reloads so the fleet-wide sync + the extras re-render land. Admin-gated
   // in the markup (the PATCH endpoint enforces it too).
@@ -2274,7 +2029,7 @@ export default {
   },
 
   // Clamp a typed averages-window value to the valid range [2, 60], or ''
-  // when blank (= "use the app default"). Shared by the gear-flip card
+  // when blank (= "use the app default"). Shared by the card settings
   // setting + the Admin → Apps instance editor so both enforce the SAME
   // bounds the backend does — a number input's min/max only bounds the
   // spinner, not typed values, so typing 90 must clamp to 60 on the spot.
@@ -2306,7 +2061,7 @@ export default {
 
   // Current per-instance averages window for a card's app (Speedtest),
   // read from the card's FIRST instance. '' when unset (the app default
-  // 10 applies). Seeds the gear-flip "Averages window" number input.
+  // 10 applies). Seeds the card settings "Averages window" number input.
   appChipAvgWindow(item) {
     const app = item && item.app;
     const inst = (app && Array.isArray(app.instances)) ? app.instances[0] : null;
@@ -2314,7 +2069,7 @@ export default {
       ? inst.avg_window : '';
   },
 
-  // Set the per-instance averages window from the gear-flip card settings.
+  // Set the per-instance averages window from the card settings panel.
   // Unlike setAppsItemOpt (per-USER card OPTIONS → ui_prefs), this writes
   // CHIP data (hosts_config) via the ADMIN-only PATCH
   // /api/services/{host}/{idx} — the markup gates the control on isAdmin().
@@ -2358,7 +2113,7 @@ export default {
 
   // ---- Speedtest "below-floor" reliability floor (Mbps) — same per-instance
   // CHIP-config pattern as avg_window: editable in BOTH the Admin → Apps
-  // editor AND the gear-flip card settings, both PATCHing services[].
+  // editor AND the card settings panel, both PATCHing services[].
   // speed_floor_mbps. 0 / blank = OFF. ----
 
   // Clamp a floor input (Mbps, 0..100000); '' passes through (=> OFF).
@@ -2375,7 +2130,7 @@ export default {
   },
 
   // Current per-instance floor for a card's app, read from the FIRST instance.
-  // '' when unset (OFF). Seeds the gear-flip "ISP floor" input.
+  // '' when unset (OFF). Seeds the card settings "ISP floor" input.
   appChipSpeedFloor(item) {
     const app = item && item.app;
     const inst = (app && Array.isArray(app.instances)) ? app.instances[0] : null;
@@ -2383,7 +2138,7 @@ export default {
       ? inst.speed_floor_mbps : '';
   },
 
-  // Set the per-instance floor from the gear-flip card settings (ADMIN PATCH).
+  // Set the per-instance floor from the card settings panel (ADMIN PATCH).
   // Blank => clears the override (OFF); else clamped 0..100000. Refreshes the
   // per-app data so the below-floor line re-renders.
   async setAppChipSpeedFloor(item, value) {
@@ -2576,43 +2331,6 @@ export default {
       opts: {...(src.opts || {})},
     };
     items.splice(idx + 1, 0, copy);
-    _appsCustomBuildCache = null;
-    this._persistAppsCustomLayout();
-  },
-  // Remove the app-card copy `uid`. Guarded: refuses to remove the MAIN
-  // (first-in-document-order occurrence of the ref) — the main is removed
-  // only by dragging it back to Unsectioned. Shadows are freely
-  // removable; when the last copy is gone the app returns to Unsectioned
-  // automatically (see _buildAppsCustom's assignedRefs).
-  appsRemoveAppItem(uid) {
-    this._hydrateAppsCustomLayout();
-    const secs = (this.appsCustomLayout && this.appsCustomLayout.sections) || [];
-    // Locate the owning section without an explicit loop so the findIndex
-    // closure isn't declared inside a for-body (JSHint W083).
-    const targetSec = secs.find(sec => (sec.items || []).some(it => it && it.uid === uid));
-    const targetIdx = targetSec ? targetSec.items.findIndex(it => it && it.uid === uid) : -1;
-    const target = targetSec ? targetSec.items[targetIdx] : null;
-    if (!target || target.kind !== 'app') {
-      return;
-    }
-    // Main-guard: the FIRST occurrence of this ref in document order is
-    // the main copy and can't be deleted here.
-    let firstUid = null;
-    for (const s of secs) {
-      for (const it of (s.items || [])) {
-        if (it && it.kind === 'app' && it.ref === target.ref) {
-          firstUid = it.uid;
-          break;
-        }
-      }
-      if (firstUid) {
-        break;
-      }
-    }
-    if (firstUid === uid) {
-      return;  // can't remove the main copy
-    }
-    targetSec.items.splice(targetIdx, 1);
     _appsCustomBuildCache = null;
     this._persistAppsCustomLayout();
   },
@@ -3011,7 +2729,8 @@ export default {
           up++;
         }
       }
-      g.status = worst;
+      // A host with one failing app among many is not down.
+      g.status = worst === 'down' && up ? 'degraded' : worst;
       g.up_count = up;
       g.app_count = g.apps.length;
       g.apps.sort((a, b) => {

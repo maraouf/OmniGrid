@@ -1277,6 +1277,8 @@ def build_palette_user_prompt(query: str, ctx: dict | None,
             parts.append(
                 "Current time (server clock — answer naturally using this, do NOT refuse "
                 "'I don't have a real-time clock'): " + line + utc_seg
+                + ". Log lines and tool results carry UTC: convert every time you "
+                  "give to the zone above, and don't quote UTC."
             )
         # Authoritative fleet counts — both callers (SPA palette +
         # Telegram listener) thread these so the AI doesn't answer
@@ -1387,6 +1389,18 @@ def build_palette_user_prompt(query: str, ctx: dict | None,
                 "package_updates",
                 hosts[:hosts_sample_cap],
             ))
+        highest = _typed_field(ctx, "hosts_highest", dict) or {}
+        tops = [
+            f"  - {name}: " + ", ".join(f"{r.get('id')} {r.get('pct')}%" for r in rows)
+            for name, rows in highest.items() if isinstance(rows, list) and rows
+        ]
+        if tops:
+            parts.append(
+                "Highest figures of the WHOLE fleet (every host that is up, not the "
+                "sample above). Take 'the fullest disk' / 'the busiest host' from "
+                "HERE. In an answer about how things are going, name every disk "
+                "above 85% and every memory above 90%, highest first:\n" + "\n".join(tops)
+            )
         # Problem-hosts block — the FULL list of every host whose status
         # is anything other than `up` (down / unknown / paused), capped
         # at 200. Telegram context-builder emits this so the AI can

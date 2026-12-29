@@ -194,12 +194,31 @@ export default {
     s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>');
     const lines = s.split('\n');
     const parts = [];
-    let listKind = null;  // 'ul' | 'ol' | null
+    // Open lists, outermost first: {kind, indent}. A line indented further than
+    // the item above it starts a list inside that item.
+    const open = [];
     const closeList = () => {
-      if (listKind) {
-        parts.push('</' + listKind + '>');
-        listKind = null;
+      parts.push('</li></' + open.pop().kind + '>');
+    };
+    const closeLists = () => {
+      while (open.length) {
+        closeList();
       }
+    };
+    const addItem = (kind, indent, html) => {
+      while (open.length > 1 && indent < open[open.length - 1].indent) {
+        closeList();
+      }
+      const last = open[open.length - 1];
+      if (last && indent < last.indent + 2) {
+        if (last.kind === kind) {
+          parts.push('</li><li>' + html);
+          return;
+        }
+        closeList();
+      }
+      parts.push('<' + kind + ' class="ai-resp-list"><li>' + html);
+      open.push({kind, indent});
     };
     for (const line of lines) {
       // Lines that ARE the fenced-block placeholder pass through
@@ -209,32 +228,15 @@ export default {
       // extra blank line under the <pre>.
       // eslint-disable-next-line no-control-regex -- U+0000 is INTENTIONAL: invisible delimiter wrapping the FENCED_CODE_BLOCK marker so it can never collide with operator-typed markdown content.
       if (/^\u0000FENCED_CODE_BLOCK_\d+\u0000$/.test(line.trim())) {
-        closeList();
+        closeLists();
         parts.push(line.trim());
         continue;
       }
-      const ulMatch = /^\s*[*-]\s+(.+)$/.exec(line);
-      const olMatch = /^\s*(\d+)\.\s+(.+)$/.exec(line);
-      if (ulMatch) {
-        if (listKind && listKind !== 'ul') {
-          closeList();
-        }
-        if (!listKind) {
-          parts.push('<ul class="ai-resp-list">');
-          listKind = 'ul';
-        }
-        parts.push('<li>' + ulMatch[1] + '</li>');
-      } else if (olMatch) {
-        if (listKind && listKind !== 'ol') {
-          closeList();
-        }
-        if (!listKind) {
-          parts.push('<ol class="ai-resp-list">');
-          listKind = 'ol';
-        }
-        parts.push('<li>' + olMatch[2] + '</li>');
+      const item = /^(\s*)(?:[*-]|\d+\.)\s+(.+)$/.exec(line);
+      if (item) {
+        addItem(/^\s*\d/.test(line) ? 'ol' : 'ul', item[1].replace(/\t/g, '  ').length, item[2]);
       } else {
-        closeList();
+        closeLists();
         if (line.trim() === '') {
           parts.push('');  // blank line = paragraph break
         } else {
@@ -242,7 +244,7 @@ export default {
         }
       }
     }
-    closeList();
+    closeLists();
     let html = parts.join('').replace(/<br>$/, '');
     // Inline-image rendering: a standalone image URL on its own line (e.g.
     // the Speedtest result PNG the AI appends per the palette prompt) becomes
@@ -2432,8 +2434,14 @@ export default {
         out.disk_free_gb = Math.round((total - used) / (1024 ** 3));
         out.disk_total_gb = Math.round(total / (1024 ** 3));
       }
-      if (h.uptime) {
-        out.uptime_s = Number(h.uptime);
+      if (h.uptime_s) {
+        out.uptime_s = Number(h.uptime_s);
+      }
+      // How long a host has been silent. The age of its saved readings says
+      // when they were stored, not when it last answered.
+      if (h.no_answer_for_s) {
+        out.no_answer_for_s = Number(h.no_answer_for_s);
+        out.no_answer_at_least = !!h.no_answer_capped;
       }
       if (h.sampling_paused) {
         out.paused = true;
@@ -2441,37 +2449,24 @@ export default {
       if (Array.isArray(h.providers) && h.providers.length) {
         out.providers = h.providers.slice(0, 6);
       }
-      // Probe-health diagnostic for the AI — answers "why is
-      // this host's chart cut / showing collecting data?". Three
-      // signals: (1) `_stale_age_s` — how old the snapshot fallback
-      // markers are (>0 means at least one host_* field came from
-      // snapshot, the live providers haven't refreshed it yet);
-      // (2) `provider_pause` — list of providers in auto-pause
-      // (those samplers won't tick again until manually resumed);
-      // (3) `provider_failing` — providers that ARE configured but
-      // their last probe didn't succeed (chip is red). Surfacing
-      // these on every host record lets the AI cross-reference a
-      // chart-empty question with the actual root cause without
-      // a separate fetch.
+      // Probe health, so a question about an empty chart can be answered with
+      // the cause: providers that are paused (they won't ask again until
+      // resumed; and since when), and ones whose last try failed.
       try {
-        const stale = (h._stale_fields && h._stale_fields.length) ? h._stale_fields : null;
-        const staleTs = +(h._stale_ts || 0);
-        if (stale && staleTs) {
-          out._stale_fields = stale.slice(0, 8).map(String);
-          out._stale_age_s = Math.max(0, Math.round(Date.now() / 1000 - staleTs));
-        }
         // Per-provider pause / last-ok summary (shape from
         // `_shape_host_api_row.provider_pause_state`).
         const pps = h.provider_pause_state;
         if (pps && typeof pps === 'object') {
           const paused = [];
           const failing = [];
+          let pausedAt = Infinity;
           for (const [name, state] of Object.entries(pps)) {
             if (!state || typeof state !== 'object') {
               continue;
             }
             if (state.paused) {
               paused.push(name);
+              pausedAt = Math.min(pausedAt, Number(state.paused_at) || Infinity);
             } else {
               if (state.consecutive_failures && +state.consecutive_failures > 0) {
                 failing.push(name + '(' + state.consecutive_failures + ')');
@@ -2480,6 +2475,9 @@ export default {
           }
           if (paused.length) {
             out.provider_paused = paused;
+            if (Number.isFinite(pausedAt)) {
+              out.paused_for_s = Math.max(0, Math.floor(Date.now() / 1000 - pausedAt));
+            }
           }
           if (failing.length) {
             out.provider_failing = failing;
@@ -2654,7 +2652,7 @@ export default {
         out.stale = true;
         const staleTs = Number(h._stale_ts) || 0;
         if (staleTs > 0) {
-          out.stale_age_s = Math.max(0, Math.floor(Date.now() / 1000) - staleTs);
+          out.stale_age_s = Math.max(0, Math.floor(Date.now() / 1000 - staleTs));
         }
         // Cap the field list at 8 so a heavily-stale host doesn't
         // blow the prompt — first 8 is enough signal for the AI to
@@ -2700,20 +2698,20 @@ export default {
       return out;
     };
     const allHosts = Array.isArray(this.hosts) ? this.hosts : [];
-    // The detail block is capped for token budget, but the cap USED to slice
-    // `this.hosts` in raw curated order — so on a fleet larger than the cap the
-    // tail was invisible to the AI, and asking about one of those hosts got a
-    // refusal or a guess. Two fixes: (1) sort PROBLEM hosts first so the ones
-    // worth asking about always survive the cap (mirrors the Telegram builder's
-    // ordering); (2) ship a compact id+status roster for EVERY host below, so
-    // the AI always knows a host exists and can pull its full record on demand
-    // via the get_host_detail tool.
+    // The detail block is capped, so what is worth asking about comes first: hosts
+    // with a problem, then the fullest (by name, the fullest disk
+    // could be cut off and another one called the fullest). Every host is still in the
+    // roster below, and get_host_detail reads the rest.
     const _rank = (s) => ({down: 0, unknown: 1, paused: 2, up: 3}[
       String(s || '').toLowerCase()] ?? 4);
-    const hostsSorted = allHosts.slice().sort((a, b) => {
-      const d = _rank(a && a.status) - _rank(b && b.status);
-      return d !== 0 ? d : String((a && a.id) || '').localeCompare(String((b && b.id) || ''));
-    });
+    const _full = (h) => Math.max(Number(h.disk_percent) || 0, Number(h.mem_percent) || 0);
+    const hostsSorted = allHosts.filter(Boolean).sort((a, b) => _rank(a.status) - _rank(b.status)
+      || _full(b) - _full(a) || String(a.id || '').localeCompare(String(b.id || '')));
+    // The highest figures of the whole fleet, whatever the cap leaves out.
+    const _top = (key) => allHosts.filter((h) => h && h.status === 'up' && Number(h[key]) > 0)
+      .sort((a, b) => Number(b[key]) - Number(a[key])).slice(0, 5)
+      .map((h) => ({id: h.id, pct: Math.round(Number(h[key]) * 10) / 10}));
+    const hostsHighest = {disk: _top('disk_percent'), memory: _top('mem_percent'), cpu: _top('cpu_percent')};
     const hostsCtx = hostsSorted.slice(0, 30).map(fmtHost).filter(h => h.id);
     // Authoritative counts — the AI must answer "how many hosts" from
     // these, NOT from `hosts.length` (which it sees as the SAMPLE
@@ -2925,6 +2923,7 @@ export default {
       hosts_total: hostsTotal,
       hosts_enabled: hostsEnabled,
       hosts_sample_cap: 30,
+      hosts_highest: hostsHighest,
       problem_hosts: problemHostsCtx,
       // Compact id+status line for EVERY curated host. The `hosts` block above
       // is capped, so without this the AI had no idea a host past the cap even

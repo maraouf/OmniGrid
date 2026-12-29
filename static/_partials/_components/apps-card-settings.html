@@ -1,78 +1,63 @@
-<!-- Shared apps-card back-face settings pane (flip-side of the gear
-     button). Renders inside `.apps-card-face-back` when the card is
-     flipped. Universal controls (card-size radio) at the top; the
-     widget-specific blocks below self-gate via `<template x-if>` so
-     only the matching widget's settings render.
+<!--
+  Settings of one card on a board: its size, where it sits, and what its kind has
+  to offer. One panel for the whole board, beside it, so the card is seen
+  changing. Every choice is saved as it is made.
 
-     Expected scope: `item` (the rendered Custom-layout item view-
-     model from `_buildAppsCustom`) — `{uid, kind, opts, ...}`. Calls
-     `setAppsItemOpt(uid, key, value)` for every binding so each edit
-     persists immediately via the existing ui_prefs.apps_custom_layout
-     channel; no explicit Save button needed (the back face IS the
-     control surface). -->
+  `item` is the card, as built by _buildAppsCustom(): {uid, kind, opts, …}.
+-->
 <!--suppress HtmlUnknownAttribute -->
-<div class="apps-card-settings-pane">
-
-  <!-- Header — title + close button -->
-  <div class="flex items-center justify-between mb-2">
-    <span class="apps-card-settings-label"
-          x-text="t('apps.custom.settings.title') || 'Card settings'"></span>
-    <button type="button" class="apps-card-gear"
-            @click.stop="closeAppsCardFlipped(item.uid)"
-            :title="t('actions.close') || 'Close'"
-            :aria-label="t('actions.close') || 'Close'">
-      <svg width="14" height="14" aria-hidden="true">
-        <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-x"/>
-      </svg>
-    </button>
-  </div>
-
-  <!-- ============================================================
-       Universal: card size (every card type — apps + widgets +
-       bookmarks). Three-radio shape so the operator sees all options
-       at once without having to drag a slider or cycle a button.
-       ============================================================ -->
-  <div class="apps-card-settings-row">
-    <span class="apps-card-settings-label"
-          x-text="t('apps.custom.settings.size_label') || 'Size'"></span>
-    <div class="inline-flex gap-1" role="radiogroup" @keydown="_radiogroupArrowKey($event)"
-         :aria-label="t('apps.custom.settings.size_label') || 'Size'">
-      <template x-for="opt in ['half', 'normal', 'double', 'xlarge']" :key="opt">
-        <button type="button" role="radio"
-                :aria-checked="appsCardSize(item) === opt ? 'true' : 'false'"
-                :tabindex="appsCardSize(item) === opt ? 0 : -1"
-                class="apps-seg-btn fs-2xs"
-                @click.stop="setAppsCardSize(item.uid, opt)"
-                x-text="(t('apps.custom.settings.size_' + opt) || opt)"></button>
-      </template>
-    </div>
-    <span class="apps-card-settings-hint"
-          x-text="t('apps.custom.settings.size_hint') || 'Half: title only. Normal: full card. Double: wider. X-Large: widest.'"></span>
-  </div>
-
-  <!-- ============================================================
-       Universal: card height (two presets — short / tall). Every card
-       type (apps + widgets + bookmarks) is locked to one of these two
-       heights so it can never grow past its preset. Drag the bottom-
-       edge handle in edit mode, or pick here.
-       ============================================================ -->
-  <div class="apps-card-settings-row">
-    <span class="apps-card-settings-label"
-          x-text="t('apps.custom.settings.height_label') || 'Height'"></span>
-    <div class="inline-flex gap-1" role="radiogroup" @keydown="_radiogroupArrowKey($event)"
-         :aria-label="t('apps.custom.settings.height_label') || 'Height'">
-      <template x-for="opt in ['short', 'tall']" :key="opt">
-        <button type="button" role="radio"
-                :aria-checked="appsCardHeight(item) === opt ? 'true' : 'false'"
-                :tabindex="appsCardHeight(item) === opt ? 0 : -1"
-                class="apps-seg-btn fs-2xs"
-                @click.stop="setAppsCardHeight(item.uid, opt)"
-                x-text="(t('apps.custom.settings.height_' + opt) || opt)"></button>
-      </template>
-    </div>
-    <span class="apps-card-settings-hint"
-          x-text="t('apps.custom.settings.height_hint') || 'Short: compact tile. Tall: roomy card for lists / large widgets.'"></span>
-  </div>
+<template x-if="appsCustomEditMode && appsSettingsItem().length">
+  <div class="apps-panel" :class="appsSettingsAtStart ? 'is-start' : ''" role="dialog" aria-modal="true" :aria-label="t('apps.custom.settings.title')"
+       @keydown="_focusTrapKeydown($event, $el)" @keydown.escape.window="closeAppsCardSettings()">
+    <div class="absolute inset-0" @click="closeAppsCardSettings()"></div>
+    <template x-for="item in appsSettingsItem()" :key="item.uid">
+      <div class="apps-panel-box panel panel--float">
+        <header class="apps-panel-head">
+          <h3 class="truncate" x-text="appsItemName(item)"></h3>
+          <button type="button" class="user-action-btn" x-init="$nextTick(() => $el.focus())" @click="closeAppsCardSettings()"
+                  :title="t('actions.close')" :aria-label="t('actions.close')">
+            <svg width="15" height="15" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-x"/></svg>
+          </button>
+        </header>
+        <div class="apps-panel-body scrollbar">
+          <!-- Size: point at the corner the card should reach. -->
+          <div class="apps-card-settings-row">
+            <span class="apps-card-settings-label" x-text="t('apps.custom.settings.size_label')"></span>
+            <div class="apps-size-picker">
+              <div class="apps-size-grid" role="radiogroup" :aria-label="t('apps.custom.settings.size_label')"
+                   @keydown="appsSizePickerKey($event, item.uid)" @mouseleave="appsSizeHover = null">
+                <template x-for="(h, hi) in appsCardHeights()" :key="h">
+                  <div class="apps-size-line" role="presentation">
+                    <template x-for="(w, wi) in appsCardWidths()" :key="w">
+                      <button type="button" role="radio" class="apps-size-cell" :class="appsSizeCellOn(item, wi, hi) ? 'is-on' : ''"
+                              :aria-checked="appsCardSize(item) === w && appsCardHeight(item) === h ? 'true' : 'false'"
+                              :tabindex="appsCardSize(item) === w && appsCardHeight(item) === h ? 0 : -1"
+                              :aria-label="appsCardSizeLabel(w, h)"
+                              @mouseenter="appsSizeHover = { w, h }" @click="appsSizeHover = null; setAppsCardSize(item.uid, w, h)"></button>
+                    </template>
+                  </div>
+                </template>
+              </div>
+              <p class="apps-size-name" aria-live="polite" x-text="appsSizeShown(item)"></p>
+            </div>
+          </div>
+          <!-- Place: the same moves as dragging, for a phone or a keyboard. -->
+          <div class="apps-card-settings-row">
+            <label class="apps-card-settings-label" for="apps-card-section" x-text="t('apps.custom.settings.section_label')"></label>
+            <div class="flex items-center gap-2">
+              <select id="apps-card-section" class="fs-sm flex-1 min-w-0" @change="moveAppsItemTo(item.uid, $event.target.value)">
+                <template x-for="s in appsCustomSections()" :key="s.id">
+                  <option :value="s.id" :selected="s.id === appsItemSectionId(item.uid)" x-text="s.name || t('apps.custom.unsectioned')"></option>
+                </template>
+              </select>
+              <button type="button" class="btn btn-soft fs-xs" @click="appsItemMove(item.uid, -1)" :aria-label="t('apps.custom.settings.move_earlier')" :title="t('apps.custom.settings.move_earlier')">
+                <svg width="13" height="13" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-up"/></svg>
+              </button>
+              <button type="button" class="btn btn-soft fs-xs" @click="appsItemMove(item.uid, 1)" :aria-label="t('apps.custom.settings.move_later')" :title="t('apps.custom.settings.move_later')">
+                <svg width="13" height="13" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-down"/></svg>
+              </button>
+            </div>
+          </div>
 
   <!-- ============================================================
        Clock widget — per-card timezone + format + analog/digital
@@ -372,4 +357,18 @@
     </div>
   </template>
 
-</div>
+          <div class="apps-panel-foot">
+            <button type="button" class="btn btn-soft fs-sm" x-show="item.kind === 'app'" @click="appsDuplicateAppItem(item.uid)">
+              <svg width="13" height="13" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-copy"/></svg>
+              <span x-text="t('apps.custom.duplicate')"></span>
+            </button>
+            <button type="button" class="btn btn-danger-outline fs-sm" @click="removeAppsCard(item.uid)">
+              <svg width="13" height="13" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-trash-2"/></svg>
+              <span x-text="t('apps.custom.remove_tile')"></span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </template>
+  </div>
+</template>

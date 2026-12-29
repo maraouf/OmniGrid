@@ -146,8 +146,30 @@ function kavitaTrendPath(arr) {
 export const extender = {
   slugs: ['kavita'],
   requiresApiKey: true,
-  eyebrowTitle: true,
-  verticalLayout: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.kavitaData(inst);
+    if (!d) {
+      return null;
+    }
+    const t = (k, v) => c.t('apps.kavita.' + k, v);
+    const trend = d.trend || {};
+    return {
+      value: g.count(d.series_count),
+      label: t('series'),
+      stats: [
+        {label: t('volumes'), value: g.count(d.volume_count)},
+        {label: t('active_readers'), value: g.count(d.active_readers)},
+        {label: t('size'), value: c.kavitaSize(d.total_size)},
+      ],
+      list: {
+        title: t('formats'),
+        rows: (d.format_breakdown || []).map((f) => ({label: f.label, value: g.count(f.count)})),
+      },
+      series: trend.reading_series,
+      caption: t('reading_trend', {days: trend.days}),
+    };
+  },
   cardSpan(app) {
     return isKavitaApp(app) ? 2 : 1;
   },

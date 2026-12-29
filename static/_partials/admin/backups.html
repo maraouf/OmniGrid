@@ -101,8 +101,8 @@
       <span class="spin-lg" aria-hidden="true"></span>
       <span x-text="t('loading.section')"></span>
     </div>
-    <div class="overflow-x-auto scrollbar" x-show="backupsLoaded">
-      <table class="w-full fs-sm">
+    <div class="row-table-box" x-show="backupsLoaded">
+      <table class="row-table w-full fs-sm">
         <thead class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)]">
         <tr>
           <th class="text-start px-4 py-2" :aria-sort="_sortAria('name', backupsSort.col, backupsSort.dir)">
@@ -132,9 +132,9 @@
         <template x-for="b in sortedBackups()" :key="b.name">
           <tr class="border-t border-[var(--border)]">
             <td class="px-4 py-2 mono fs-xs" x-text="b.name"></td>
-            <td class="px-4 py-2 mono fs-xs text-[var(--text-dim)]" x-text="fmtBytes(b.size)"></td>
-            <td class="px-4 py-2 mono fs-xs text-[var(--text-dim)]" x-text="fmtDate(b.mtime)"></td>
-            <td class="px-4 py-2 mono fs-xs text-[var(--text-dim)]" x-text="b.version || '—'"></td>
+            <td :data-label="t('columns.size')" class="px-4 py-2 mono fs-xs text-[var(--text-dim)]" x-text="fmtBytes(b.size)"></td>
+            <td :data-label="t('columns.created')" class="px-4 py-2 mono fs-xs text-[var(--text-dim)]" x-text="fmtDate(b.mtime)"></td>
+            <td :data-label="t('columns.produced_by')" class="px-4 py-2 mono fs-xs text-[var(--text-dim)]" x-text="b.version || '—'"></td>
             <td class="px-4 py-2 text-end">
               <!-- Action-button row — same pattern as Admin →
                    Users + Admin → Config Backup

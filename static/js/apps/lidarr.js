@@ -121,8 +121,12 @@ function lidarrTrendPath(arr) {
 export const extender = {
   slugs: ['lidarr'],
   requiresApiKey: true,
-  eyebrowTitle: true,
-  verticalLayout: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.lidarrData(inst);
+    return g.servarrGlance(c, d, 'lidarr', {label: 'artists', value: d && d.artists_total},
+      [{label: 'this_week', value: d && d.releases_this_week}]);
+  },
   cardSpan(app) {
     return isLidarrApp(app) ? 2 : 1;
   },

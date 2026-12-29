@@ -172,6 +172,18 @@
         </div>
       </div>
     </template>
+    <template x-if="arrCalendar && arrCalendar.configured !== false">
+      <div class="apps-widget-arr-cal-next">
+        <template x-for="(rel, ri) in arrCalUpcoming()" :key="ri">
+          <button type="button" class="apps-widget-arr-cal-next-row" @click.stop="arrCalToggleDay(rel.date, $event, item)">
+            <span class="apps-widget-arr-cal-next-day" x-text="rel.day"></span>
+            <span class="apps-widget-arr-cal-dot" :class="'apps-widget-arr-cal-dot--' + rel.service_slug" aria-hidden="true"></span>
+            <span class="truncate" :title="rel.title" x-text="rel.title"></span>
+          </button>
+        </template>
+        <p class="apps-widget-empty-text" x-show="!arrCalUpcoming().length" x-text="t('apps.custom.widget_arr_calendar_none')"></p>
+      </div>
+    </template>
     <!-- Loading state — a provider IS configured (picker/client_config says
          so) but the first month fetch hasn't landed yet. Shows a spinner
          instead of the "configure a service" empty state (which would read as

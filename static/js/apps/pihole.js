@@ -370,6 +370,10 @@ export const extender = {
   // opts it into the app-level slot (`anyAppAggExtrasMatch`).
   instanceExtras: false,
   appLevelExtras: true,
+  // One summary for every resolver; see _glance.js for the shape.
+  glanceApp(c, app, g) {
+    return g.dnsFilterGlance(c, c.piholeAggregate(app), 'pihole', (v) => g.percent(v, 1));
+  },
   // The aggregated card is wide (stats grid + action rows).
   cardSpan(app) {
     return isPiholeApp(app) ? 2 : 1;

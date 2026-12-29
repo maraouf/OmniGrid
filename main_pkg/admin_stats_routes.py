@@ -57,6 +57,7 @@ from logic.settings_keys import (  # noqa: E402,F401 — explicit for IDE; runti
 )
 import asyncio
 import json
+import time
 from main import sqlite3  # noqa: E402,F401 — explicit-from-facade for IDE; used only in `except sqlite3.Error`
 from logic.coerce import as_dict
 
@@ -1758,20 +1759,21 @@ def _compute_admin_stats_samples(range_str: str = "90d") -> dict:
     #   24h → 1-hour buckets  (24 bars)
     #   7d  → 1-day buckets   (7 bars)
     #   30d → 1-day buckets   (30 bars)
-    #   90d → 1-WEEK buckets  (~13 bars; was per-day previously)
-    # `bucket_fmt` controls the SQLite `strftime` group-key — the FE chart
-    # formats display labels separately so a per-week bucket can render
-    # as "Mar 04 – Mar 10" if the renderer wants. For now the group-key
-    # is the bucket-anchor's ISO date.
+    #   90d → 1-WEEK buckets  (13 bars)
+    # A bucket is named after the moment it starts, in `bucket_fmt`; rows are
+    # put in theirs by counting whole buckets from the first one. Grouping by
+    # the name alone made 92 daily bars out of 90d.
     range_spec = {
-        "1h": {"sql_offset": "-1 hour", "bucket_fmt": "%Y-%m-%dT%H:00", "bucket_seconds": 3600, "n_buckets": 1},
-        "24h": {"sql_offset": "-24 hours", "bucket_fmt": "%Y-%m-%dT%H:00", "bucket_seconds": 3600, "n_buckets": 24},
-        "7d": {"sql_offset": "-7 days", "bucket_fmt": "%Y-%m-%d", "bucket_seconds": 86400, "n_buckets": 7},
-        "30d": {"sql_offset": "-30 days", "bucket_fmt": "%Y-%m-%d", "bucket_seconds": 86400, "n_buckets": 30},
-        "90d": {"sql_offset": "-90 days", "bucket_fmt": "%Y-%m-%d", "bucket_seconds": 604800, "n_buckets": 13},
+        "1h": {"sql_offset": "-1 hour", "bucket_fmt": "%Y-%m-%dT%H:00", "bucket_seconds": 3600},
+        "24h": {"sql_offset": "-24 hours", "bucket_fmt": "%Y-%m-%dT%H:00", "bucket_seconds": 3600},
+        "7d": {"sql_offset": "-7 days", "bucket_fmt": "%Y-%m-%d", "bucket_seconds": 86400},
+        "30d": {"sql_offset": "-30 days", "bucket_fmt": "%Y-%m-%d", "bucket_seconds": 86400},
+        "90d": {"sql_offset": "-90 days", "bucket_fmt": "%Y-%m-%d", "bucket_seconds": 604800},
     }
     sel = range_spec.get(range_str) or range_spec["90d"]
     bucket_fmt = sel["bucket_fmt"]
+    bucket_seconds = int(sel["bucket_seconds"])
+    first_bucket = 0
     bucket_totals: dict[str, int] = {}
     out: dict = {
         "tables": [], "grand_total": 0, "errors": [],
@@ -1793,24 +1795,14 @@ def _compute_admin_stats_samples(range_str: str = "90d") -> dict:
                 ).fetchone()[0])
             except (sqlite3.Error, ValueError, TypeError):
                 cutoff_ts = 0
-            # Zero-fill the bucket-totals dict so empty windows still
-            # render contiguous bars. Iterate from oldest → newest in
-            # bucket-aligned steps; the SPA's lexicographic sort
-            # already preserves chronological order for the supported
-            # bucket formats.
-            try:
-                if cutoff_ts > 0:
-                    bucket_seconds = int(sel["bucket_seconds"])
-                    for i in range(int(sel["n_buckets"]) + 1):
-                        anchor_ts = cutoff_ts + i * bucket_seconds
-                        anchor_key = c.execute(
-                            f"SELECT strftime('{bucket_fmt}', ?, 'unixepoch')",
-                            (anchor_ts,),
-                        ).fetchone()[0]
-                        if anchor_key:
-                            bucket_totals.setdefault(anchor_key, 0)
-            except (sqlite3.Error, ValueError, TypeError):
-                pass
+            # Buckets start on the hour or at midnight UTC. Every one up to now is
+            # there from the start, so an empty stretch still shows as bars of 0.
+            first_bucket = cutoff_ts - cutoff_ts % min(bucket_seconds, 86400)
+            if cutoff_ts > 0:
+                for start in range(first_bucket, int(time.time()) + 1, bucket_seconds):
+                    bucket_totals[c.execute(
+                        "SELECT strftime(?, ?, 'unixepoch')", (bucket_fmt, start),
+                    ).fetchone()[0]] = 0
             for table, provider, kind, ts_col, host_col in spec:
                 row: dict = {
                     "name": table,
@@ -1866,8 +1858,9 @@ def _compute_admin_stats_samples(range_str: str = "90d") -> dict:
                     if row["rows"] > 0 and cutoff_ts > 0:
                         try:
                             bucket_rows = c.execute(
-                                f'SELECT strftime("{bucket_fmt}", "{ts_col}", "unixepoch") AS d, '
-                                f'       COUNT(*) AS n '
+                                f"SELECT strftime('{bucket_fmt}', {first_bucket} + "
+                                f'CAST(("{ts_col}" - {first_bucket}) / {bucket_seconds} AS INTEGER) * {bucket_seconds}, '
+                                f"'unixepoch') AS d, COUNT(*) AS n "
                                 f'  FROM "{table}" '
                                 f' WHERE "{ts_col}" > ? '
                                 f' GROUP BY d',

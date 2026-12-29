@@ -2507,10 +2507,11 @@ def _reachability_fields(host_id: str) -> dict:
     it is a display aid, and the row must ship without it."""
     try:
         from logic import reachability as _reach
-        return _reach.for_host(host_id)
+        return {**_reach.for_host(host_id), **_reach.silence(host_id)}
     except Exception as e:  # noqa: BLE001
         print(f"[hosts] reachability lookup failed for {host_id!r}: {e}")
-        return {"reachable_for_s": 0, "reachable_capped": False, "reachable_source": ""}
+        return {"reachable_for_s": 0, "reachable_capped": False, "reachable_source": "",
+                "no_answer_for_s": 0, "no_answer_capped": False}
 
 
 # noinspection PyTypeChecker,PyUnresolvedReferences

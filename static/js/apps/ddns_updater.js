@@ -193,8 +193,36 @@ function ddnsUpSparkPoints(inst) {
 export const extender = {
   slugs: ['ddns-updater'],
   requiresApiKey: false,
-  eyebrowTitle: true,
-  verticalLayout: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.ddnsData(inst);
+    if (!d) {
+      return null;
+    }
+    const t = (k, v) => c.t('apps.ddns.' + k, v);
+    const history = d.history || {};
+    const failing = c.ddnsFailing(inst);
+    return {
+      value: g.of(d.up_count, d.records_total),
+      label: t('up_to_date'),
+      tone: failing.length ? 'warning' : '',
+      stats: [
+        {label: t('failing'), value: g.count(d.fail_count), tone: g.above(d.fail_count, 0, 'warning')},
+        {label: t('public_ip'), value: d.public_ip || '—'},
+      ],
+      list: {
+        title: t('records_title'),
+        rows: c.ddnsRecords(inst).map((r) => ({
+          label: r.domain,
+          value: r.last_updated || '',
+          tone: r.status === 'fail' ? 'warning' : '',
+        })),
+      },
+      series: history.up_series,
+      caption: t('up_trend_title'),
+      note: failing.length ? {text: t('failing') + ': ' + failing.join(', '), tone: 'warning'} : null,
+    };
+  },
   cardSpan(app) {
     return isDdnsApp(app) ? 2 : 1;
   },

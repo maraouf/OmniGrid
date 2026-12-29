@@ -97,9 +97,12 @@ import appMinorTools from './app-minor-tools.js?v=__APP_VERSION__';
 import appApps from './app-apps.js?v=__APP_VERSION__';
 // Split out from app-apps.js when it crossed the 3000-line split-
 // candidate threshold. Each sibling owns a cohesive domain:
-//   app-apps-card.js      — per-card helpers (status pills + port
-//                           pills + sparklines + card-span + per-card
-//                           probe-all / open-all pills)
+//   app-apps-tile.js      — what an app card shows: its figures, line,
+//                           last checks, and what is wrong
+//   app-apps-board.js     — arranging a board: card sizes, the settings
+//                           panel, adding apps / widgets / links
+//   app-apps-card.js      — status words, port pills, sparklines and
+//                           "check all" / "open all" for one app
 //   app-apps-drawer.js    — app + per-host drawer surfaces, in-drawer
 //                           probe/test/restart/update/logs, per-host
 //                           bulk probe-all fan-out
@@ -114,6 +117,8 @@ import appApps from './app-apps.js?v=__APP_VERSION__';
 // per-tile diagnostic dict) lives in `app-apps-state.js` so every
 // sibling observes the same cache identity — declared once, imported
 // by each consumer.
+import appAppsTile from './app-apps-tile.js?v=__APP_VERSION__';
+import appAppsBoard from './app-apps-board.js?v=__APP_VERSION__';
 import appAppsCard from './app-apps-card.js?v=__APP_VERSION__';
 import appAppsDrawer from './app-apps-drawer.js?v=__APP_VERSION__';
 import appAppsData from './app-apps-data.js?v=__APP_VERSION__';
@@ -162,7 +167,7 @@ function _mergeKeepDescriptors(target, ...sources) {
 }
 
 function app() {
-  return _mergeKeepDescriptors({}, appMinorTools, appTuning, appStats, appOps, appProviders, appHostsGrid, appNotifyAdmin, appTopbar, appHostDrawer, appCommandPalette, appCharts, appHostsEditor, appAi, appAiAdmin, appAiDispatch, appAdmin, appLogs, appHostGroups, appRegistries, appPortainer, appDockerNodes, appOidc, appUsersAdmin, appUnsaved, appPhone, appSchedules, appBackups, appSsh, appNotificationsPopup, appAuth, appTelegram, appAsset, appSse, appKeyboard, appIconResolvers, appI18n, appUtils, appApps, appAppsCard, appAppsDrawer, appAppsData, appAppsInstances, appsPerApp, widgetsHelpers, appSseStream, appViewsHelpers, appDrawerBulk, appDrawerCharts, {
+  return _mergeKeepDescriptors({}, appMinorTools, appTuning, appStats, appOps, appProviders, appHostsGrid, appNotifyAdmin, appTopbar, appHostDrawer, appCommandPalette, appCharts, appHostsEditor, appAi, appAiAdmin, appAiDispatch, appAdmin, appLogs, appHostGroups, appRegistries, appPortainer, appDockerNodes, appOidc, appUsersAdmin, appUnsaved, appPhone, appSchedules, appBackups, appSsh, appNotificationsPopup, appAuth, appTelegram, appAsset, appSse, appKeyboard, appIconResolvers, appI18n, appUtils, appApps, appAppsTile, appAppsBoard, appAppsCard, appAppsDrawer, appAppsData, appAppsInstances, appsPerApp, widgetsHelpers, appSseStream, appViewsHelpers, appDrawerBulk, appDrawerCharts, {
     items: [], stacks: [], nodes: {}, nodesInfo: {},
     // Swarm agent unhealthy banner — populated by `loadStats` from
     // `/api/stats`'s `unhealthy_agents` field. Each entry is
@@ -301,16 +306,10 @@ function app() {
     appsListLoaded: false,
     appsListLoading: false,
     appsListError: '',
-    // Per-app (group_id) "show all hosts" toggle for the Apps-view card —
-    // an app on many hosts caps its instance list (see appsVisibleInstances)
-    // so the card doesn't grow tall and disrupt the grid.
-    appsInstancesExpanded: {},
-    // Per-tile lazy-render visibility tracker. Drives the per-card
-    // IntersectionObserver gate -- each `<article class="apps-card">`
-    // renders ONLY its lightweight header (icon + name + status pill +
-    // action pills) immediately; the heavy body (instance list, port
-    // pills, sparklines, per-app extras like Speedtest data fetches)
-    // is gated on `appsCardVisible(app.group_id)` returning true.
+    // Icons that failed to load, by app or board card: they show a letter.
+    appsIconBroken: {},
+    // Which cards have been on screen. A card shows its name and status at
+    // once; its figures (one request per app) wait until it is scrolled to.
     // Observer (lazy-created in `_observeAppCard`) flips the entry to
     // true on first intersection so the heavy render happens only for
     // tiles scrolled into view. Plain object (not Set) so Alpine's
@@ -318,14 +317,8 @@ function app() {
     // becomes visible. Cleared on `loadAppsList(force=true)` so a
     // catalog edit re-paints the visible set.
     _appsVisibleTiles: {},
-    // Second-stage gate: a tile flips `_appsReadyTiles[gid] = true`
-    // when the RAF-paced render queue actually picks it. Between
-    // `_appsVisibleTiles[gid]` and `_appsReadyTiles[gid]` flipping,
-    // the card renders the shimmer-skeleton placeholder (see
-    // `_components/apps-card.html` skeleton block). Plain object so
-    // Alpine's per-key reactivity fires exactly one re-render per
-    // tile transition. Reset by `loadAppsList(force=true)` alongside
-    // `_appsVisibleTiles`.
+    // Second-stage gate: a tile flips `_appsReadyTiles[gid] = true` when
+    // the paced render queue picks it. Until then the card shimmers.
     _appsReadyTiles: {},
     _appsCardObserver: null,
     appsCatalog: [],
@@ -363,20 +356,13 @@ function app() {
     appsDockerLinkSearch: '',
     appsDockerLinkDropdownOpen: false,
     appsDockerLinkActiveIdx: -1,
-    // Custom Apps-layout edit/lock toggle. Transient (default LOCKED each
-    // visit) — the layout itself persists in ui_prefs; this flag just
-    // gates the condensed-draggable editor vs the locked big-card view.
+    // A board is arranged in edit mode and only shown outside it. Off on
+    // every visit; the layout itself is saved with the board.
     appsCustomEditMode: false,
-    // True WHILE an edit-mode resize gesture is in progress (the edge
-    // handle / corner size button is being dragged). Declared here so
-    // the cell's `:draggable` + `@dragstart` bindings can read it without
-    // a ReferenceError — appsSizeControl sets it on pointerdown and the
-    // cell @dragstart preventDefaults the reorder-move while it's true,
-    // so dragging the resize handle resizes instead of starting a move.
+    // True while a card is being resized, so the same drag does not also
+    // move it (the cell's @dragstart reads this).
     _appsResizing: false,
-    // Inline add-bookmark form (edit mode) — set to a section id to open
-    // its name/url form; cleared on submit/cancel. Transient.
-    appsBookmarkOpenFor: '',
+    // The "Link" tab of the add panel.
     appsBookmarkName: '',
     appsBookmarkUrl: '',
     // Optional icon hint — accepts EITHER a full URL (rendered
@@ -394,11 +380,6 @@ function app() {
     // Open-time snapshot signature for template-editor dirty tracking —
     // see `appsCatalogDirty()` / `_appsCatalogFormSig()`.
     _appsCatalogEditSnapshot: '',
-    // Per-bookmark-uid icon-load-failure flags. A bookmark's logo <img>
-    // sets its uid true on @error (shows the fallback link glyph) and
-    // false on @load (so an icon edit that now resolves re-shows the
-    // brand mark). Keyed by item.uid.
-    _bookmarkIconBroken: {},
     // Pin-to-host modal — operator selects a curated host + optional
     // overrides, then POSTs to /api/services/catalog/{cid}/pin which
     // appends a new chip to the host's services[] array pre-filled
@@ -455,9 +436,6 @@ function app() {
     // Apps-VIEW per-app "Probe all" batch in-flight flag, keyed by the app's
     // group_id (one app card = one catalog template, N instances across hosts).
     _appsProbingAll: {},
-    // Transient per-app probe-all summary line ("4/5 up") rendered in the
-    // Apps-view card header right after a fan-out completes; keyed by group_id.
-    _appsProbeAllSummary: {},
     // Per-(host, service_idx) probe history cache, populated lazily by
     // `loadAppHistory` when the App Drawer opens. Keyed by
     // `host_id + ':' + service_idx`; value is `{samples, hours, loadedAt}`.

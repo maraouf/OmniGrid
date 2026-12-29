@@ -152,8 +152,29 @@ function gitsyncTrendPath(arr) {
 export const extender = {
   slugs: ['gitsync'],
   requiresApiKey: true,
-  eyebrowTitle: true,
-  verticalLayout: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.gitsyncData(inst);
+    if (!d) {
+      return null;
+    }
+    const t = (k, v) => c.t('apps.gitsync.' + k, v);
+    const trend = d.trend || {};
+    const failing = Number(d.failing_pairs) || 0;
+    return {
+      value: g.count(d.pairs),
+      label: t('pairs'),
+      stats: [
+        {label: t('paused'), value: g.count(d.paused)},
+        {label: t('commits'), value: g.count(d.commit_mappings)},
+        {label: t('issues'), value: g.count(d.issue_mappings)},
+        {label: t('releases'), value: g.count(d.release_mappings)},
+      ],
+      series: trend.series_mappings,
+      caption: t('mappings_trend'),
+      note: failing > 0 ? {text: t('failing_n', {n: failing}), tone: 'warning'} : null,
+    };
+  },
   cardSpan(app) {
     return isGitsyncApp(app) ? 2 : 1;
   },

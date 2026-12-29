@@ -375,8 +375,30 @@ function tautulliMostPlayed(inst) {
 export const extender = {
   slugs: ['tautulli'],
   requiresApiKey: true,
-  eyebrowTitle: true,
-  verticalLayout: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.tautulliData(inst);
+    if (!d) {
+      return null;
+    }
+    const t = (k, v) => c.t('apps.tautulli.' + k, v);
+    return {
+      value: g.count(d.streams),
+      label: t('streams'),
+      stats: [
+        {label: t('plays_30d'), value: g.count(d.plays_30d)},
+        {label: t('transcodes'), value: g.count(d.transcodes)},
+        {label: t('watch_week'), value: d.watch_time_week_label || '—'},
+        {label: t('bandwidth'), value: c.tautulliBandwidth(d.bandwidth_kbps)},
+      ],
+      list: {
+        title: t('most_played'),
+        rows: (d.top_media || []).map((m) => ({label: m.title, value: g.count(m.plays)})),
+      },
+      series: d.plays_series,
+      caption: t('plays_chart'),
+    };
+  },
   cardSpan(app) {
     return isTautulliApp(app) ? 2 : 1;
   },

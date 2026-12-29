@@ -128,6 +128,30 @@ export const helpers = {
     this._arrCalGridMemo = {key: key, val: weeks};
     return weeks;
   },
+  // What is released next, soonest first: [{date, day, title, service_slug}].
+  // Shown where a card has no room for a month, and beside it on a wide one.
+  arrCalUpcoming() {
+    const cal = this.arrCalendar || {};
+    const items = Array.isArray(cal.items) ? cal.items : [];
+    const today = this._ymd(new Date());
+    const key = today + '|' + (cal.fetched_at || 0) + '|' + items.length;
+    if (this._arrCalNextMemo && this._arrCalNextMemo.key === key) {
+      return this._arrCalNextMemo.val;
+    }
+    const day = new Intl.DateTimeFormat(undefined, {weekday: 'short', day: 'numeric'});
+    const val = items
+      .filter((it) => it && it.date >= today)
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .slice(0, 14)
+      .map((it) => ({
+        date: it.date,
+        day: day.format(new Date(it.date + 'T12:00:00')),
+        title: it.title,
+        service_slug: it.service_slug,
+      }));
+    this._arrCalNextMemo = {key, val};
+    return val;
+  },
   // Releases on one day for the popover — grouped by MEDIA TYPE (Movies /
   // Series / Albums / Books), NOT by service. Sorted by a fixed type order
   // then title, with each item annotated `_group_head` (true for the FIRST

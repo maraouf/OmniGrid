@@ -164,6 +164,30 @@ function rustdeskSparkPoints(inst) {
 export const extender = {
   slugs: ['rustdesk', 'rustdesk-server', 'rustdesk-server-pro'],
   requiresApiKey: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.rustdeskData(inst);
+    if (!d) {
+      return null;
+    }
+    const t = (k, v) => c.t('apps.rustdesk.' + k, v);
+    const usage = d.usage || {};
+    return {
+      value: g.of(d.devices_online, d.devices),
+      label: c.t('apps.glance.devices_online'),
+      stats: [
+        {label: t('users'), value: g.count(d.users)},
+        {label: t('stale'), value: g.count(d.stale_devices)},
+        {label: t('usage_peak'), value: g.count(usage.peak)},
+      ],
+      list: {
+        title: t('devices'),
+        rows: c.rustdeskOsRows(inst).map((o) => ({label: o.label, value: g.count(o.count)})),
+      },
+      series: usage.series,
+      caption: t('usage_caption', {days: usage.days}),
+    };
+  },
   cardSpan(app) {
     return isRustdeskApp(app) ? 2 : 1;
   },

@@ -1,0 +1,77 @@
+<!-- Adds apps, widgets and links to one section of a board. It stays open, so
+     several things can be added in a row. -->
+<!--suppress HtmlUnknownAttribute -->
+<template x-if="appsAddTo">
+  <div class="apps-panel" role="dialog" aria-modal="true" :aria-label="t('apps.custom.add_to', { name: appsAddSectionName() })"
+       @keydown="_focusTrapKeydown($event, $el)" @keydown.escape.window="closeAppsAdd()">
+    <div class="absolute inset-0" @click="closeAppsAdd()"></div>
+    <div class="apps-panel-box panel panel--float">
+      <header class="apps-panel-head">
+        <h3 class="truncate" x-text="t('apps.custom.add_to', { name: appsAddSectionName() })"></h3>
+        <button type="button" class="user-action-btn" @click="closeAppsAdd()" :title="t('actions.close')" :aria-label="t('actions.close')">
+          <svg width="15" height="15" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-x"/></svg>
+        </button>
+      </header>
+      <div class="seg apps-panel-tabs" role="radiogroup" :aria-label="t('apps.custom.add_what')" @keydown="_radiogroupArrowKey($event)">
+        <template x-for="k in ['apps', 'widgets', 'link']" :key="k">
+          <button type="button" role="radio" :aria-checked="appsAddTab === k ? 'true' : 'false'" :tabindex="appsAddTab === k ? 0 : -1"
+                  @click="appsAddTab = k" x-text="t('apps.custom.add_' + k)"></button>
+        </template>
+      </div>
+      <template x-if="appsAddTab === 'apps'">
+        <div class="apps-panel-body scrollbar">
+          <div class="apps-search">
+            <svg width="14" height="14" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-search"/></svg>
+            <input type="search" aria-label="Search apps" x-model="appsAddQuery" x-init="$nextTick(() => $el.focus())" :placeholder="t('apps.search_placeholder')" :aria-label="t('apps.search_label')">
+          </div>
+          <template x-for="a in appsAddChoices()" :key="a.group_id">
+            <button type="button" class="apps-add-row" @click="addAppsApp(appsAddTo, a.group_id)">
+              <span class="apptile-icon" aria-hidden="true">
+                <img x-show="appsAppIcon(a)" :src="appsAppIcon(a) || null" alt="" @error="appsIconBroken[a.group_id] = true">
+                <span x-show="!appsAppIcon(a)" x-text="appsInitial(a.name)"></span>
+              </span>
+              <span class="apps-add-text">
+                <span class="truncate" x-text="a.name"></span>
+                <small class="truncate" x-text="appsTileMeta(a)"></small>
+              </span>
+              <span class="apps-add-state" x-show="appsIsPlaced(a.group_id)" x-text="t('apps.custom.on_board')"></span>
+              <svg x-show="!appsIsPlaced(a.group_id)" width="15" height="15" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-plus"/></svg>
+            </button>
+          </template>
+          <p class="apps-panel-hint" x-show="!appsAddChoices().length" x-text="t('apps.empty_filtered')"></p>
+        </div>
+      </template>
+      <template x-if="appsAddTab === 'widgets'">
+        <div class="apps-panel-body scrollbar">
+          <template x-for="wk in appsAvailableWidgetKinds()" :key="wk">
+            <button type="button" class="apps-add-row" @click="addAppsWidget(appsAddTo, wk); showToast(t('apps.custom.added'))">
+              <span class="apptile-icon" aria-hidden="true">
+                <svg width="18" height="18"><use :href="'/img/ui-sprite.svg?v=__APP_VERSION__#' + appsWidgetDecorationIcon({ widget: wk })"/></svg>
+              </span>
+              <span class="apps-add-text"><span class="truncate" x-text="appsWidgetLabel(wk)"></span></span>
+              <svg width="15" height="15" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-plus"/></svg>
+            </button>
+          </template>
+        </div>
+      </template>
+      <template x-if="appsAddTab === 'link'">
+        <form class="apps-panel-body scrollbar" @submit.prevent="submitAppsBookmark(appsAddTo)">
+          <label class="apps-field">
+            <span x-text="t('apps.custom.settings.bookmark.url_label')"></span>
+            <input type="text" inputmode="url" autocapitalize="off" x-model="appsBookmarkUrl" :placeholder="t('apps.custom.settings.bookmark.url_placeholder')">
+          </label>
+          <label class="apps-field">
+            <span x-text="t('apps.custom.settings.bookmark.name_label')"></span>
+            <input type="text" x-model="appsBookmarkName" :placeholder="t('apps.custom.settings.bookmark.name_placeholder')">
+          </label>
+          <label class="apps-field">
+            <span x-text="t('apps.custom.settings.bookmark.icon_label')"></span>
+            <input type="text" autocapitalize="off" x-model="appsBookmarkIcon" :placeholder="t('apps.custom.settings.bookmark.icon_placeholder')">
+            <small x-text="t('apps.custom.settings.bookmark.icon_hint')"></small>
+          </label>
+          <button type="submit" class="btn btn-primary fs-sm" :disabled="!appsBookmarkUrl.trim()" x-text="t('apps.custom.add_link_button')"></button>
+        </form>
+      </template>
+    </div>
+  </div>
+</template>

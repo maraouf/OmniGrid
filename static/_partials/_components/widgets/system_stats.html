@@ -10,7 +10,7 @@
      monitored yet. -->
 <template x-if="item.widget === 'system_stats'">
   <template x-if="appsWidgetSystemStats().total > 0">
-    <div>
+    <div class="apps-widget-system">
       <div class="apps-widget-hero-row">
         <svg class="apps-widget-ring" viewBox="0 0 56 56" aria-hidden="true">
           <circle class="apps-widget-ring-track" cx="28" cy="28" r="22"/>
@@ -21,7 +21,7 @@
                 x-text="appsWidgetSystemRing().percent + '%'"></text>
         </svg>
         <div class="apps-widget-hero-col">
-          <div class="apps-widget-hero" style="font-size: var(--fs-display-md);">
+          <div class="apps-widget-hero">
             <span x-text="appsWidgetSystemStats().up"></span><!--
              --><span style="color: var(--text-faint); font-weight: 500;" x-text="' / ' + appsWidgetSystemStats().total"></span>
           </div>

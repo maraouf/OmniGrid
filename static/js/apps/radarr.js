@@ -135,8 +135,12 @@ function radarrTrendPath(arr) {
 export const extender = {
   slugs: ['radarr'],
   requiresApiKey: true,
-  eyebrowTitle: true,
-  verticalLayout: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.radarrData(inst);
+    return g.servarrGlance(c, d, 'radarr', {label: 'movies', value: d && d.movies_total},
+      [{label: 'wanted', value: d && d.wanted}]);
+  },
   cardSpan(app) {
     return isRadarrApp(app) ? 2 : 1;
   },

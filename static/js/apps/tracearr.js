@@ -230,8 +230,30 @@ function tracearrPerServerBandwidth(inst) {
 export const extender = {
   slugs: ['tracearr'],
   requiresApiKey: true,
-  eyebrowTitle: true,
-  verticalLayout: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.tracearrData(inst);
+    if (!d) {
+      return null;
+    }
+    const t = (k, v) => c.t('apps.tracearr.' + k, v);
+    return {
+      value: g.count(d.active_streams),
+      label: t('streams'),
+      stats: [
+        {label: t('servers'), value: c.tracearrServers(d)},
+        {label: t('violations'), value: g.count(d.recent_violations), tone: g.above(d.recent_violations, 0, 'warning')},
+        {label: t('users'), value: g.count(d.total_users)},
+        {label: t('bandwidth'), value: c.tracearrBandwidth(d)},
+      ],
+      list: {
+        title: t('platforms'),
+        rows: c.tracearrPlatforms(d).map((p) => ({label: p.name, value: g.count(p.count)})),
+      },
+      series: d.plays_series,
+      caption: t('plays_chart'),
+    };
+  },
   cardSpan(app) {
     return isTracearrApp(app) ? 2 : 1;
   },

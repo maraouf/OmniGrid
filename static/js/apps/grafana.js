@@ -134,8 +134,29 @@ function grafanaTrendPath(arr) {
 export const extender = {
   slugs: ['grafana'],
   requiresApiKey: true,
-  eyebrowTitle: true,
-  verticalLayout: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.grafanaData(inst);
+    if (!d) {
+      return null;
+    }
+    const t = (k, v) => c.t('apps.grafana.' + k, v);
+    const trend = d.trend || {};
+    const firing = Array.isArray(d.alerts_firing_names) ? d.alerts_firing_names : [];
+    return {
+      value: g.count(d.alerts_firing),
+      label: t('firing_trend'),
+      tone: g.above(d.alerts_firing, 0, 'warning'),
+      stats: [
+        {label: t('dashboards'), value: g.count(d.dashboards)},
+        {label: t('datasources'), value: g.count(d.datasources), tone: g.above(d.datasources_unhealthy, 0, 'warning')},
+        {label: t('users'), value: g.count(d.users)},
+      ],
+      series: trend.series_firing,
+      caption: c.t('apps.glance.last_days', {what: t('firing_trend'), days: trend.days}),
+      note: firing.length ? {text: firing.join(', '), tone: 'warning'} : null,
+    };
+  },
   cardSpan(app) {
     return isGrafanaApp(app) ? 2 : 1;
   },

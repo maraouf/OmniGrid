@@ -148,6 +148,30 @@ function fingSparkPoints(inst) {
 export const extender = {
   slugs: ['fing'],
   requiresApiKey: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.fingData(inst);
+    if (!d) {
+      return null;
+    }
+    const t = (k, v) => c.t('apps.fing.' + k, v);
+    const history = d.history || {};
+    return {
+      value: g.count(d.devices_online),
+      label: t('online'),
+      stats: [
+        {label: t('offline'), value: g.count(d.devices_offline)},
+        {label: t('new'), value: g.count(d.new_devices), tone: g.above(d.new_devices, 0, 'warning')},
+        {label: t('peak'), value: g.count(history.peak_online)},
+      ],
+      list: {
+        title: t('types'),
+        rows: c.fingByType(inst).map((x) => ({label: x.name, value: g.count(x.count)})),
+      },
+      series: history.online_series,
+      caption: t('trend_caption', {days: history.days}),
+    };
+  },
   cardSpan(app) {
     return isFingApp(app) ? 2 : 1;
   },

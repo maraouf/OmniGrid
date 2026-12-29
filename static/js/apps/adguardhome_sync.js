@@ -210,8 +210,37 @@ function adguardsyncSyncSpark(inst) {
 export const extender = {
   slugs: ['adguardhome-sync', 'adguard-home-sync', 'adguardhomesync'],
   requiresApiKey: false,
-  eyebrowTitle: true,
-  verticalLayout: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.adguardsyncData(inst);
+    if (!d) {
+      return null;
+    }
+    const t = (k, v) => c.t('apps.adguardsync.' + k, v);
+    const failed = Array.isArray(d.failed_names) ? d.failed_names : [];
+    const history = d.history || {};
+    return {
+      value: g.of(d.replicas_ok, d.replicas_total),
+      label: t('replicas'),
+      tone: failed.length ? 'warning' : '',
+      stats: [
+        {label: t('origin'), value: d.origin_ok ? t('ok') : t('failing'), tone: d.origin_ok ? '' : 'danger'},
+        {label: t('sync_state'), value: d.sync_running ? t('running') : t('idle')},
+        {label: t('reliability'), value: g.percent(history.reliability_pct)},
+      ],
+      list: {
+        title: t('replicas'),
+        rows: (Array.isArray(d.replicas) ? d.replicas : []).map((r) => ({
+          label: r.host,
+          value: r.ok ? t('ok') : t('failing'),
+          tone: r.ok ? '' : 'warning',
+        })),
+      },
+      series: history.sync_pct_series,
+      caption: t('reliability'),
+      note: failed.length ? {text: t('out_of_sync_names', {names: failed.join(', ')}), tone: 'warning'} : null,
+    };
+  },
   cardSpan(app) {
     return isAdguardSyncApp(app) ? 2 : 1;
   },

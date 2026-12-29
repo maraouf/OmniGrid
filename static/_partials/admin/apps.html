@@ -630,10 +630,10 @@
       <div x-show="appsTemplateSupportsExtras(appsCatalogEdit.slug || appsCatalogEdit.name)">
         <label class="inline-flex items-center gap-2 fs-sm">
           <input type="checkbox" x-model="appsCatalogEdit.show_extras">
-          <span x-text="t('admin_apps.template_show_extras') || 'Show extras on app cards by default'"></span>
+          <span x-text="t('admin_apps.template_show_extras') || 'Show the full panel in the app’s details by default'"></span>
         </label>
         <p class="fs-2xs text-[var(--text-faint)] mt-1"
-           x-text="t('admin_apps.template_show_extras_hint') || 'Per-instance overrides take precedence. Uncheck here to hide by default but allow individual hosts to opt in.'"></p>
+           x-text="t('admin_apps.template_show_extras_hint') || 'Each instance can be set differently. Figures on the cards show either way, unless an instance has them switched off.'"></p>
       </div>
 
       <div>
@@ -1087,7 +1087,7 @@
                  :indeterminate="appsInstanceEditForm.show_extras === null"
                  :checked="appsInstanceEditForm.show_extras === true"
                  @change="appsInstanceEditForm.show_extras = $event.target.checked">
-          <span x-text="t('admin_apps.instance_edit_show_extras') || 'Show extras on the app card'"></span>
+          <span x-text="t('admin_apps.instance_edit_show_extras') || 'Show live figures and the full panel'"></span>
         </label>
         <!-- Scope note: AGGREGATE (fleet) apps — Pi-hole / AdGuard — render ONE
              combined card for every instance, so this toggle governs them ALL;

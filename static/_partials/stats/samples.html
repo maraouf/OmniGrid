@@ -49,8 +49,8 @@
       <div>
         <h4 class="font-semibold fs-sm mb-2" x-text="t('stats.samples.tables.title')"></h4>
         <p class="fs-xs text-[var(--text-faint)] mb-2" x-text="t('stats.samples.tables.hint')"></p>
-        <div class="overflow-x-auto scrollbar">
-          <table class="w-full fs-sm">
+        <div class="row-table-box">
+          <table class="row-table w-full fs-sm">
             <thead class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)]">
             <tr>
               <!-- Sortable column headers — `<button>` inside
@@ -143,15 +143,15 @@
                                 :style="providerChipStyle(row.provider)"
                                 x-text="tOr('settings.host_stats.source_' + row.provider, row.provider)"></span>
                 </td>
-                <td class="px-4 py-2 mono"><button type="button" class="row-open-btn"
+                <td :data-label="t('stats.samples.tables.col_name')" class="px-4 py-2 mono"><button type="button" class="row-open-btn"
                       :disabled="!!row.error || !(Number(row.rows || 0) > 0) || row.unique_hosts == null" x-text="row.name"></button></td>
-                <td class="px-4 py-2 fs-xs text-[var(--text-dim)]" x-text="tOr('stats.samples.kind_' + (row.name || '').replace(/_samples$/, ''), row.kind)"></td>
-                <td class="px-4 py-2 mono text-end font-semibold" x-text="Number(row.rows || 0).toLocaleString()"></td>
-                <td class="px-4 py-2 mono text-end" x-text="row.unique_hosts != null ? Number(row.unique_hosts).toLocaleString() : '—'"></td>
-                <td class="px-4 py-2 mono fs-xs text-[var(--text-dim)]"
+                <td :data-label="t('stats.samples.tables.col_kind')" class="px-4 py-2 fs-xs text-[var(--text-dim)]" x-text="tOr('stats.samples.kind_' + (row.name || '').replace(/_samples$/, ''), row.kind)"></td>
+                <td :data-label="t('stats.samples.tables.col_rows')" class="px-4 py-2 mono text-end font-semibold" x-text="Number(row.rows || 0).toLocaleString()"></td>
+                <td :data-label="t('stats.samples.tables.col_hosts')" class="px-4 py-2 mono text-end" x-text="row.unique_hosts != null ? Number(row.unique_hosts).toLocaleString() : '—'"></td>
+                <td :data-label="t('stats.samples.tables.col_oldest')" class="px-4 py-2 mono fs-xs text-[var(--text-dim)]"
                     :title="row.oldest_ts ? fmtDate(row.oldest_ts) : ''"
                     x-text="row.oldest_ts ? fmtDate(row.oldest_ts) : '—'"></td>
-                <td class="px-4 py-2 mono fs-xs text-[var(--text-dim)]"
+                <td :data-label="t('stats.samples.tables.col_newest')" class="px-4 py-2 mono fs-xs text-[var(--text-dim)]"
                     :title="row.newest_ts ? fmtDate(row.newest_ts) : ''"
                     x-text="row.newest_ts ? fmtDate(row.newest_ts) : '—'"></td>
               </tr>
@@ -310,7 +310,7 @@
       <!-- Body — per-host rows (sorted DESC server-side). -->
       <div x-show="!statsSamplesDrillDown.loading && !statsSamplesDrillDown.error"
            class="flex-1 overflow-y-auto scrollbar">
-        <table class="w-full fs-sm">
+        <table class="row-table-fit w-full fs-sm">
           <thead class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)] sticky top-0">
           <tr>
             <th class="text-start px-4 py-2" x-text="t('stats.samples.drill_down.col_host')"></th>

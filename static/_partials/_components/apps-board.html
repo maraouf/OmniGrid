@@ -1,0 +1,205 @@
+<!--
+  One of the user's boards: named sections holding apps, widgets and links.
+
+  Shown as it is; "Edit" arranges it. While editing, the cards keep their real
+  size and content and only the controls on top of them answer, so what is being
+  arranged is what will be seen. Everything is saved as it is changed.
+-->
+<!--suppress HtmlUnknownAttribute -->
+<div class="apps-board" :class="appsCustomEditMode ? 'is-editing' : ''">
+  <div class="apps-board-bar">
+    <div class="seg apps-board-tabs no-scrollbar" role="radiogroup" :aria-label="t('apps.custom.view_picker_label')"
+         @keydown="_radiogroupArrowKey($event)">
+      <template x-for="v in appsViews()" :key="v.id">
+        <button type="button" role="radio" :aria-checked="v.id === appsActiveViewId() ? 'true' : 'false'"
+                :tabindex="v.id === appsActiveViewId() ? 0 : -1" @click="appsSwitchView(v.id)">
+          <svg x-show="appsViewShareLabel(v)" width="12" height="12" :aria-label="appsViewShareLabel(v)" role="img">
+            <use :href="'/img/ui-sprite.svg?v=__APP_VERSION__#' + (v.is_owner ? 'icon-globe' : 'icon-users')"/>
+          </svg>
+          <span x-text="v.name"></span>
+        </button>
+      </template>
+    </div>
+    <button type="button" class="user-action-btn" @click="appsPromptCreateView()"
+            :title="t('apps.custom.view_new')" :aria-label="t('apps.custom.view_new')">
+      <svg width="15" height="15" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-plus"/></svg>
+    </button>
+    <span class="spin" x-show="appsViewSwitching" role="status" :aria-label="t('apps.custom.view_loading')"></span>
+    <div class="apps-board-actions">
+      <!-- What concerns the whole board is only needed while arranging it. -->
+      <template x-if="appsCustomEditMode">
+        <div class="apps-board-tools">
+          <button type="button" class="btn btn-soft fs-sm" @click="addAppsSection()">
+            <svg width="14" height="14" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-plus"/></svg>
+            <span x-text="t('apps.custom.add_section')"></span>
+          </button>
+          <button type="button" class="user-action-btn" @click="openAppsViewSettings(appsActiveViewId())"
+                  :title="t('apps.custom.view_settings')" :aria-label="t('apps.custom.view_settings')">
+            <svg width="15" height="15" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-settings"/></svg>
+          </button>
+          <button type="button" class="user-action-btn user-action-btn--danger" x-show="appsActiveView() && appsActiveView().can_manage"
+                  @click="appsConfirmDeleteView(appsActiveViewId())"
+                  :title="t('apps.custom.view_delete')" :aria-label="t('apps.custom.view_delete')">
+            <svg width="15" height="15" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-trash"/></svg>
+          </button>
+        </div>
+      </template>
+      <button type="button" class="user-action-btn" x-show="appsCustomEditMode || !appsCanEditActiveView()" @click="appsDuplicateView(appsActiveViewId())"
+              :title="t('apps.custom.view_duplicate')" :aria-label="t('apps.custom.view_duplicate')">
+        <svg width="15" height="15" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-copy"/></svg>
+      </button>
+      <button type="button" class="btn fs-sm" x-show="appsCanEditActiveView()"
+              :class="appsCustomEditMode ? 'btn-primary' : 'btn-soft'"
+              :title="appsCustomEditMode ? t('apps.custom.done') : t('apps.custom.edit')"
+              @click="appsCustomEditMode ? finishAppsEditing() : (appsCustomEditMode = true)">
+        <svg width="14" height="14" aria-hidden="true">
+          <use :href="'/img/ui-sprite.svg?v=__APP_VERSION__#' + (appsCustomEditMode ? 'icon-check' : 'icon-pencil')"/>
+        </svg>
+        <span x-text="appsCustomEditMode ? t('apps.custom.done') : t('apps.custom.edit')"></span>
+      </button>
+    </div>
+  </div>
+  <p class="apps-board-hint" x-show="appsCustomEditMode || !appsCanEditActiveView()"
+     x-text="appsCustomEditMode ? t('apps.custom.hint') : t('apps.custom.readonly_hint')"></p>
+
+  <div class="apps-empty panel" x-show="!appsCustomEditMode && appsBoardIsEmpty()">
+    <svg width="32" height="32" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-layout-dashboard"/></svg>
+    <h3 x-text="t('apps.custom.empty_title')"></h3>
+    <p x-text="t('apps.custom.empty_text')"></p>
+    <button type="button" class="btn btn-primary fs-sm" x-show="appsCanEditActiveView()" @click="appsStartBoard()">
+      <svg width="14" height="14" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-plus"/></svg>
+      <span x-text="t('apps.custom.empty_start')"></span>
+    </button>
+  </div>
+
+  <template x-for="sec in appsCustomSections()" :key="sec.id">
+    <section class="apps-section" x-show="appsCustomEditMode || sec.items.length" @dragover.prevent
+             @drop.stop="appsCustomEditMode ? appsSectionDrop(sec.id) : null">
+      <!-- A click anywhere on the heading folds the section; the controls in it
+           keep their own meaning. -->
+      <header class="apps-section-head" :draggable="appsCustomEditMode ? 'true' : 'false'" :data-apps-section-id="sec.id"
+              :tabindex="appsCustomEditMode ? 0 : null" :role="appsCustomEditMode ? 'group' : null"
+              :aria-label="appsCustomEditMode ? t('apps.custom.section_reorder_aria', { name: sec.name }) : null"
+              @keydown="_appsSectionMoveKey($event, sec.id)"
+              @dragstart="appsCustomEditMode ? appsSectionDragStart($event, sec.id) : null"
+              @click="$event.target.closest('input, button, a') ? null : toggleAppsSectionCollapsed(sec.id)">
+        <button type="button" class="apps-section-fold" @click.stop="toggleAppsSectionCollapsed(sec.id)"
+                :aria-expanded="sec.collapsed ? 'false' : 'true'"
+                :aria-label="(sec.collapsed ? t('actions.expand') : t('actions.collapse')) + ' ' + sec.name">
+          <svg width="14" height="14" aria-hidden="true" class="flip-rtl" :class="sec.collapsed ? '' : 'rotate-90'">
+            <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-right"/>
+          </svg>
+        </button>
+        <h3 class="apps-section-title truncate" x-show="!appsCustomEditMode" x-text="sec.name || t('apps.custom.unsectioned')"></h3>
+        <input type="text" class="apps-section-name" x-show="appsCustomEditMode" aria-label="Section name" :aria-label="t('apps.custom.section_name_aria')"
+               :value="sec.name" :placeholder="t('apps.custom.section_name_placeholder')"
+               @change="renameAppsSection(sec.id, $event.target.value)" @keydown.enter.prevent="$event.target.blur()">
+        <!-- What is wrong shows on a folded section too; what is fine is silent. -->
+        <template x-for="c in [appsSectionCounts(sec)]" :key="'seccounts'">
+          <span class="apps-section-counts">
+            <span class="chip pill-error fs-2xs" x-show="c.down" x-text="t('apps.counts.down', { n: c.down })"></span>
+            <span class="chip pill-warning fs-2xs" x-show="c.degraded" x-text="t('apps.counts.degraded', { n: c.degraded })"></span>
+            <span class="apps-section-total" x-show="sec.collapsed && sec.items.length" x-text="t('apps.custom.cards', { n: sec.items.length })"></span>
+          </span>
+        </template>
+        <template x-if="appsCustomEditMode">
+          <span class="apps-section-tools">
+            <button type="button" class="btn btn-soft fs-xs" @click="openAppsAdd(sec.id)">
+              <svg width="13" height="13" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-plus"/></svg>
+              <span x-text="t('actions.add')"></span>
+            </button>
+            <button type="button" class="user-action-btn user-action-btn--danger" @click="deleteAppsSection(sec.id)"
+                    :title="t('apps.custom.delete_section')" :aria-label="t('apps.custom.delete_section') + ' ' + sec.name">
+              <svg width="14" height="14" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-trash-2"/></svg>
+            </button>
+          </span>
+        </template>
+      </header>
+      <!-- x-if: a folded section keeps no cards, so nothing in it asks for data. -->
+      <template x-if="!sec.collapsed">
+        <div class="apps-section-grid" x-init="appsWatchGrid($el)" x-effect="appsPlaceCards($el, sec.items)" @dragover.prevent @drop.stop="appsCustomEditMode ? appsTileDrop(sec.id, null) : null">
+          <template x-for="item in sec.items" :key="item.uid">
+            <div class="apps-custom-cell" :class="appsCardSizeClass(item) + (appsSettingsUid === item.uid ? ' is-selected' : '')"
+                 :draggable="appsCustomEditMode ? 'true' : 'false'" :data-apps-tile-uid="item.uid"
+                 :tabindex="appsCustomEditMode ? 0 : null" :role="appsCustomEditMode ? 'group' : null"
+                 :aria-label="appsCustomEditMode ? t('apps.custom.tile_reorder_aria', { name: appsItemName(item) }) : null"
+                 @keydown="_appsTileMoveKey($event, item.uid)"
+                 @dragstart.stop="(appsCustomEditMode && !_appsResizing) ? appsItemDragStart($event, item.uid) : $event.preventDefault()"
+                 @dragover.prevent="$el.classList.add('is-target')" @dragleave="$el.classList.remove('is-target')"
+                 @drop.stop="$el.classList.remove('is-target'); appsCustomEditMode ? appsTileDrop(sec.id, item.uid) : null">
+              <div class="apps-cell-body" :inert="appsCustomEditMode">
+                <template x-if="item.kind === 'app'">
+                  <template x-for="app in [item.app]" :key="app.group_id">
+                    <!-- INCLUDE: _components/apps-card.html -->
+                  </template>
+                </template>
+                <template x-if="item.kind === 'widget'">
+                  <!-- INCLUDE: _components/apps-widget-tile.html -->
+                </template>
+                <template x-if="item.kind === 'bookmark'">
+                  <!-- INCLUDE: _components/apps-bookmark-tile.html -->
+                </template>
+              </div>
+              <template x-if="appsCustomEditMode">
+                <div class="apps-cell-edit">
+                  <div class="apps-cell-tools">
+                    <button type="button" class="user-action-btn" @click.stop="openAppsCardSettings(item.uid)"
+                            :title="t('apps.custom.gear_title')" :aria-label="t('apps.custom.gear_aria', { name: appsItemName(item) })">
+                      <svg width="14" height="14" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-sliders"/></svg>
+                    </button>
+                    <button type="button" class="user-action-btn user-action-btn--danger" @click.stop="removeAppsCard(item.uid)"
+                            :title="t('apps.custom.remove_tile')" :aria-label="t('apps.custom.remove_tile_aria', { name: appsItemName(item) })">
+                      <svg width="14" height="14" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-x"/></svg>
+                    </button>
+                  </div>
+                  <!-- Pointer only: the size picker and Shift + arrows do the same. -->
+                  <template x-for="axes in ['x', 'y', 'xy']" :key="axes">
+                    <span :class="'apps-cell-handle apps-cell-handle--' + axes" aria-hidden="true" :title="t('apps.custom.size_drag_title')"
+                          @pointerdown.stop.prevent="appsResizeStart($event, item.uid, axes)"></span>
+                  </template>
+                </div>
+              </template>
+            </div>
+          </template>
+          <button type="button" class="apps-section-empty" x-show="appsCustomEditMode && !sec.items.length" @click="openAppsAdd(sec.id)"
+                  x-text="t('apps.custom.section_empty')"></button>
+        </div>
+      </template>
+    </section>
+  </template>
+
+  <!-- Apps this board does not show, to drag up or to add with a click. Only
+       while editing: outside it they are neither drawn nor asked for data. -->
+  <template x-if="appsCustomEditMode && appsCustomUnsectioned().length">
+    <section class="apps-section apps-tray well" @dragover.prevent @drop.stop="appsTileDrop('__unsectioned', null)">
+      <header class="apps-section-head">
+        <button type="button" class="apps-section-fold" @click="toggleAppsUnsectionedCollapsed()"
+                :aria-expanded="appsUnsectionedCollapsed() ? 'false' : 'true'"
+                :aria-label="(appsUnsectionedCollapsed() ? t('actions.expand') : t('actions.collapse')) + ' ' + t('apps.custom.not_on_board')">
+          <svg width="14" height="14" aria-hidden="true" class="flip-rtl" :class="appsUnsectionedCollapsed() ? '' : 'rotate-90'">
+            <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-chevron-right"/>
+          </svg>
+        </button>
+        <h3 class="apps-section-title" x-text="t('apps.custom.not_on_board')"></h3>
+        <span class="apps-section-total" x-text="appsCustomUnsectioned().length"></span>
+      </header>
+      <div class="apps-tray-items" x-show="!appsUnsectionedCollapsed()">
+        <template x-for="app in appsCustomUnsectioned()" :key="app.group_id">
+          <button type="button" class="apps-rack-slot" draggable="true" :disabled="!appsCustomSections().length"
+                  @dragstart.stop="appsUnsectionedDragStart($event, app.group_id)"
+                  @click="addAppsApp(appsCustomSections()[0].id, app.group_id)"
+                  :title="t('apps.custom.tray_add', { name: app.name })" :aria-label="t('apps.custom.tray_add', { name: app.name })">
+            <span class="apptile-icon" aria-hidden="true">
+              <img x-show="appsAppIcon(app)" :src="appsAppIcon(app) || null" alt="" @error="appsIconBroken[app.group_id] = true">
+              <span x-show="!appsAppIcon(app)" x-text="appsInitial(app.name)"></span>
+            </span>
+            <span class="truncate" x-text="app.name"></span>
+          </button>
+        </template>
+      </div>
+    </section>
+  </template>
+
+  <!-- INCLUDE: _components/apps-card-settings.html -->
+  <!-- INCLUDE: _components/apps-add-panel.html -->
+</div>

@@ -273,6 +273,37 @@ function opnsenseTempColor(c) {
 export const extender = {
   slugs: ['opnsense'],
   requiresApiKey: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.opnsenseData(inst);
+    if (!d) {
+      return null;
+    }
+    const t = (k, v) => c.t('apps.opnsense.' + k, v);
+    const usage = d.usage || {};
+    const gatewaysDown = (Number(d.gateways_total) || 0) - (Number(d.gateways_online) || 0);
+    return {
+      ...g.figure(c.opnsenseBps(d.net_rx_bps)),
+      label: c.t('apps.glance.download'),
+      stats: [
+        {label: c.t('apps.glance.upload'), value: c.opnsenseBps(d.net_tx_bps)},
+        {label: t('gateways'), value: c.opnsenseFraction(inst, 'gateways'), tone: g.above(gatewaysDown, 0, 'warning')},
+        {label: t('services'), value: c.opnsenseFraction(inst, 'services')},
+        {label: t('arp_devices'), value: g.count(d.arp_devices)},
+      ],
+      bars: [
+        {label: t('cpu'), pct: Number(d.cpu_percent) || 0, text: g.percent(d.cpu_percent)},
+        {label: t('memory'), pct: Number(d.mem_percent) || 0, text: g.percent(d.mem_percent)},
+      ],
+      list: {
+        title: t('gateways'),
+        rows: c.opnsenseGateways(inst).map((w) => ({label: w.name, value: w.delay || w.status})),
+      },
+      series: usage.series_rx,
+      caption: t('usage_title', {days: usage.days}),
+      note: d.update_available ? {text: t('update_available'), tone: ''} : null,
+    };
+  },
   cardSpan(app) {
     return isOpnsenseApp(app) ? 2 : 1;
   },

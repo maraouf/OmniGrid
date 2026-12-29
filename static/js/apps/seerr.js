@@ -129,8 +129,33 @@ function seerrTrendPath(arr) {
 export const extender = {
   slugs: ['seerr'],
   requiresApiKey: true,
-  eyebrowTitle: true,
-  verticalLayout: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.seerrData(inst);
+    if (!d) {
+      return null;
+    }
+    const t = (k, v) => c.t('apps.seerr.' + k, v);
+    const trend = d.trend || {};
+    const failed = Number(d.failed_count) || 0;
+    return {
+      value: g.count(d.pending),
+      label: t('pending'),
+      stats: [
+        {label: t('processing'), value: g.count(d.processing)},
+        {label: t('available'), value: g.count(d.available_count)},
+        {label: t('this_week'), value: g.count(d.requests_this_week)},
+        {label: t('issues_open'), value: g.count(d.issues_open), tone: g.above(d.issues_open, 0, 'warning')},
+      ],
+      list: {
+        title: t('top_requesters'),
+        rows: (d.top_users || []).map((u) => ({label: u.name, value: g.count(u.count)})),
+      },
+      series: trend.volume_series || trend.series,
+      caption: trend.volume_series ? t('volume_trend', {days: trend.days}) : t('backlog_trend', {days: trend.days}),
+      note: failed > 0 ? {text: t('failed') + ': ' + g.count(failed), tone: 'warning'} : null,
+    };
+  },
   cardSpan(app) {
     return isSeerrApp(app) ? 2 : 1;
   },

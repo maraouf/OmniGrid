@@ -52,11 +52,10 @@
             <svg class="apps-widget-subtitle-icon" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-map-pin"/>
             </svg>
-            <!-- Override-mode cards use the operator's label override;
-                 follow-user cards fall back to the global header label
-                 or the upstream-returned label. The condition string is
-                 appended only when `show_conditions` opt is on. -->
-            <span x-text="(((effectiveWeatherOpts(item).label) || userLabel || (effectiveWeather(item) || {}).label || '') + (appsWidgetWeatherShowConditions(item) && (effectiveWeather(item) || {}).condition ? ((((effectiveWeatherOpts(item).label) || userLabel || (effectiveWeather(item) || {}).label) ? ' · ' : '') + (effectiveWeather(item) || {}).condition) : ''))"></span>
+            <!-- The card's own name for the place, else the name that came
+                 with the reading: the saved city may be another place. The
+                 condition only when `show_conditions` is on. -->
+            <span x-text="[effectiveWeatherOpts(item).label || (effectiveWeather(item) || {}).label, appsWidgetWeatherShowConditions(item) && (effectiveWeather(item) || {}).condition].filter(Boolean).join(' · ')"></span>
           </div>
           <!-- Detail row: humidity + wind. Gated on
                `appsWidgetWeatherShowConditions(item)` so an operator
@@ -112,7 +111,7 @@
         <span class="apps-widget-empty-text"
               x-text="(weather && weather.configured === false)
                     ? (t('apps.custom.widget_weather_admin_disabled') || 'Weather service is disabled. Ask an admin to enable it in Admin → Weather.')
-                    : (!userLat || !userLon)
+                    : !weatherPlaceKnown()
                       ? (t('apps.custom.widget_weather_no_location') || 'Set your location in Settings → Profile to see live conditions here.')
                       : (t('apps.custom.widget_weather_no_data') || 'No weather data yet — click the refresh button to try again.')"></span>
       </div>

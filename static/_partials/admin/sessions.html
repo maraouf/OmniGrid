@@ -26,8 +26,8 @@
       <span class="spin-lg" aria-hidden="true"></span>
       <span x-text="t('loading.section')"></span>
     </div>
-    <div class="overflow-x-auto scrollbar" x-show="sessionsLoaded">
-      <table class="w-full fs-sm">
+    <div class="row-table-box" x-show="sessionsLoaded">
+      <table class="row-table w-full fs-sm">
         <thead class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)]">
         <tr>
           <th class="text-start px-4 py-2" :aria-sort="_sortAria('username', sessionsSort.col, sessionsSort.dir)">
@@ -45,7 +45,7 @@
               <span x-text="t('columns.ip')"></span><span x-text="_sortIndicator('ip', sessionsSort.col, sessionsSort.dir)"></span>
             </button>
           </th>
-          <th class="text-start px-4 py-2" x-text="t('columns.user_agent')"></th>
+          <th class="text-start px-4 py-2" x-text="t('admin.sessions.device_label')"></th>
           <th class="text-start px-4 py-2" :aria-sort="_sortAria('created_at', sessionsSort.col, sessionsSort.dir)">
             <button type="button" @click="_sortToggle(sessionsSort, 'created_at')" class="hover:text-[var(--text)]">
               <span x-text="t('admin.sessions.login_at_label')"></span><span x-text="_sortIndicator('created_at', sessionsSort.col, sessionsSort.dir)"></span>
@@ -75,7 +75,7 @@
                  pill-muted. Unknown methods (legacy rows or
                  a future kind not in the map) fall through to
                  pill-muted with the raw value. -->
-            <td class="px-4 py-2">
+            <td :data-label="t('admin.sessions.method_label')" class="px-4 py-2">
                       <span class="pill inline-flex items-center gap-1"
                             :class="(s.auth_method === 'passkey' ? 'pill-success'
                                    : s.auth_method === 'totp' ? 'pill-success'
@@ -91,14 +91,14 @@
                         <span x-text="t('admin.sessions.method_' + (s.auth_method || 'password'))"></span>
                       </span>
             </td>
-            <td class="px-4 py-2 mono fs-xs" x-text="s.ip || '—'"></td>
-            <td class="px-4 py-2 fs-xs text-[var(--text-dim)] truncate max-w-[280px]" x-text="s.user_agent || '—'" :title="s.user_agent || ''"></td>
-            <td class="px-4 py-2 mono fs-xs text-[var(--text-dim)]"
+            <td :data-label="t('columns.ip')" class="px-4 py-2 mono fs-xs" x-text="s.ip || '—'"></td>
+            <td :data-label="t('admin.sessions.device_label')" class="px-4 py-2 fs-xs text-[var(--text-dim)]" x-text="sessionDevice(s)" :title="s.user_agent || ''"></td>
+            <td :data-label="t('admin.sessions.login_at_label')" class="px-4 py-2 mono fs-xs text-[var(--text-dim)]"
                 :title="s.issued_at ? fmtDate(s.issued_at) : ''"
                 x-text="s.issued_at ? fmtDate(s.issued_at) : '—'"></td>
-            <td class="px-4 py-2 mono fs-xs text-[var(--text-dim)]"
+            <td :data-label="t('columns.last_seen')" class="px-4 py-2 mono fs-xs text-[var(--text-dim)]"
                 x-text="fmtDate(s.last_seen_at)"></td>
-            <td class="px-4 py-2 mono fs-xs text-[var(--text-dim)]"
+            <td :data-label="t('columns.expires')" class="px-4 py-2 mono fs-xs text-[var(--text-dim)]"
                 x-text="fmtDate(s.expires_at)"></td>
             <td class="px-4 py-2 text-end">
               <!-- Action-button row — same pattern as Admin →

@@ -117,8 +117,27 @@ function appriseTagRoutes(inst) {
 export const extender = {
   slugs: ['apprise'],
   requiresApiKey: false,
-  eyebrowTitle: true,
-  verticalLayout: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.appriseData(inst);
+    if (!d) {
+      return null;
+    }
+    const t = (k) => c.t('apps.apprise.' + k);
+    const services = c.appriseServices(inst);
+    return {
+      value: g.count(d.endpoints),
+      label: t('endpoints'),
+      stats: [
+        {label: t('services'), value: g.count(services.length)},
+        {label: t('tags'), value: g.count(c.appriseTags(inst).length)},
+      ],
+      list: {
+        title: t('services'),
+        rows: services.map((s) => ({label: s.name || s.scheme, value: g.count(s.count)})),
+      },
+    };
+  },
   cardSpan(app) {
     return isAppriseApp(app) ? 2 : 1;
   },

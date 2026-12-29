@@ -196,8 +196,8 @@
          thead chrome on a `--surface-2` band, value cells in
          `mono fs-xs text-[var(--text-dim)]`, plus a "Produced
          by" column carrying the snapshot's baked-in app_version. -->
-    <div x-show="snapshotsLoaded && configBackupSaved.length" class="overflow-x-auto scrollbar">
-      <table class="w-full fs-sm">
+    <div x-show="snapshotsLoaded && configBackupSaved.length" class="row-table-box">
+      <table class="row-table w-full fs-sm">
         <thead class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)]">
         <tr>
           <th class="text-start px-4 py-2" x-text="t('columns.name')"></th>
@@ -211,9 +211,9 @@
         <template x-for="f in configBackupSaved" :key="f.name">
           <tr class="border-t border-[var(--border)]">
             <td class="px-4 py-2 mono fs-xs" x-text="f.name"></td>
-            <td class="px-4 py-2 mono fs-xs text-[var(--text-dim)]" x-text="fmtBytes(f.size)"></td>
-            <td class="px-4 py-2 mono fs-xs text-[var(--text-dim)]" x-text="fmtDate(f.mtime)"></td>
-            <td class="px-4 py-2 mono fs-xs text-[var(--text-dim)]" x-text="f.version || '—'"></td>
+            <td :data-label="t('columns.size')" class="px-4 py-2 mono fs-xs text-[var(--text-dim)]" x-text="fmtBytes(f.size)"></td>
+            <td :data-label="t('columns.created')" class="px-4 py-2 mono fs-xs text-[var(--text-dim)]" x-text="fmtDate(f.mtime)"></td>
+            <td :data-label="t('columns.produced_by')" class="px-4 py-2 mono fs-xs text-[var(--text-dim)]" x-text="f.version || '—'"></td>
             <td class="px-4 py-2 text-end">
               <!-- Action-button row — same pattern as Admin →
                    Users (`.user-action-btn` 26×26 icon-only

@@ -145,6 +145,33 @@ function rundeckSparkPoints(inst) {
 export const extender = {
   slugs: ['rundeck'],
   requiresApiKey: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.rundeckData(inst);
+    if (!d) {
+      return null;
+    }
+    const t = (k, v) => c.t('apps.rundeck.' + k, v);
+    const trend = d.trend || {};
+    const failed = Number(d.recent_failed) || 0;
+    return {
+      value: g.count(d.running),
+      label: t('running'),
+      stats: [
+        {label: t('jobs'), value: g.count(d.jobs)},
+        {label: t('scheduled'), value: g.count(d.scheduled_jobs)},
+        {label: t('failure_rate'), value: g.percent(d.failure_rate, 1), tone: g.above(d.failure_rate, 10, 'warning')},
+      ],
+      list: {
+        title: t('per_project_title'),
+        rows: c.rundeckPerProjectFailure(inst).map((p) => ({label: p.name, value: g.percent(p.failure_rate, 1)})),
+      },
+      series: trend.series,
+      caption: t('fr_caption', {days: trend.days}),
+      note: failed > 0
+        ? {text: t('recent_failed_summary', {failed, total: failed + (Number(d.recent_completed) || 0)}), tone: ''} : null,
+    };
+  },
   cardSpan(app) {
     return isRundeckApp(app) ? 2 : 1;
   },

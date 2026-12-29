@@ -1,0 +1,158 @@
+<!--
+  The Apps page: every app that runs on the fleet, seen three ways.
+    app     what needs a look first, then every app as a card
+    host    one row per host with the apps it runs, like units in a rack
+    custom  the user's own boards: sections of apps, widgets and links
+
+  Included inside `<template x-if="view === 'apps'">`, so it has one root.
+-->
+<!--suppress HtmlUnknownAttribute -->
+<div class="apps-page">
+  <div class="apps-bar">
+    <div class="apps-bar-title desk-only">
+      <h2 x-text="t('apps.title')"></h2>
+      <p x-show="appsListLoaded && appsList.length"
+         x-text="t('apps.summary', { apps: appsList.length, hosts: appsHostCount() })"></p>
+    </div>
+    <div class="seg apps-modes" role="radiogroup" :aria-label="t('apps.group_by_label')" @keydown="_radiogroupArrowKey($event)">
+      <template x-for="m in [['app', 'icon-grid'], ['host', 'icon-server'], ['custom', 'icon-layout-dashboard']]" :key="m[0]">
+        <button type="button" role="radio" :aria-checked="appsViewGroupBy === m[0] ? 'true' : 'false'"
+                :tabindex="appsViewGroupBy === m[0] ? 0 : -1" @click="setAppsViewGroupBy(m[0])">
+          <svg width="14" height="14" aria-hidden="true"><use :href="'/img/ui-sprite.svg?v=__APP_VERSION__#' + m[1]"/></svg>
+          <span x-text="t('apps.group_by_' + m[0])"></span>
+        </button>
+      </template>
+    </div>
+    <div class="apps-bar-end desk-only">
+      <div class="apps-search">
+        <svg width="14" height="14" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-search"/></svg>
+        <input type="search" aria-label="Search apps" :aria-label="t('apps.search_label')" :placeholder="t('apps.search_placeholder')"
+               x-model="appsSearchQuery">
+      </div>
+      <button type="button" class="btn btn-soft fs-sm" @click="loadAppsList(true)" :disabled="appsListLoading"
+              :title="t('actions.refresh')" :aria-label="t('actions.refresh')">
+        <svg width="14" height="14" :class="appsListLoading ? 'spin-md' : ''" aria-hidden="true">
+          <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-cw"/>
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <!-- The counts are the filter: what is wrong is read and picked in one place. -->
+  <div class="apps-filters chip-scroll" x-show="appsListLoaded && appsList.length">
+    <div role="group" class="apps-filter-group" :aria-label="t('apps.status_filter_label')">
+      <template x-for="f in appsStatusChoices()" :key="f.key">
+        <button type="button" class="apps-filter" :class="'apps-filter--' + (f.key || 'all')"
+                :aria-pressed="appsStatusFilter === f.key ? 'true' : 'false'"
+                @click="appsStatusFilter = (appsStatusFilter === f.key ? '' : f.key)">
+          <span x-text="f.label"></span><b x-text="f.n"></b>
+        </button>
+      </template>
+    </div>
+    <button type="button" class="apps-filter" :aria-pressed="appsExtrasOnly ? 'true' : 'false'"
+            @click="appsExtrasOnly = !appsExtrasOnly" :title="t('apps.filter_extras_only_title')">
+      <svg width="13" height="13" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-activity"/></svg>
+      <span x-text="t('apps.filter_extras_only')"></span>
+    </button>
+  </div>
+  <!-- INCLUDE: _components/active-filters.html -->
+
+  <!-- The first load: the shape of the page, before any answer. A board waits
+       for the saved boards too, so it goes straight from here to its cards. -->
+  <div class="apps-grid" aria-hidden="true" x-effect="appsViewGroupBy === 'custom' && ensureAppViewsLoaded()"
+       x-show="(!appsListLoaded || (appsViewGroupBy === 'custom' && !appsViewsLoaded && !appsViewsLoadError)) && !appsListError">
+    <template x-for="i in 15" :key="'apps-skel-' + i">
+      <div class="apptile panel apptile--skeleton"><div class="skeleton-cell"></div><div class="skeleton-cell"></div><div class="skeleton-cell"></div></div>
+    </template>
+  </div>
+
+  <div class="apps-empty panel" role="alert" x-show="appsListError && !appsListLoaded">
+    <svg width="28" height="28" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-cloud-off"/></svg>
+    <h3 x-text="t('apps.error_title')"></h3>
+    <p x-text="appsListError"></p>
+    <button type="button" class="btn btn-soft fs-sm" @click="loadAppsList(true)" :disabled="appsListLoading" x-text="t('actions.retry')"></button>
+  </div>
+  <!-- The cards on screen are from an earlier load; say so. -->
+  <p class="apps-stale" role="status" x-show="appsListError && appsListLoaded" :title="appsListError" x-text="t('apps.refresh_failed')"></p>
+
+  <!-- ===== By app ===== -->
+  <template x-if="appsListLoaded && appsViewGroupBy === 'app' && filteredApps().length">
+    <div class="apps-groups">
+      <template x-if="appsNeedingAttention().length">
+        <section class="apps-group" aria-labelledby="apps-attention">
+          <h3 id="apps-attention" class="apps-group-title" x-text="t('apps.attention')"></h3>
+          <div class="apps-grid apps-grid--attention">
+            <template x-for="app in appsNeedingAttention()" :key="app.group_id">
+              <!-- INCLUDE: _components/apps-card.html -->
+            </template>
+          </div>
+        </section>
+      </template>
+      <template x-if="appsTheRest().length">
+        <section class="apps-group" :aria-label="t('apps.all_good')">
+          <h3 class="apps-group-title" x-show="appsNeedingAttention().length" x-text="t('apps.all_good')"></h3>
+          <div class="apps-grid">
+            <template x-for="app in appsTheRest()" :key="app.group_id">
+              <!-- INCLUDE: _components/apps-card.html -->
+            </template>
+          </div>
+        </section>
+      </template>
+    </div>
+  </template>
+
+  <!-- ===== By host ===== -->
+  <template x-if="appsListLoaded && appsViewGroupBy === 'host' && appsHostGroups().length">
+    <ul class="apps-rack">
+      <template x-for="grp in appsHostGroups()" :key="grp.host_id">
+        <li class="apps-rack-unit panel">
+          <button type="button" class="apps-rack-plate" @click="openAppHostDrawer(grp)"
+                  :aria-label="t('apps.host_drawer.open_aria', { name: grp.host_label || grp.host_address })">
+            <span class="apptile-dot" :class="'apptile-dot--' + grp.status" aria-hidden="true"></span>
+            <span class="apps-rack-name truncate" :title="grp.host_address" x-text="grp.host_label || grp.host_address"></span>
+            <span class="apps-rack-count" x-text="t('apps.counts.apps_up', { up: grp.up_count, total: grp.app_count })"></span>
+          </button>
+          <div class="apps-rack-slots">
+            <template x-for="a in grp.apps" :key="a.group_id + ':' + a.service_idx">
+              <button type="button" class="apps-rack-slot" :class="'apps-rack-slot--' + a.status"
+                      @click="openAppFromHostDrawer(a)" :title="appsChipTitle(a)" :aria-label="appsChipAriaLabel(a)">
+                <span class="apptile-icon" aria-hidden="true">
+                  <img x-show="appsAppIcon(a)" :src="appsAppIcon(a) || null" alt="" @error="appsIconBroken[a.group_id] = true">
+                  <span x-show="!appsAppIcon(a)" x-text="appsInitial(a.name)"></span>
+                </span>
+                <span class="truncate" x-text="a.name"></span>
+              </button>
+            </template>
+          </div>
+        </li>
+      </template>
+    </ul>
+  </template>
+
+  <!-- ===== Boards ===== -->
+  <template x-if="appsListLoaded && appsViewGroupBy === 'custom' && !appsViewsLoaded && appsViewsLoadError">
+    <div class="apps-empty panel" role="alert">
+      <h3 x-text="t('apps.custom.views_load_failed')"></h3>
+      <button type="button" class="btn btn-soft fs-sm" @click="ensureAppViewsLoaded(true)" x-text="t('actions.retry')"></button>
+    </div>
+  </template>
+  <template x-if="appsListLoaded && appsViewGroupBy === 'custom' && appsViewsLoaded">
+    <!-- INCLUDE: _components/apps-board.html -->
+  </template>
+
+  <!-- ===== Nothing to show ===== -->
+  <div class="apps-empty" x-show="appsListLoaded && appsList.length && !filteredApps().length">
+    <svg width="28" height="28" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-search"/></svg>
+    <h3 x-text="t('apps.empty_filtered')"></h3>
+    <button type="button" class="btn btn-soft fs-sm" @click="removeFilters(activeFilters())" x-text="t('active_filters.clear_all')"></button>
+  </div>
+  <div class="apps-empty panel" x-show="appsListLoaded && !appsListLoading && !appsList.length && appsViewGroupBy !== 'custom'">
+    <svg width="32" height="32" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-grid"/></svg>
+    <h3 x-text="t('apps.empty_title')"></h3>
+    <p x-html="t('apps.empty_html')"></p>
+    <button type="button" class="btn btn-primary fs-sm" x-show="isAdmin()" @click="openDiscoveryFromAppsView()">
+      <svg width="14" height="14" aria-hidden="true"><use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-search"/></svg>
+      <span x-text="t('apps.empty_cta_discover')"></span>
+    </button>
+  </div>
+</div>

@@ -170,8 +170,31 @@ function tdarrTrendPath(arr) {
 export const extender = {
   slugs: ['tdarr'],
   requiresApiKey: false,
-  eyebrowTitle: true,
-  verticalLayout: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.tdarrData(inst);
+    if (!d) {
+      return null;
+    }
+    const t = (k, v) => c.t('apps.tdarr.' + k, v);
+    const trend = d.trend || {};
+    return {
+      value: g.count(d.transcode_queue),
+      label: t('transcode_queue'),
+      stats: [
+        {label: t('space_saved'), value: c.tdarrSpace(d)},
+        {label: t('workers'), value: g.count(d.workers_active)},
+        {label: t('failed'), value: g.count(d.transcode_failed)},
+        {label: t('files'), value: g.count(d.total_files)},
+      ],
+      list: {
+        title: t('nodes_title'),
+        rows: c.tdarrNodeSummary(d).map((n) => ({label: n.name, value: g.of(n.workers_active, n.capacity)})),
+      },
+      series: trend.series_queue,
+      caption: t('queue_trend', {days: trend.days}),
+    };
+  },
   cardSpan(app) {
     return isTdarrApp(app) ? 2 : 1;
   },

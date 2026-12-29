@@ -185,8 +185,33 @@ function qbittorrentEta(seconds) {
 export const extender = {
   slugs: ['qbittorrent'],
   requiresApiKey: true,
-  eyebrowTitle: true,
-  verticalLayout: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.qbittorrentData(inst);
+    if (!d) {
+      return null;
+    }
+    const t = (k, v) => c.t('apps.qbittorrent.' + k, v);
+    const trend = d.trend || {};
+    const runway = Number(trend.disk_runway_days) || 0;
+    return {
+      ...g.figure(c.qbittorrentSpeed(d.dl_speed)),
+      label: c.t('apps.glance.download'),
+      stats: [
+        {label: c.t('apps.glance.upload'), value: c.qbittorrentSpeed(d.up_speed)},
+        {label: t('downloading'), value: g.count(d.downloading)},
+        {label: t('seeding'), value: g.count(d.seeding)},
+        {label: t('free_disk'), value: c.appsFmtSize(d.free_space_gb)},
+      ],
+      list: {
+        title: t('categories'),
+        rows: (d.category_breakdown || []).map((x) => ({label: x.label, value: g.count(x.count)})),
+      },
+      series: trend.series_dl,
+      caption: t('speed_trend', {days: trend.days}),
+      note: runway > 0 ? {text: t('disk_runway', {days: runway}), tone: 'warning'} : null,
+    };
+  },
   cardSpan(app) {
     return isQbittorrentApp(app) ? 2 : 1;
   },

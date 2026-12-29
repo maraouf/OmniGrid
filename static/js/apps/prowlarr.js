@@ -207,8 +207,35 @@ function prowlarrFailBars(inst) {
 export const extender = {
   slugs: ['prowlarr'],
   requiresApiKey: true,
-  eyebrowTitle: true,
-  verticalLayout: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.prowlarrData(inst);
+    if (!d) {
+      return null;
+    }
+    const t = (k, v) => c.t('apps.prowlarr.' + k, v);
+    const trend = d.trend || {};
+    const issues = Number(d.health_issues) || 0;
+    return {
+      value: g.of(d.indexers_enabled, d.indexers_total),
+      label: t('indexers'),
+      stats: [
+        {label: t('queries'), value: g.count(d.queries)},
+        {label: t('grabs'), value: g.count(d.grabs)},
+        {label: t('failure_rate'), value: g.percent(d.fail_rate_pct, 1), tone: g.above(d.fail_rate_pct, 10, 'warning')},
+        {label: t('apps_synced'), value: g.count(d.apps_synced)},
+      ],
+      list: {
+        title: t('fail_distribution'),
+        rows: c.prowlarrFailBars(inst).map((r) => ({
+          label: r.name, value: g.percent(r.pct), tone: r.level === 'crit' ? 'warning' : '',
+        })),
+      },
+      series: trend.series_queries,
+      caption: c.t('apps.glance.last_days', {what: t('queries'), days: trend.days}),
+      note: issues > 0 ? {text: t('health_issues_n', {n: issues}), tone: 'warning'} : null,
+    };
+  },
   cardSpan(app) {
     return isProwlarrApp(app) ? 2 : 1;
   },

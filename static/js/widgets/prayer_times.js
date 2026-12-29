@@ -107,19 +107,12 @@ export const helpers = {
     }
     return out;
   },
-  // How many prayer rows the tile can actually show. The wide+short
-  // row-layout (size normal/double/xlarge at short height) clips the list
-  // to ~3 rows; every other layout fits the full set. Drives whether
-  // `prayerWidgetRows` returns a centred 3-row window (auto-focused on the
-  // next prayer) or all rows. `normal` joined the row-layout once the
-  // 12-column grid widened it (span 3) enough for the side-by-side view.
+  // How many prayer rows the card has room for: three beside the next prayer on
+  // a short card, all of them on a tall one or side by side across a full row
+  // (from 8 columns up; a narrower board has no room for six in a line).
   _prayerWidgetVisibleCap(item) {
-    const size = (item && item.opts && item.opts.size) || 'normal';
-    const tall = (item && item.opts && item.opts.height) === 'tall';
-    if (!tall && (size === 'normal' || size === 'double' || size === 'xlarge')) {
-      return 3;
-    }
-    return 6;
+    const wide = this.appsCardSize(item) === 'full' && this._appsBoardCols >= 8;
+    return wide || this.appsCardHasDetail(item) ? 6 : 3;
   },
   // Translated prayer name (falls back to TitleCase English). Sunrise is
   // included so the card can label the informational row.

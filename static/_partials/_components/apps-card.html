@@ -1,427 +1,142 @@
-<!-- Shared "big" app card — the per-app card used by BOTH the Apps
-     view's group-by-app grid AND the Custom layout's LOCKED sections.
-     Bound inside a `<template x-for="app in ...">`, so `app` is in scope;
-     every helper (openAppDrawer / iconUrlFor / appStatusPillClass /
-     appsChipAriaLabel / probeAllInstances / appsVisibleInstances / …) lives
-     on the single app() component and resolves in either context. Keep this
-     the SINGLE source of the big card — the Custom locked view and the
-     by-app grid must not drift. Per-status accent (`apps-card--<status>`)
-     drives the polished chrome — left border, logo backdrop tint, hover
-     glow, status pill — via the `--apps-card-accent` CSS variable family
-     wired in style.css. -->
-<!--suppress HtmlUnknownAttribute -->
-<!-- Clickable card: `<article>` (a card is an article) made keyboard-
-     focusable + activatable via tabindex + Enter/Space, with an aria-label
-     describing the action. We do NOT set role="button" — `button` isn't a
-     valid ARIA role for <article>, and the card holds its own interactive
-     descendants (URL links, probe/open buttons) which a button role forbids. -->
 <!--
-  `:class` binds TWO modifiers:
-    - `apps-card--<status>` — colour/accent based on rollup status.
-    - `apps-card--span-2` — when the helper `appsCardSpan(app)`
-      reports a 2-column span. The helper walks
-      `window.OG_APPS_EXTENDERS` (per-app SPA modules under
-      `static/js/apps/<slug>.js`) and returns the first
-      registered `cardSpan(app)` that exceeds 1; absent extenders
-      fall through to default 1. The matching
-      `.apps-card--span-2 { grid-column: span 2 }` CSS rule sits
-      next to `.apps-card`.
+  One app as a card: its icon and name, the one figure that matters most for it,
+  a line of where that figure has been, and what comes next in importance.
+
+  The same markup serves every size. The card is a size container, and the
+  "App cards" section of style.css decides from the card's own width and height
+  which parts show and where, so nothing here asks how large it is. The figures
+  come from appsTile() (app-apps-tile.js).
+
+  Needs `app` in scope. On a board `item` is there too; its height decides
+  whether the parts only a tall card has room for are worked out at all.
 -->
-<article class="apps-card p-3 cursor-pointer flex items-start gap-3 panel"
-         :class="('apps-card--' + app.status) + (appsCardSpan(app) === 2 ? ' apps-card--span-2' : '') + (appsCardVerticalLayout(app) ? ' apps-card--vertical' : '') + (((app.instance_count || (app.instances || []).length) > 1) ? ' apps-card--multihost' : '')"
-         :data-apps-group-id="app.group_id"
-         x-init="_observeAppCard($el, app.group_id)"
-         tabindex="0"
-         :aria-label="t('apps.drawer.open_aria', {name: app.name})"
-         @click="openAppDrawer(app)"
-         @keydown.enter="openAppDrawer(app)"
-         @keydown.space.prevent="openAppDrawer(app)">
-  <!-- App logo with tinted backdrop. The accent-tinted container reads
-       as deliberate composition rather than a floating sticker; tint
-       intensifies on card hover via the parent's `--apps-card-accent`
-       variable. 72px outer slot / 56px logo gives generous breathing
-       room without inflating tile height. -->
-  <div class="apps-card-logo">
-    <img :src="iconUrlFor(app.icon || app.name)" alt=""
-         @error="$event.target.style.visibility='hidden'">
-  </div>
-  <div class="flex-1 min-w-0">
-    <header class="mb-3">
-      <div class="flex items-start justify-between gap-2 apps-card-headrow">
-        <div class="flex-1 min-w-0 apps-card-titleblock">
-          <!-- Title: a per-app module can opt into a widget-style accent
-               eyebrow (dot + uppercase, like the weather / moon / pubip
-               widget tiles) via `extender.eyebrowTitle`; the generic
-               `appsCardEyebrowTitle(app)` helper resolves it. Plain bold
-               heading otherwise. -->
-          <template x-if="appsCardEyebrowTitle(app)">
-            <h3 class="apps-card-name apps-card-name--eyebrow truncate">
-              <span class="apps-card-name-dot" aria-hidden="true"></span>
-              <span x-text="app.name"></span>
-            </h3>
-          </template>
-          <template x-if="!appsCardEyebrowTitle(app)">
-            <h3 class="apps-card-name truncate" x-text="app.name"></h3>
-          </template>
-          <!-- Meta row — instances-up count picks up the status accent
-               so the "5 / 6 up" reads as a status-aware breakdown
-               rather than just dim text. Plain description sentence
-               wins when the catalog template carries one. -->
-          <div class="apps-card-meta">
-            <span x-show="!(app.catalog && app.catalog.description)" class="flex items-center gap-1">
-              <span class="apps-card-meta-value"
-                    x-text="(app.up_count || 0) + ' / ' + (app.instance_count || 0)"></span>
-              <span x-text="t('apps.counts.up_suffix') || 'up'"></span>
-            </span>
-            <span x-show="app.catalog && app.catalog.description" class="truncate"
-                  x-text="app.catalog && app.catalog.description"></span>
+<!--suppress HtmlUnknownAttribute -->
+<article class="apptile panel" :class="'apptile--' + app.status"
+         :data-apps-group-id="app.group_id" x-init="_observeAppCard($el, app.group_id)">
+  <template x-for="tile in [appsTile(app, appsCardHasDetail(typeof item === 'undefined' ? null : item))]" :key="app.group_id">
+    <div class="apptile-in"
+         :class="{ 'is-problem': tile.problem, 'is-loading': tile.loading, 'has-side': tile.side, 'has-bars': tile.bars.length, 'has-note': tile.note }">
+      <span class="apptile-icon" aria-hidden="true">
+        <img x-show="appsAppIcon(app)" :src="appsAppIcon(app) || null" alt="" @error="appsIconBroken[app.group_id] = true">
+        <span x-show="!appsAppIcon(app)" x-text="appsInitial(app.name)"></span>
+      </span>
+      <div class="apptile-title">
+        <h3 class="apptile-name">
+          <!-- Its ::after covers the card: the whole card opens the app, and a
+               keyboard or a screen reader meets one plain button. -->
+          <button type="button" class="apptile-hit" @click="openAppDrawer(app)" x-text="app.name"
+                  :title="app.name" :aria-label="t('apps.drawer.open_aria', { name: app.name })"></button>
+        </h3>
+        <p class="apptile-meta">
+          <span class="apptile-dot" aria-hidden="true"></span>
+          <span class="sr-only" x-show="!tile.problem" x-text="appStatusLabel(app)"></span>
+          <span class="truncate" :title="tile.problem ? tile.problem.hosts : ((app.catalog && app.catalog.description) || null)"
+                x-text="tile.problem ? tile.problem.title + ' · ' + tile.problem.hosts : appsTileMeta(app)"></span>
+        </p>
+        <!-- Stands in for the figure where there is no room beside the name. -->
+        <p class="apptile-sub truncate" x-text="tile.problem ? appStatusLabel(app) : (tile.value + ' ' + (tile.unit || tile.label))"></p>
+      </div>
+      <div class="apptile-actions">
+        <button type="button" class="apptile-action apptile-check" x-show="isAdmin() && appsProbeTargetCount(app)"
+                :disabled="appsProbingAll(app)" @click="probeAllInstances(app)"
+                :title="t('apps.check_now')" :aria-label="t('apps.check_now_aria', { name: app.name })">
+          <svg width="14" height="14" :class="appsProbingAll(app) ? 'spin-md' : ''" aria-hidden="true">
+            <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-cw"/>
+          </svg>
+        </button>
+        <button type="button" class="apptile-action" x-show="appsOpenableCount(app)" @click="openAllInstances(app)"
+                :title="appsOpenableCount(app) > 1 ? t('apps.open_all', { n: appsOpenableCount(app) }) : t('apps.open_app')"
+                :aria-label="t('apps.open_aria', { name: app.name })">
+          <svg width="15" height="15" aria-hidden="true">
+            <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-arrow-up-right"/>
+          </svg>
+        </button>
+      </div>
+      <template x-if="tile.problem">
+        <div class="apptile-problem">
+          <p class="apptile-reason" :title="tile.problem.text" x-text="tile.problem.text"></p>
+          <div class="apptile-recheck">
+            <span class="truncate" x-text="tile.problem.since"></span>
+            <button type="button" class="btn btn-soft fs-xs" x-show="isAdmin() && appsProbeTargetCount(app)"
+                    :disabled="appsProbingAll(app)" @click="probeAllInstances(app)">
+              <span class="spin" x-show="appsProbingAll(app)" aria-hidden="true"></span>
+              <span x-text="t('apps.check_again')"></span>
+            </button>
           </div>
         </div>
-        <!-- Polished status pill + admin-only bulk-action mini-toolbar
-             stacked below. Pill upgraded from the generic chip to a
-             status-coloured dot+label combo with subtle ring. -->
-        <!-- Status pill + action pills stacked vertically. The action
-             buttons now render as `apps-card-action-pill` — same dot+
-             label combo + ring + padding as the status pill, but in
-             a neutral grey accent. Result: each card has TWO (or
-             three) consistent pills stacked below each other, reading
-             as a tight visual cluster rather than a status pill + a
-             mismatched icon-only button row. Operator-flagged UI
-             consistency request. -->
-        <!-- items-stretch so every pill (gear / status / refresh / open)
-             takes the SAME width as the widest — the status pill — per
-             the requested equal-width cluster. Action pills are
-             icon-only; the status pill carries the dot + label that
-             sets the shared width. -->
-        <div class="flex flex-col items-stretch gap-1 flex-shrink-0 apps-card-pills">
-          <!-- Settings (gear) pill — FIRST in the stack, above the
-               status pill, per the operator's requested order
-               (settings → status → refresh → open). Only renders in the
-               Custom-dashboard scope, where the enclosing x-for binds
-               `item` (with a stable `item.uid` to flip). The `typeof`
-               guard keeps it inert in the by-app grid view, where this
-               same partial is included WITHOUT an `item` in scope — a
-               bare `item` reference there would throw "item is not
-               defined" and break the whole card. `x-if` (not x-show) so
-               the gear bindings never evaluate in that scope. -->
-          <template x-if="typeof item !== 'undefined' && item && item.uid">
-            <button type="button"
-                    class="apps-card-action-pill whitespace-nowrap"
-                    @click.stop="toggleAppsCardFlipped(item.uid)"
-                    :aria-pressed="appsCardIsFlipped(item.uid) ? 'true' : 'false'"
-                    :title="t('apps.custom.gear_title') || 'Card settings'"
-                    :aria-label="t('apps.custom.gear_aria') || 'Card settings'">
-              <svg width="11" height="11" aria-hidden="true">
-                <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-settings"/>
-              </svg>
-            </button>
+      </template>
+      <div class="apptile-hero" :class="tile.tone ? 'is-' + tile.tone : ''">
+        <p class="apptile-figure" dir="ltr" x-show="tile.value"><span class="apptile-value" x-text="tile.value"></span><span class="apptile-unit" x-text="tile.unit"></span></p>
+        <p class="apptile-label" :title="tile.label" x-text="tile.label"></p>
+      </div>
+      <div class="apptile-visual" aria-hidden="true">
+        <svg x-show="tile.line" viewBox="0 0 100 32" preserveAspectRatio="none">
+          <path class="apptile-area" :d="tile.line ? tile.line.area : null"/>
+          <path class="apptile-line" :d="tile.line ? tile.line.line : null"/>
+        </svg>
+        <svg x-show="tile.checks" viewBox="0 0 100 32" preserveAspectRatio="none">
+          <path class="apptile-checks" :d="tile.checks ? tile.checks.up : null"/>
+          <path class="apptile-checks apptile-checks--down" :d="tile.checks ? tile.checks.down : null"/>
+        </svg>
+        <div class="apptile-hosts" x-show="tile.hosts.length">
+          <template x-for="h in tile.hosts" :key="appInstanceKey(h)">
+            <i :class="'apptile-host apptile-host--' + h.status" :title="appsHostShort(h) + ' · ' + appStatusLabel(h)"></i>
           </template>
-          <!-- Duplicate pill — EDIT MODE only. Adds a shadow copy of this
-               app card into the same section (drag it elsewhere after);
-               one service can then appear on multiple sections / boards.
-               Custom-dashboard scope only (item.uid). -->
-          <template x-if="typeof item !== 'undefined' && item && item.uid && appsCustomEditMode">
-            <button type="button"
-                    class="apps-card-action-pill whitespace-nowrap"
-                    @click.stop="appsDuplicateAppItem(item.uid)"
-                    :title="t('apps.custom.duplicate_title') || 'Duplicate this app card'"
-                    :aria-label="t('apps.custom.duplicate_title') || 'Duplicate this app card'">
-              <svg width="11" height="11" aria-hidden="true">
-                <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-copy"/>
-              </svg>
-            </button>
-          </template>
-          <!-- Remove-copy pill — EDIT MODE, SHADOW copies only. The main
-               (first) copy has no remove pill; it's removed by dragging it
-               back to Unsectioned. Removing the last copy returns the app
-               to Unsectioned automatically. -->
-          <template x-if="typeof item !== 'undefined' && item && item.uid && appsCustomEditMode && item.is_shadow">
-            <button type="button"
-                    class="apps-card-action-pill apps-card-action-pill--danger whitespace-nowrap"
-                    @click.stop="appsRemoveAppItem(item.uid)"
-                    :title="t('apps.custom.remove_copy_title') || 'Remove this copy'"
-                    :aria-label="t('apps.custom.remove_copy_title') || 'Remove this copy'">
-              <svg width="11" height="11" aria-hidden="true">
-                <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-trash"/>
-              </svg>
-            </button>
-          </template>
-          <span class="apps-card-status whitespace-nowrap"
-                :aria-label="appsChipAriaLabel(app)">
-            <span class="apps-card-status-dot" aria-hidden="true"></span>
-            <span x-text="appStatusLabel(app)"></span>
-          </span>
-          <button type="button" x-show="isAdmin() && appsProbeTargetCount(app)"
-                  class="apps-card-action-pill whitespace-nowrap"
-                  :disabled="appsProbingAll(app) || appsCardInitialLoading(app)"
-                  @click.stop="probeAllInstances(app)"
-                  :title="appsCardInitialLoading(app) ? (t('apps.loading_data') || 'Loading data…') : (t('apps.probe_all_title') || 'Probe every instance of this app now')"
-                  :aria-label="t('apps.probe_all_aria', {name: app.name}) || ('Probe all instances of ' + app.name)">
-            <svg width="11" height="11" :class="(appsProbingAll(app) || appsCardInitialLoading(app)) ? 'spin-md' : ''" aria-hidden="true">
-              <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-cw"/>
-            </svg>
-          </button>
-          <button type="button" x-show="appsOpenableCount(app)"
-                  class="apps-card-action-pill whitespace-nowrap"
-                  @click.stop="openAllInstances(app)"
-                  :title="t('apps.open_all_title') || 'Open every instance URL in a new tab'"
-                  :aria-label="t('apps.open_all_aria', {name: app.name}) || ('Open all URLs for ' + app.name)">
-            <svg width="11" height="11" aria-hidden="true">
-              <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-external-link"/>
-            </svg>
-          </button>
         </div>
       </div>
-      <!-- aria-live gated to ONLY while THIS card is actively probing
-           (_appsProbingAll[gid] is still true when the summary lands, so the
-           result announces once), then `off` — so the persisted summary
-           doesn't re-announce on unrelated re-renders, and N cards don't all
-           sit as live regions chattering during a multi-card probe. -->
-      <span x-show="appsProbeAllSummary(app)" class="fs-3xs text-[var(--text-faint)] mt-1 block"
-            :aria-live="(_appsProbingAll && _appsProbingAll[app.group_id]) ? 'polite' : 'off'"
-            x-text="appsProbeAllSummary(app)"></span>
-    </header>
-    <!-- ============================================================
-         Two-stage lazy-render gate:
-           1. `appsCardVisible(group_id)` flips when the tile enters
-              the viewport (IntersectionObserver via _observeAppCard).
-              Below the gate the off-screen STUB renders — the small
-              instance-count line below.
-           2. `appsCardReady(group_id)` flips one step LATER, when the
-              RAF-paced render queue (`_processAppsTileQueue`) picks
-              the tile. Between visible-and-not-ready, the SKELETON
-              block below renders (shimmer placeholders matching the
-              real body's shape so the layout doesn't shift). Once
-              ready, the real chip / port / sparkline body mounts.
-         The two-stage split is what keeps N simultaneously-becoming-
-         visible tiles from all building their heavy subtrees in the
-         same Alpine flush — the symptom that caused the page hang
-         after every tile's header had painted but BEFORE any stats
-         appeared. One tile per animation frame so the browser gets
-         to paint between mounts. Per-tile timing in devtools via
-         `[apps-tile]` console.debug lines AND container stdout via
-         the matching POST /api/apps/tile-trace diagnostic sink. -->
-    <!-- Body region — wrapped so edit mode can hide ALL data (instance
-         list / ports / sparklines / skeleton) and leave just the
-         icon + title + control pills. CSS: `.apps-card--editing
-         .apps-card-body-region { display: none }`. -->
-    <div class="apps-card-body-region">
-      <template x-if="!appsCardVisible(app.group_id)">
-        <div class="fs-2xs text-[var(--text-faint)] italic mt-1"
-             x-text="(app.instance_count || 0) + ' ' + (t('apps.counts.up_suffix') || 'instance(s)')"></div>
-      </template>
-      <template x-if="appsCardVisible(app.group_id) && !appsCardReady(app.group_id)">
-        <!-- Body-shape skeleton — mirrors the real chip-list height so
-             swapping in the body once ready doesn't visibly shift the
-             grid row. Three pseudo-rows + a port-pill row, all using
-             the same shimmer animation as the Stacks / Services
-             initial-paint skeletons (see `.skeleton-cell` in
-             static/css/style.css). aria-hidden — the loading state is
-             announced by the parent card's status pill. -->
-        <div class="space-y-1 mt-1" aria-hidden="true">
-          <div class="skeleton-cell short" style="width: 70%;"></div>
-          <div class="skeleton-cell short" style="width: 55%;"></div>
-          <div class="skeleton-cell bar" style="width: 80%;"></div>
-        </div>
-      </template>
-      <template x-if="appsCardReady(app.group_id)">
-        <!-- `apps-card-ready--has-extras` flips the body into a 2-column grid
-             at WIDE card widths (instance list LEFT, per-app extras RIGHT) so
-             Speedtest / APC extras fit BESIDE the instances within the fixed
-             height preset instead of stacking below + clipping — the card
-             never grows past its preset. Only applied when extras actually
-             match, so plain apps keep full-width instance rows. -->
-        <div class="apps-card-ready"
-             :class="anyAppExtrasMatch(app) ? 'apps-card-ready--has-extras' : ''">
-          <!-- Per-host instance list — each row in a subtle row-card with
-               hover background so operators get a precise hit-target signal
-               (clicking the host name / sparkline opens the parent app
-               drawer via the article's @click; only the per-port pills +
-               external link short-circuit propagation). -->
-          <ul class="space-y-0.5 fs-xs">
-            <template x-for="inst in appsVisibleInstances(app)" :key="inst.host_id + ':' + inst.service_idx">
-              <li class="apps-card-instance">
-                <div class="apps-card-instance-row">
-            <span class="apps-card-dot"
-                  :class="'apps-card-dot--' + inst.status"
-                  :title="appStatusLabel(inst)"
-                  aria-hidden="true"></span>
-                  <!-- Visually-hidden status so a screen reader announces every
-                       instance's state (the colour dot is aria-hidden; an "up"
-                       instance otherwise had no announced status — only the
-                       gated reason line carries it for degraded/down). -->
-                  <span class="sr-only" x-text="appStatusLabel(inst)"></span>
-                  <span class="apps-card-instance-host"
-                        :title="appsInstanceHostTitle(inst)"
-                        x-text="inst.host_address || inst.host_id"></span>
-                  <!-- Inline latency + sparkline — the DEFAULT placement for most
-                       sizes. Specific sizes (e.g. 3x2) hide these via CSS and show
-                       the full-width .apps-card-spark-row below the ports instead;
-                       keeping BOTH in the DOM (size-gated by CSS) means the
-                       relocation never touches the sizes the user didn't ask for.
-                       appsInstanceSpark is WeakMap-memoized so the duplicate
-                       single-element x-for is a cheap lookup, not a recompute. -->
-                  <span x-show="inst.last_probe && inst.last_probe.rtt_ms" class="apps-card-latency"
-                        x-text="(inst.last_probe && inst.last_probe.rtt_ms) ? appsLatencyMs(inst.last_probe.rtt_ms) : ''"></span>
-                  <template x-if="(inst.status_history || []).length > 1">
-                    <template x-for="sp in [appsInstanceSpark(inst)]" :key="'spark'">
-                    <span class="apps-spark-wrap"
-                          :title="sp ? t('apps.spark_title', { pct: sp.pct, n: sp.n }) : ''">
-                      <svg class="apps-spark"
-                           :class="(sp && sp.allUp) ? 'apps-spark--up' : 'apps-spark--mixed'"
-                           width="48" height="12" viewBox="0 0 48 12" preserveAspectRatio="none" aria-hidden="true">
-                        <polyline :points="sp ? sp.points : ''"
-                                  fill="none" stroke="currentColor" stroke-width="1.25"
-                                  vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"/>
-                      </svg>
-                    </span>
-                    </template>
-                  </template>
-                  <a x-show="inst.url" :href="inst.url" target="_blank" rel="noopener"
-                     class="apps-card-instance-link" :aria-label="t('apps.open_link') || 'Open service URL'"
-                     @click.stop>
-                    <svg width="12" height="12" aria-hidden="true">
-                      <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-external-link"/>
-                    </svg>
-                  </a>
-                </div>
-                <!-- Diagnosis: WHY this instance is degraded / down. Shows the
-                     failing port's error (multi-port) or the chip-level probe
-                     error so operators don't have to guess. Hidden for up. -->
-                <!-- appsInstanceReason(inst) computed ONCE via a single-element
-                     x-for (was read 3x: x-show + :title + x-text, each doing a
-                     .find() + 2 t() calls). -->
-                <template x-for="rsn in [appsInstanceReason(inst)]" :key="'reason'">
-                  <div x-show="rsn"
-                       class="ps-4 fs-3xs truncate"
-                       :class="inst.status === 'down' ? 'text-[var(--danger)]' : 'text-[var(--text-faint)]'"
-                       :title="rsn"
-                       x-text="rsn"></div>
+      <p class="apptile-caption truncate" x-text="tile.caption"></p>
+      <p class="apptile-note" x-show="tile.note" :class="tile.note && tile.note.tone ? 'is-' + tile.note.tone : ''"
+         :title="tile.note ? tile.note.text : null" x-text="tile.note ? tile.note.text : ''"></p>
+      <dl class="apptile-stats">
+        <template x-for="(s, si) in tile.stats" :key="si">
+          <div class="apptile-stat">
+            <dt class="truncate" :title="s.label" x-text="s.label"></dt>
+            <dd class="truncate" :class="s.tone ? 'is-' + s.tone : ''" :title="s.value"><bdi x-text="s.value"></bdi></dd>
+          </div>
+        </template>
+      </dl>
+      <template x-if="tile.side || tile.bars.length">
+        <div class="apptile-more">
+          <template x-for="(b, bi) in tile.bars" :key="'bar' + bi">
+            <div class="apptile-bar">
+              <span class="truncate" :title="b.label" x-text="b.label"></span>
+              <bdi class="apptile-bar-text" x-text="b.text"></bdi>
+              <div class="apptile-track" role="progressbar" aria-valuemin="0" aria-valuemax="100"
+                   :aria-valuenow="Math.round(b.pct)" :aria-label="b.label" :aria-valuetext="b.text">
+                <div :class="'is-' + (b.good ? 'ok' : (barLevel(b.pct) || 'ok'))" :style="'--w: ' + Math.max(0, Math.min(100, b.pct)) + '%'"></div>
+              </div>
+            </div>
+          </template>
+          <template x-if="tile.rows.length">
+            <h4 class="apptile-heading" x-text="t('apps.glance.hosts', { n: tile.rows.length })"></h4>
+          </template>
+          <template x-for="r in tile.rows" :key="r.key">
+            <div class="apptile-row">
+              <span class="apptile-dot" :class="'apptile-dot--' + r.inst.status" aria-hidden="true"></span>
+              <span class="sr-only" x-text="appStatusLabel(r.inst)"></span>
+              <span class="truncate" :title="appsInstanceHostTitle(r.inst)" x-text="r.name"></span>
+              <span class="apptile-ports">
+                <template x-for="pr in (r.inst.port_results || [])" :key="pr.port">
+                  <a class="apps-port-pill" :class="'apps-port-pill--' + appsPortState(pr) + (appsPortHref(pr, r.inst) ? ' apps-port-pill--link' : '')"
+                     :href="appsPortHref(pr, r.inst) || null" :target="appsPortHref(pr, r.inst) ? '_blank' : null" rel="noopener"
+                     :title="appsPortTitle(pr)" x-text="pr.port"
+                     :aria-label="t('apps.port_aria', { port: pr.port, proto: pr.protocol || 'tcp', state: t('apps.port_state_' + appsPortState(pr)) })"></a>
                 </template>
-                <!-- Per-port pills for multi-port chips — which port is up /
-                     down + its rtt + error tooltip. Mirrors the host-drawer
-                     Apps card. Single-port chips skip this (reason line above
-                     already carries their one error). -->
-                <!-- Show the port pill for EVERY app (was multi-port only).
-                     A pill flagged open_url (+ http/https) renders as a
-                     clickable link to <scheme>://<host>:<port>; @click.stop
-                     so it doesn't also open the app drawer. -->
-                <div x-show="(inst.port_results || []).length" class="apps-port-grid ps-4">
-                  <template x-for="pr in (inst.port_results || [])" :key="pr.port">
-                    <!-- appsPortHref(pr, inst) computed ONCE via a nested
-                         single-element x-for (was read 3x: :class / :href /
-                         :target) and is NOT memoized (cheap string build, but
-                         3 builds per pill per flush). `hrf` is the resolved
-                         link-or-null. -->
-                    <template x-for="hrf in [appsPortHref(pr, inst)]" :key="'href'">
-                      <a class="apps-port-pill"
-                         :class="'apps-port-pill--' + appsPortState(pr) + (hrf ? ' apps-port-pill--link' : '')"
-                         :href="hrf || null"
-                         :target="hrf ? '_blank' : null"
-                         rel="noopener"
-                         @click.stop
-                         :title="appsPortTitle(pr)"
-                         :aria-label="t('apps.port_aria', { port: pr.port, proto: (pr.protocol || 'tcp'), state: (t('apps.port_state_' + appsPortState(pr)) || appsPortState(pr)) })">
-                        <span class="apps-card-dot apps-port-dot" :class="'apps-card-dot--' + appsPortState(pr)" aria-hidden="true"></span>
-                        <span class="apps-port-num mono" x-text="pr.port"></span><span class="apps-port-proto mono" x-text="'/' + (pr.protocol || 'tcp')"></span>
-                      </a>
-                    </template>
-                  </template>
-                </div>
-                <!-- Uptime sparkline + latency — full-width row BELOW the ports
-                     (moved out of the instance-row; applies to every app card).
-                     The spark stretches to the port-row width
-                     (preserveAspectRatio="none" lets the fixed viewBox scale
-                     horizontally) with the ms reading beside it. appsInstanceSpark
-                     is WeakMap-memoized so the single-element x-for is cheap.
-                     Hidden when there's neither a latency reading nor >1 history
-                     point. -->
-                <div class="apps-card-spark-row ps-4"
-                     x-show="(inst.last_probe && inst.last_probe.rtt_ms) || (inst.status_history || []).length > 1">
-                  <template x-if="(inst.status_history || []).length > 1">
-                    <template x-for="sp in [appsInstanceSpark(inst)]" :key="'sparkrow'">
-                    <span class="apps-spark-wrap apps-spark-wrap--wide"
-                          :title="sp ? t('apps.spark_title', { pct: sp.pct, n: sp.n }) : ''">
-                      <svg class="apps-spark"
-                           :class="(sp && sp.allUp) ? 'apps-spark--up' : 'apps-spark--mixed'"
-                           height="14" viewBox="0 0 48 12" preserveAspectRatio="none" aria-hidden="true">
-                        <polyline :points="sp ? sp.points : ''"
-                                  fill="none" stroke="currentColor" stroke-width="1.25"
-                                  vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"/>
-                      </svg>
-                    </span>
-                    </template>
-                  </template>
-                  <span x-show="inst.last_probe && inst.last_probe.rtt_ms"
-                        class="apps-card-latency apps-card-latency--spark"
-                        x-text="(inst.last_probe && inst.last_probe.rtt_ms) ? appsLatencyMs(inst.last_probe.rtt_ms) : ''"></span>
-                </div>
-              </li>
-            </template>
-          </ul>
-          <!-- Per-app expanded-card extras — every per-app partial under
-               `_components/apps/` self-gates via its own
-               `<template x-if="...IsApp(app)...">` so only the chip's
-               matching app renders. Per-instance host loop runs once per
-               visible instance so each host gets its own extras row when
-               the matching per-app partial fires.
-
-               OUTER `<template x-if="anyAppExtrasMatch(app)">` gate skips
-               the entire iteration for apps that don't match ANY
-               registered per-app extras partial — saves N empty wrapper
-               divs per non-matching card. Big win on fleets with many
-               generic apps (Plex / Sonarr / Portainer / etc.) where
-               only ~2 apps (APC / Speedtest) actually need extras.
-
-               Adding a new per-app extras partial does NOT touch this
-               file — drop the partial under `_components/apps/` + add
-               one INCLUDE line in `_components/apps/_all_extras.html`. -->
-          <template x-if="anyAppExtrasMatch(app)">
-            <!-- `appsExtrasInDrawer: false` — defines the flag every per-app
-                 extras partial references (drawer-only trend sparklines / fleet
-                 actions gate on it). The CARD context must define it as false so
-                 those blocks hide AND, crucially, so a partial's bare
-                 `appsExtrasInDrawer && …` doesn't throw a ReferenceError here
-                 (which aborts the card's Alpine subtree and cascades to sibling
-                 widgets like weather / moon failing to render). The drawer boxes
-                 set it true. -->
-            <div class="mt-2 space-y-2 apps-card-extras-col" x-data="{ appsExtrasInDrawer: false }">
-              <template x-for="inst in appsVisibleInstances(app)" :key="'ext:' + inst.host_id + ':' + inst.service_idx">
-                <div>
-                  <!-- INCLUDE: _components/apps/_all_extras.html -->
-                </div>
-              </template>
+              </span>
+              <bdi class="apptile-row-value" x-text="r.value"></bdi>
             </div>
           </template>
-          <!-- APP-LEVEL aggregated extras — rendered ONCE per card (NOT per
-               instance), with `app` in scope. For apps whose extender sets
-               `appLevelExtras: true` (e.g. AdGuard Home, which aggregates the
-               N hosts' stats into one block rather than a row per host). Each
-               app-level partial self-gates via its own `<template x-if>`. -->
-          <!-- App-LEVEL extras ALSO honour the per-instance `show_extras`
-               admin toggle (via appsShowExtras) — without this gate the
-               aggregated extras rendered regardless of the operator's
-               setting (the per-INSTANCE extras above already gate on it
-               inside their partials; the app-level path was the gap). For
-               an aggregated card there's no single instance, so resolve
-               show_extras from the FIRST instance (→ catalog default →
-               size preset), matching how the card is one combined view. -->
-          <template x-if="anyAppAggExtrasMatch(app) && appsShowExtras(app, (app.instances && app.instances[0]) || null, (typeof item !== 'undefined' ? item : null))">
-            <div class="mt-2 apps-card-extras-col" x-data="{ appsExtrasInDrawer: false }">
-              <!-- INCLUDE: _components/apps/_all_extras_app.html -->
+          <template x-if="tile.list">
+            <h4 class="apptile-heading" x-text="tile.list.title"></h4>
+          </template>
+          <template x-for="(r, ri) in (tile.list ? tile.list.rows : [])" :key="'row' + ri">
+            <div class="apptile-row">
+              <span class="truncate" :title="r.label" x-text="r.label"></span>
+              <bdi class="apptile-row-value" :class="r.tone ? 'is-' + r.tone : ''" x-text="r.value"></bdi>
             </div>
           </template>
-          <!-- Per-app DIAGNOSTICS (out['_debug']) render inside the EXISTING
-               app-drawer debug pane (the admin-only "Show debug" panel in
-               static/index.html), NOT here — one debug surface, not two. -->
-          <!-- Show-all / Show-less toggle so an app on many hosts doesn't
-               grow the card tall + break the grid's uniform rows. -->
-          <button type="button" x-show="appsInstancesCollapsible(app)"
-                  class="btn btn-ghost fs-3xs mt-1" @click.stop="toggleAppsInstances(app)"
-                  x-text="(appsInstancesExpanded[app.group_id]) ? (t('apps.show_less') || 'Show less') : (t('apps.show_all', { n: (app.instances || []).length }) || ('Show all (' + (app.instances || []).length + ')'))"></button>
         </div>
       </template>
     </div>
-    <!-- End lazy-render gate ============================================ -->
-  </div>
+  </template>
 </article>

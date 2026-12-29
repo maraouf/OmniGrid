@@ -27,11 +27,6 @@
 // but importers can't assign through it, so the setters wrap the
 // re-assignment.
 import {
-  _appsSparkCache,
-  _appsVisibleInstancesCache,
-  _appsVisibleInstancesFlushScheduled,
-  _setAppsVisibleInstancesFlushScheduled,
-  _clearAppsVisibleInstancesFlushCache,
   _anyAppExtrasMatchCache,
   _hostAppsHealthFlushCache,
   _setHostAppsHealthFlushCache,
@@ -114,50 +109,6 @@ export default {
   appsLatencyParen(n) {
     const num = (typeof n === 'number') ? n.toLocaleString() : n;
     return this.t('common.latency_paren', {n: num}) || ('(' + num + ' ms)');
-  },
-
-  // Per-instance uptime sparkline for the Apps card. Reads the backend-
-  // supplied `inst.status_history` ([{ts, up}, ...], oldest->newest) and
-  // returns a MEMOIZED descriptor {points, pct, n, allUp}:
-  //   points = SVG polyline coords in a 0..48 x 0..12 viewBox — up sits at
-  //            the top edge, a down sample drops to the baseline, so one
-  //            <polyline> reads as "flat = healthy, dip = outage";
-  //   pct    = uptime % over the window; n = sample count;
-  //   allUp  = no down samples (drives the green-vs-amber colour class).
-  // Returns null when there are < 2 points (caller hides the spark). The
-  // result is cached against the status_history array ref so :points +
-  // :title + the colour class all read it without rebuilding per flush.
-  appsInstanceSpark(inst) {
-    const hist = inst && inst.status_history;
-    if (!Array.isArray(hist) || hist.length < 2) {
-      return null;
-    }
-    const cached = _appsSparkCache.get(hist);
-    if (cached) {
-      return cached;
-    }
-    const width = 48;
-    const top = 1;
-    const bottom = 11;
-    const n = hist.length;
-    const stepX = width / (n - 1);
-    const coords = [];
-    let upCount = 0;
-    for (let i = 0; i < n; i++) {
-      const up = !!(hist[i] && hist[i].up);
-      if (up) {
-        upCount++;
-      }
-      coords.push((i * stepX).toFixed(1) + ',' + (up ? top : bottom));
-    }
-    const out = {
-      points: coords.join(' '),
-      pct: Math.round((upCount / n) * 100),
-      n: n,
-      allUp: upCount === n,
-    };
-    _appsSparkCache.set(hist, out);
-    return out;
   },
 
   // Host-drawer chip-strip tooltip: "<name> — <status> (<rtt>ms)". The
@@ -273,47 +224,6 @@ export default {
       || /^\/healthz?\/(?:live|ready|started)$/.test(p);
   },
 
-  // ---- Apps-view per-app host-list cap (Show all / Show less) --------
-  // An app pinned to many hosts would make its Apps-view card grow very
-  // tall and break the grid's uniform rows. Cap the rendered instance
-  // list at APPS_INSTANCES_COLLAPSED_LIMIT until the operator expands it.
-  _appsInstancesLimit() {
-    // Cap visible per-host instances at 3 before the "Show all (N)"
-    // toggle. A card pinned to many hosts (e.g. node_exporter on 50+
-    // boxes) would otherwise grow tall + break the Apps grid's
-    // uniform row heights. Was 6, then 4, now 3 per operator-flagged
-    // "decrease the height of app cards with a lot of hosts, display
-    // only 3 then show more". Operator clicks "Show all (N)" to
-    // expand; per-app expanded state is persisted in
-    // `appsInstancesExpanded[group_id]` so a poll-refresh doesn't
-    // collapse what the operator just opened.
-    return 3;
-  },
-
-  appsVisibleInstances(app) {
-    if (!app) {
-      return [];
-    }
-    // Per-flush WeakMap memo — called TWICE per card (standard chip
-    // list + per-app extras x-for). See _appsVisibleInstancesCache
-    // comment block at top.
-    const expanded = !!(this.appsInstancesExpanded
-      && this.appsInstancesExpanded[app.group_id]);
-    const cached = _appsVisibleInstancesCache.get(app);
-    if (cached && cached.expanded === expanded
-      && cached.src === app.instances) {
-      return cached.result;
-    }
-    const all = Array.isArray(app.instances) ? app.instances : [];
-    const result = expanded ? all : all.slice(0, this._appsInstancesLimit());
-    _appsVisibleInstancesCache.set(app, {expanded, src: app.instances, result});
-    if (!_appsVisibleInstancesFlushScheduled) {
-      _setAppsVisibleInstancesFlushScheduled(true);
-      queueMicrotask(_clearAppsVisibleInstancesFlushCache);
-    }
-    return result;
-  },
-
   // True when at least one per-app extras partial matches the app —
   // gates the per-app-extras `<template x-for>` so non-matching apps
   // skip the iteration entirely (saves N empty wrapper divs per
@@ -398,26 +308,6 @@ export default {
       }
     }
     return false;
-  },
-
-  appsInstancesCollapsible(app) {
-    const all = (app && Array.isArray(app.instances)) ? app.instances : [];
-    return all.length > this._appsInstancesLimit();
-  },
-
-  appsInstancesHiddenCount(app) {
-    const all = (app && Array.isArray(app.instances)) ? app.instances : [];
-    return Math.max(0, all.length - this._appsInstancesLimit());
-  },
-
-  toggleAppsInstances(app) {
-    if (!app || !app.group_id) {
-      return;
-    }
-    if (!this.appsInstancesExpanded) {
-      this.appsInstancesExpanded = {};
-    }
-    this.appsInstancesExpanded[app.group_id] = !this.appsInstancesExpanded[app.group_id];
   },
 
   // Aggregate app-health summary for a host's pinned apps — drives the
@@ -557,34 +447,6 @@ export default {
     return 1;
   },
 
-  // Whether this app's card header should render as a widget-style
-  // accent eyebrow (dot + uppercase + status-accent colour) instead
-  // of the plain bold app name. Registry-driven: a per-app SPA module
-  // (static/js/apps/<slug>.js) opts in via `extender.eyebrowTitle =
-  // true` (APC does, so its telemetry card reads as cohesive with the
-  // weather / moon / pubip widget tiles it sits beside). The first
-  // matching extender wins; absent extenders fall through to false
-  // (the default plain bold heading).
-  // Whether this app's card uses the title-over-logo GRID layout (title on
-  // top of the logo in a left column, the grey description to their right,
-  // ports + UPS-style extras starting at the card's left edge below). This
-  // is now the UNIVERSAL app-card layout -- it applies to EVERY app card, not
-  // just the per-app modules that requested it. Widgets (clock / weather /
-  // moon / public-ip) are a SEPARATE surface (`apps-widget-*`, not
-  // `apps-card`) and are unaffected. Call sites still pass `app`; a future
-  // per-app opt-OUT re-introduces the arg + a branch when we review apps one
-  // by one.
-  appsCardVerticalLayout() {
-    return true;
-  },
-  // Whether the card title renders as the widget-style accent eyebrow (status
-  // dot + uppercase) instead of a plain bold heading. Also UNIVERSAL now --
-  // the operator asked for the APC title style fleet-wide across every app
-  // card. Widgets are unaffected (separate surface).
-  appsCardEyebrowTitle() {
-    return true;
-  },
-
   // Whether a given app TEMPLATE supports an extras panel — drives
   // the visibility of the per-template + per-instance "Show extras"
   // checkboxes in the Admin → Apps editors. Registry-driven via
@@ -644,11 +506,10 @@ export default {
   //      template. null / undefined means "inherit".
   //   2. App-level `app.catalog.show_extras` (true / false) — the
   //      template's default that every uninherited instance follows.
-  //   3. Default `true` — when no override + no template setting,
-  //      extras render. Backward-compatible with the pre-toggle
-  //      behaviour where every extras-capable instance
-  //      unconditionally rendered its panel.
-  appsShowExtras(app, inst, item) {
+  //   3. Neither set: a module that reports a lot (cardSpan >= 2) shows it.
+  // This is about the detail panel in the app's drawer; the card's figures
+  // follow appsShowsFigures().
+  appsShowExtras(app, inst) {
     // Explicit per-instance / per-template flag ALWAYS wins.
     if (inst && typeof inst.show_extras === 'boolean') {
       return inst.show_extras;
@@ -657,38 +518,7 @@ export default {
     if (cat && typeof cat.show_extras === 'boolean') {
       return cat.show_extras;
     }
-    // On the Custom dashboard the size PRESET decides — checked BEFORE the
-    // cardSpan fallback below so a wide-span per-app module (APC / Speedtest)
-    // still honours the operator's chosen footprint. Sizing a card up to
-    // double / x-large WIDTH or tall HEIGHT is an implicit "give me the rich
-    // view" request; a narrow-short card (half / normal width + short height)
-    // HIDES extras so they don't clip the fixed footprint. `item` is only in
-    // scope on the Custom dashboard (the per-app extras partial passes it when
-    // defined); the by-app grid passes nothing and falls through below.
-    const opts = (item && item.opts) || null;
-    if (opts) {
-      if (opts.size === 'double' || opts.size === 'xlarge') {
-        return true;
-      }
-      if (opts.height === 'tall') {
-        return true;
-      }
-      // normal + short (2x1): extras DO render, but the size-gated CSS
-      // hides the sparkline and caps the per-app stat grid to the first
-      // 2 cells so they fit the short footprint in the freed space.
-      if (opts.size === 'normal') {
-        return true;
-      }
-      // half + short (1x1): ports only — no room for any extras.
-      return false;
-    }
-    // No preset in scope (by-app grid): a wide-span per-app module
-    // (cardSpan >= 2, e.g. APC / Speedtest) implicitly wants the rich view.
-    if (this.appsCardSpan(app) >= 2) {
-      return true;
-    }
-    // Default OFF on a compact card — extras are opt-in via the flag.
-    return false;
+    return this.appsCardSpan(app) >= 2;
   },
   // Per-app expanded-card data — generic dispatcher backed by
   // GET /api/services/{host_id}/{service_idx}/app-data. The
@@ -725,53 +555,10 @@ export default {
     return !!(app && this._appsProbingAll && this._appsProbingAll[app.group_id]);
   },
 
-  // True while THIS app is doing the INITIAL fetch of its per-app extra/card
-  // data (any instance still `pending`, no data yet). Drives the card's refresh
-  // pill spin + :disabled on first paint — so even the compact 1x1 size (where
-  // the extras body, and its "Loading…" text, isn't rendered) gets a loading
-  // indicator AND a guard against a refresh-spam mid-load. KICKS the fetch for
-  // apps that actually have an extra-data module (apps_module_slugs) so the
-  // data loads + the indicator shows regardless of size; returns false (no
-  // fetch) for module-less apps so their pill never spins forever.
-  appsCardInitialLoading(app) {
-    if (!app || !Array.isArray(app.instances) || !app.instances.length) {
-      return false;
-    }
-    const slug = String((app.catalog && app.catalog.slug) || '').toLowerCase();
-    if (!slug) {
-      return false;
-    }
-    const mods = (this.me && this.me.client_config
-      && this.me.client_config.apps_module_slugs) || [];
-    if (mods.indexOf(slug) === -1) {
-      return false;  // no per-app /app-data module — nothing to load
-    }
-    let pending = false;
-    for (const inst of app.instances) {
-      if (!inst || inst.host_id == null || inst.service_idx == null) {
-        continue;
-      }
-      // appsAppData triggers loadAppData on cache-miss (idempotent after the
-      // first — the __pending sentinel short-circuits re-fetch), so the data
-      // loads even in compact sizes where the extras partial doesn't render.
-      this.appsAppData(inst);
-      if (this.appsAppDataStatus(inst) === 'pending') {
-        pending = true;
-      }
-    }
-    return pending;
-  },
-
-  // Transient summary line ("4/5 up") shown in the card header right after a
-  // probe-all finishes; '' when none. Keyed by group_id.
-  appsProbeAllSummary(app) {
-    return (app && this._appsProbeAllSummary && this._appsProbeAllSummary[app.group_id]) || '';
-  },
-
   // Probe EVERY instance of this app in one click — bounded fan-out over the
   // per-chip probe endpoint, then ONE apps-list reload so each instance's
   // status dot + rtt updates in place (the inline per-host result). A single
-  // summary toast + a transient header summary line report the rollup.
+  // toast reports the total.
   async probeAllInstances(app) {
     if (!app || !Array.isArray(app.instances) || !app.instances.length) {
       return;
@@ -787,12 +574,11 @@ export default {
     // app.instances in place, so iterating it live could skip/repeat.
     const targets = app.instances
       .filter((i) => i && i.host_id != null && i.service_idx != null)
-      .map((i) => ({host_id: i.host_id, service_idx: i.service_idx}));
+      .map((i) => ({host_id: i.host_id, service_idx: i.service_idx, chip_ref: i.chip_ref}));
     if (!targets.length) {
       return;
     }
     this._appsProbingAll[gid] = true;
-    this._appsProbeAllSummary[gid] = '';
     try {
       const results = await this._fanOutBounded(targets, async (tgt) => {
         const r = await fetch('/api/services/' + encodeURIComponent(tgt.host_id)
@@ -806,8 +592,6 @@ export default {
       }, 4);
       const up = results.filter((x) => x && x.ok && x.alive).length;
       const total = targets.length;
-      this._appsProbeAllSummary[gid] = this.t('apps.probe_all_summary', {up: up, total: total})
-        || (up + '/' + total + ' up');
       // ONE reload so every instance's dot + rtt reflects the fresh probe
       // (the inline per-host result), matching the in-place reconcile
       // discipline (loadAppsList reconciles instances by host_id+service_idx).
@@ -819,7 +603,7 @@ export default {
       // alive/RTT dot, not the app-data that the drawer renders. force=true
       // bypasses the app-data cache so a config/permission change shows
       // immediately instead of waiting out the TTL.
-      if (typeof this.loadAppData === 'function') {
+      if (this.appsExtender(app)) {
         for (const inst of (app.instances || [])) {
           if (inst && inst.host_id != null && inst.service_idx != null) {
             try {

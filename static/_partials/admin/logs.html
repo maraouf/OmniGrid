@@ -250,8 +250,8 @@
       <span class="spin-lg" aria-hidden="true"></span>
       <span x-text="t('loading.section')"></span>
     </div>
-    <div class="overflow-x-auto scrollbar" x-show="logFilesLoaded">
-      <table class="w-full fs-sm">
+    <div class="row-table-box" x-show="logFilesLoaded">
+      <table class="row-table w-full fs-sm">
         <thead class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)]">
         <tr>
           <th class="text-start px-3 py-2" x-text="t('columns.name')"></th>
@@ -267,8 +267,8 @@
             <td class="px-3 py-2 mono fs-xs cursor-pointer"
                 @click="viewLogFile(f.name)"
                 x-text="f.name"></td>
-            <td class="px-3 py-2 mono fs-xs text-[var(--text-dim)]" x-text="fmtBytes(f.size)"></td>
-            <td class="px-3 py-2 mono fs-xs text-[var(--text-dim)]" x-text="fmtDate(f.mtime)"></td>
+            <td :data-label="t('columns.size')" class="px-3 py-2 mono fs-xs text-[var(--text-dim)]" x-text="fmtBytes(f.size)"></td>
+            <td :data-label="t('admin.logs.modified')" class="px-3 py-2 mono fs-xs text-[var(--text-dim)]" x-text="fmtDate(f.mtime)"></td>
             <td class="px-3 py-2 text-end">
               <!-- Action-button row — same pattern as Admin →
                    Users / API tokens / Sessions / Backup /

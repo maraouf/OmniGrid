@@ -1,192 +1,32 @@
-<!-- Info-widget tile for the Custom Apps board. Bound inside
-     `<template x-for="item in sec.items">`, so `item` (kind='widget') and
-     `sec` are in scope, as is `appsCustomEditMode`. Pure-frontend — each
-     widget reads existing SPA state (clock tick, this.weather, this.publicIp,
-     this.hosts rollup); no backend. Drag handle + remove button only appear
-     in edit mode. Per-kind brand accent + decoration icon drive the
-     polished visual identity; see the `.apps-widget-tile--<kind>` rules in
-     style.css for accent token wiring. -->
+<!-- An information widget on a board (clock, weather, …). Needs `item` (kind
+     'widget') in scope. The bodies live in _components/widgets/, one per kind;
+     the size container and the kind's accent are in style.css. -->
 <!--suppress HtmlUnknownAttribute, HtmlUnknownTag -->
-<!--
-  IMPORTANT — the entire partial body MUST be wrapped in ONE root
-  element. This file is included inside an outer
-  `<template x-if="item.kind === 'widget'">` in index.html, and
-  Alpine's `<template x-if>` requires EXACTLY ONE top-level child;
-  rendering MULTIPLE siblings inside it is undefined behaviour
-  (in practice Alpine renders only the FIRST, silently dropping
-  the others). Pre-fix this file had two top-level siblings
-  (edit-mode `<template x-if="appsCustomEditMode">` + locked-mode
-  `<div x-show="!appsCustomEditMode">`), so when the operator was
-  in the normal LOCKED Apps view, Alpine kept the edit-mode
-  template (which is empty when editMode is false) and DROPPED
-  the rich-widget body entirely — operator-flagged "in apps, all
-  widgets like clock and weather are not displayed". The wrapping
-  `<div class="apps-widget-tile-root">` below gives the outer
-  x-if its required single child; both edit + locked modes live
-  INSIDE this wrapper as siblings that x-show / x-if each other
-  off the editMode flag.
--->
-<div class="apps-widget-tile-root">
-  <!-- EDIT-MODE compact tile — small, static, drag-handle shape
-       matching the app-tile pattern in index.html so the operator's
-       drag-and-drop UI reads as a consistent grid of tiles regardless
-       of kind. NO live data render in this mode (would distract from
-       the drag/drop affordance + waste re-render cycles). Remove
-       button is the only action; the trash svg matches the app-tile
-       edit-mode chrome. -->
-  <template x-if="appsCustomEditMode">
-    <!-- `<article>` (a tile is article-like) — keyboard-focusable via
-         tabindex with an aria-label describing the drag affordance.
-         We do NOT set `role="button"` — `button` isn't a valid ARIA
-         role for `<article>` and the tile contains its own interactive
-         descendant (the remove button) which a button role forbids.
-         Same canonical pattern as `apps-card.html` for clickable
-         cards. -->
-    <article class="apps-tile apps-tile--widget"
-             draggable="true"
-             @dragstart.stop="appsItemDragStart($event, item.uid)"
-             @dragover.prevent @drop.stop="appsTileDrop(sec.id, item.uid)"
-             tabindex="0"
-             :aria-label="t('apps.custom.widget_drag_aria', {kind: appsWidgetLabel(item.widget)}) || ('Drag ' + appsWidgetLabel(item.widget) + ' widget')">
-      <svg width="32" height="32" aria-hidden="true" fill="none" stroke="currentColor"
-           stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"
-           class="apps-tile-icon">
+<div class="apps-widget-tile panel" :class="'apps-widget-tile--' + item.widget">
+  <div class="apps-widget-tile-head">
+    <h3 class="apps-widget-tile-title">
+      <svg width="13" height="13" aria-hidden="true">
         <use :href="'/img/ui-sprite.svg?v=__APP_VERSION__#' + appsWidgetDecorationIcon(item)"/>
       </svg>
-      <span class="apps-tile-name truncate" x-text="appsWidgetLabel(item.widget)"></span>
-      <button type="button"
-              class="apps-card-action-pill apps-card-action-pill--danger whitespace-nowrap"
-              @click.stop="removeAppsItem(sec.id, item.uid)"
-              :aria-label="t('apps.custom.remove_tile') || 'Remove tile'"
-              :title="t('apps.custom.remove_tile') || 'Remove tile'">
-        <svg width="11" height="11" aria-hidden="true">
-          <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-trash-2"/>
-        </svg>
-      </button>
-    </article>
-  </template>
-
-  <!-- LOCKED-MODE rich tile — live data render. The full widget body
-       below was historically the only render mode; gating it on
-       `!appsCustomEditMode` keeps every existing helper / binding
-       intact for the locked view while edit mode uses the compact
-       shape above. -->
-  <div x-show="!appsCustomEditMode"
-       class="apps-widget-tile" :class="'apps-widget-tile--' + item.widget"
-       :draggable="appsCustomEditMode ? 'true' : 'false'"
-       @dragstart="appsCustomEditMode ? appsItemDragStart($event, item.uid) : null"
-       @dragover.prevent
-       @drop.stop="appsCustomEditMode ? appsTileDrop(sec.id, item.uid) : null">
-
-    <!-- Background-icon decoration — large faded brand icon in the
-         top-right corner. Pure visual; pointer-events disabled so it
-         doesn't interfere with the remove-tile button below. Each kind
-         gets a distinct icon resolved via `appsWidgetDecorationIcon(item)`.
-         NOTE: previously used `<template x-if="...">` per-kind inside
-         this `<svg>`, which broke at runtime because the HTML parser
-         puts `<template>` inside `<svg>` in the SVG namespace where
-         the cloneable `.content` property doesn't exist — Alpine threw
-         "Cannot read properties of undefined (reading 'cloneNode')"
-         on every render. Driving a single `<use>` from a helper avoids
-         the SVG-namespace pitfall entirely. -->
-    <svg class="apps-widget-tile-decoration" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-      <use :href="'/img/ui-sprite.svg?v=__APP_VERSION__#' + appsWidgetDecorationIcon(item)"/>
-    </svg>
-
-    <div class="apps-widget-tile-head">
-    <span class="apps-widget-tile-title">
-      <span class="apps-widget-tile-title-dot" aria-hidden="true"></span>
-      <span x-text="appsWidgetLabel(item.widget)"></span>
-    </span>
-      <div class="apps-widget-tile-actions">
-        <!-- Settings (gear) pill — parity with the app cards, which
-             carry the gear as the first pill in their status-pill
-             stack. Widgets get the same icon-only `apps-card-action-pill`
-             gear here (the floating corner gear is suppressed for
-             widgets in index.html) so the card-settings affordance is
-             consistent across apps + widgets. Flips to the shared
-             apps-card-settings back face. Hidden in edit mode — the
-             remove button takes priority then. -->
-        <button type="button"
-                x-show="!appsCustomEditMode"
-                class="apps-card-action-pill whitespace-nowrap"
-                @click.stop="toggleAppsCardFlipped(item.uid)"
-                :aria-pressed="appsCardIsFlipped(item.uid) ? 'true' : 'false'"
-                :title="t('apps.custom.gear_title') || 'Card settings'"
-                :aria-label="t('apps.custom.gear_aria') || 'Card settings'">
-          <svg width="11" height="11" aria-hidden="true">
-            <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-settings"/>
-          </svg>
-        </button>
-        <!-- Manual refresh button — only for widgets whose data
-             comes from a backend fetch (weather / moon / public_ip).
-             Clock + system_stats are client-side derivations so
-             refreshing them would be a no-op (hidden via
-             widgetSupportsRefresh gate). Spinner gates on the
-             per-kind in-flight flag so the icon rotates while
-             the fetch is mid-flight. Hidden in edit mode — the
-             trash button takes priority then. -->
-        <!-- Refresh button — converted from the icon-only
-             `user-action-btn` chrome to the `apps-card-action-pill`
-             shape (rounded grey pill with icon + REFRESH label) so
-             the widgets visually match the regular app cards
-             (opnsense / etc.) sitting on the same Apps grid row.
-             Operator-flagged: "make these widgets have the same
-             pill for refresh like other apps". Same i18n key the
-             Apps app-card refresh pill uses (`apps.probe_all_label`
-             = "Refresh") so a future locale flip both surfaces
-             consistently. -->
-        <button type="button"
-                x-show="!appsCustomEditMode && widgetSupportsRefresh(item.widget) && widgetHasData(item.widget)"
-                class="apps-card-action-pill whitespace-nowrap"
-                :disabled="(appsWidgetRefreshing && appsWidgetRefreshing[item.widget]) === true"
-                @click.stop="refreshWidget(item.widget)"
-                :aria-label="t('apps.custom.widget_refresh_aria', {kind: appsWidgetLabel(item.widget)}) || ('Refresh ' + appsWidgetLabel(item.widget) + ' data')"
-                :title="t('apps.custom.widget_refresh_title') || 'Refresh now'">
-          <svg width="11" height="11"
-               :class="(appsWidgetRefreshing && appsWidgetRefreshing[item.widget]) ? 'spin-md' : ''"
-               aria-hidden="true">
-            <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-cw"/>
-          </svg>
-        </button>
-        <button type="button" x-show="appsCustomEditMode"
-                class="apps-card-action-pill apps-card-action-pill--danger whitespace-nowrap"
-                @click.stop="removeAppsItem(sec.id, item.uid)"
-                :aria-label="t('apps.custom.remove_tile') || 'Remove tile'"
-                :title="t('apps.custom.remove_tile') || 'Remove tile'">
-          <svg width="11" height="11" aria-hidden="true">
-            <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-trash-2"/>
-          </svg>
-        </button>
-      </div>
-    </div>
-
-    <div class="apps-widget-tile-body">
-
-      <!-- Per-widget bodies — one partial per kind under
-           _components/widgets/, aggregated by _all_widgets.html. Each
-           self-gates via `<template x-if="item.widget === '<kind>'">`. -->
-      <!-- INCLUDE: _components/widgets/_all_widgets.html -->
-    </div>
-
-    <!-- Freshness footer — operator-visible "last refreshed" stamp so
-         users can tell how fresh the data is at a glance. Only rendered
-         for widget kinds whose data comes from a backend fetch AND
-         actually have data to timestamp; client-side widgets (clock /
-         system_stats) skip cleanly via widgetSupportsRefresh, while
-         admin-disabled / empty-data widgets skip via widgetHasData
-         (showing "Updated Xm ago" when the empty-state message says
-         "Weather service is disabled" reads as contradictory chrome).
-         Small + muted so it doesn't compete with the hero content but
-         stays discoverable. Self-tick via the existing hostHistoryNow
-         1s ticker so the "Updated 2s ago" label counts up live. -->
-    <div class="apps-widget-tile-freshness"
-         x-show="widgetSupportsRefresh(item.widget) && widgetHasData(item.widget) && widgetFreshnessLabel(item.widget)">
-      <svg width="9" height="9" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-clock"/>
+      <span class="truncate" x-text="appsWidgetLabel(item.widget)"></span>
+    </h3>
+    <button type="button" class="apptile-action"
+            x-show="widgetSupportsRefresh(item.widget) && widgetHasData(item.widget)"
+            :disabled="(appsWidgetRefreshing && appsWidgetRefreshing[item.widget]) === true"
+            @click.stop="refreshWidget(item.widget)"
+            :title="widgetFreshnessLabel(item.widget) || t('apps.custom.widget_refresh_title')"
+            :aria-label="t('apps.custom.widget_refresh_aria', { kind: appsWidgetLabel(item.widget) })">
+      <svg width="13" height="13" :class="(appsWidgetRefreshing && appsWidgetRefreshing[item.widget]) ? 'spin-md' : ''" aria-hidden="true">
+        <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-cw"/>
       </svg>
-      <span x-text="widgetFreshnessLabel(item.widget)"></span>
-    </div>
-  </div><!-- /.apps-widget-tile (locked-mode) -->
-</div><!-- /.apps-widget-tile-root — single root for the outer x-if -->
-
+    </button>
+  </div>
+  <div class="apps-widget-tile-body">
+    <!-- One partial per kind; each shows itself only for its own. -->
+    <!-- INCLUDE: _components/widgets/_all_widgets.html -->
+  </div>
+  <div class="apps-widget-tile-freshness"
+       x-show="widgetSupportsRefresh(item.widget) && widgetHasData(item.widget) && widgetFreshnessLabel(item.widget)">
+    <span x-text="widgetFreshnessLabel(item.widget)"></span>
+  </div>
+</div>

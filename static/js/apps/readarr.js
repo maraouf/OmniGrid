@@ -121,8 +121,12 @@ function readarrTrendPath(arr) {
 export const extender = {
   slugs: ['readarr'],
   requiresApiKey: true,
-  eyebrowTitle: true,
-  verticalLayout: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.readarrData(inst);
+    return g.servarrGlance(c, d, 'readarr', {label: 'authors', value: d && d.authors_total},
+      [{label: 'this_week', value: d && d.releases_this_week}]);
+  },
   cardSpan(app) {
     return isReadarrApp(app) ? 2 : 1;
   },

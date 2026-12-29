@@ -292,6 +292,13 @@ export default {
     return p || b || '';
   },
 
+  // The device of a sign-in, for Admin → Sessions. What is no browser (a script)
+  // is shown as it named itself.
+  sessionDevice(s) {
+    const known = s.device && s.device.browser !== 'Other';
+    return (known && this._tabActivityDeviceLabel(s.device)) || s.user_agent || '—';
+  },
+
   // "Reproduce here" handoff — pull the other tab's filter + drawer
   // state into the CURRENT tab. Operator clicks a row in the
   // tab-activity popover when they want to mirror state from

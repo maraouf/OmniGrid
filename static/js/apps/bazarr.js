@@ -127,8 +127,32 @@ function bazarrTrendPath(arr) {
 export const extender = {
   slugs: ['bazarr'],
   requiresApiKey: true,
-  eyebrowTitle: true,
-  verticalLayout: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.bazarrData(inst);
+    if (!d) {
+      return null;
+    }
+    const t = (k, v) => c.t('apps.bazarr.' + k, v);
+    const trend = d.trend || {};
+    const throttled = Array.isArray(d.throttled_providers) ? d.throttled_providers : [];
+    return {
+      value: g.count(d.episodes_missing),
+      label: t('episodes_missing'),
+      stats: [
+        {label: t('movies_missing'), value: g.count(d.movies_missing)},
+        {label: c.t('apps.glance.this_week'), value: g.count(d.downloaded_this_week)},
+        {label: t('health_issues'), value: g.count(d.health_issues), tone: g.above(d.health_issues, 0, 'warning')},
+      ],
+      list: {
+        title: t('missing_by_language'),
+        rows: (d.lang_breakdown || []).map((l) => ({label: l.label, value: g.count(l.count)})),
+      },
+      series: trend.series_backlog,
+      caption: t('backlog_trend', {days: trend.days}),
+      note: throttled.length ? {text: t('throttled_label') + ': ' + throttled.join(', '), tone: 'warning'} : null,
+    };
+  },
   cardSpan(app) {
     return isBazarrApp(app) ? 2 : 1;
   },

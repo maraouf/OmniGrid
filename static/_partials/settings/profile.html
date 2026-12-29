@@ -205,6 +205,14 @@
         </p>
       </div>
 
+      <div x-show="headerWeatherEnabled">
+        <label class="flex items-center gap-2 fs-sm">
+          <input type="checkbox" x-model="weatherFollowDevice">
+          <span x-text="t('topbar_widgets.follow_device')"></span>
+        </label>
+        <p class="fs-2xs text-[var(--text-faint)] mt-1" x-text="t('topbar_widgets.follow_device_hint')"></p>
+      </div>
+
       <!-- Weather widget toggle hidden entirely when the admin
            hasn't configured Open-Meteo upstream — there's no
            endpoint to call, so the feature isn't available

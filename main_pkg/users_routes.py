@@ -810,9 +810,13 @@ async def api_admin_totp_force(
 
 @app.get("/api/sessions")
 async def api_list_sessions(_admin: AdminUser):
-    """Return every active session across every user (admin-only)."""
+    """Return every active session across every user (admin-only).
+
+    ``device`` names the browser and system out of ``user_agent``."""
+    from main_pkg.scan_routes import _parse_tab_activity_device
     with db_conn() as c:
-        return {"sessions": auth.list_sessions(c)}
+        sessions = auth.list_sessions(c)
+    return {"sessions": [{**s, "device": _parse_tab_activity_device(s.get("user_agent") or "")} for s in sessions]}
 
 
 @app.delete("/api/sessions/{token_id}")

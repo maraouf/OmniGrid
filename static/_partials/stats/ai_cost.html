@@ -161,8 +161,8 @@
       <div>
         <h4 class="font-semibold fs-sm mb-2" x-text="t('stats.ai_cost.tokens.title')"></h4>
         <p class="fs-xs text-[var(--text-faint)] mb-2" x-text="t('stats.ai_cost.tokens.hint')"></p>
-        <div class="overflow-x-auto scrollbar">
-          <table class="w-full fs-sm">
+        <div class="row-table-box">
+          <table class="row-table w-full fs-sm">
             <thead class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)]">
             <tr>
               <th class="text-start px-4 py-2" x-text="t('stats.ai_cost.tokens.col_provider')"></th>
@@ -180,10 +180,10 @@
                                 :style="providerChipStyle(row.provider)"
                                 x-text="tOr('settings.host_stats.source_' + row.provider, row.provider)"></span>
                 </td>
-                <td class="px-4 py-2 mono fs-xs text-[var(--text-dim)]" x-text="row.model"></td>
-                <td class="px-4 py-2 mono text-end font-semibold" x-text="Number(row.tokens || 0).toLocaleString()"></td>
-                <td class="px-4 py-2 mono text-end" x-text="'$' + (Number(row.cost_usd || 0)).toFixed(4)"></td>
-                <td class="px-4 py-2 mono text-end" x-text="Number(row.jobs || 0).toLocaleString()"></td>
+                <td :data-label="t('stats.ai_cost.tokens.col_model')" class="px-4 py-2 mono fs-xs text-[var(--text-dim)]" x-text="row.model"></td>
+                <td :data-label="t('stats.ai_cost.tokens.col_tokens')" class="px-4 py-2 mono text-end font-semibold" x-text="Number(row.tokens || 0).toLocaleString()"></td>
+                <td :data-label="t('stats.ai_cost.tokens.col_cost')" class="px-4 py-2 mono text-end" x-text="'$' + (Number(row.cost_usd || 0)).toFixed(4)"></td>
+                <td :data-label="t('stats.ai_cost.tokens.col_jobs')" class="px-4 py-2 mono text-end" x-text="Number(row.jobs || 0).toLocaleString()"></td>
               </tr>
             </template>
             <tr x-show="!(statsAiCost.tokens_by_provider_model || []).length">
@@ -265,8 +265,8 @@
              operator-flagged convention. The chart above shows
              the trajectory; the table gives the exact values. -->
         <div x-show="(statsAiCost.avg_response_time_trend || []).length"
-             class="overflow-x-auto scrollbar">
-          <table class="w-full fs-sm">
+             class="row-table-box">
+          <table class="row-table-fit w-full fs-sm">
             <thead class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)]">
             <tr>
               <th class="text-start px-4 py-2"
@@ -303,8 +303,8 @@
         <h4 class="font-semibold fs-sm mb-2"
             x-text="t('stats.ai_cost.top_expensive.title_range', { range: (statsAiCost.range || statsAiCostRange || '30d') })"></h4>
         <p class="fs-xs text-[var(--text-faint)] mb-2" x-text="t('stats.ai_cost.top_expensive.hint')"></p>
-        <div class="overflow-x-auto scrollbar">
-          <table class="w-full fs-sm">
+        <div class="row-table-box">
+          <table class="row-table w-full fs-sm">
             <thead class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)]">
             <tr>
               <th class="text-start px-4 py-2" x-text="t('stats.ai_cost.top_expensive.col_when')"></th>
@@ -320,16 +320,16 @@
             <template x-for="row in (statsAiCost.top_expensive || [])" :key="row.id">
               <tr class="border-t border-[var(--border)]">
                 <td class="px-4 py-2 mono fs-xs" x-text="fmtDate(row.ts)"></td>
-                <td class="px-4 py-2 fs-xs">
+                <td :data-label="t('stats.ai_cost.top_expensive.col_provider')" class="px-4 py-2 fs-xs">
                           <span class="chip pill-custom fs-3xs"
                                 :style="providerChipStyle(row.provider)"
                                 x-text="tOr('settings.host_stats.source_' + row.provider, row.provider)"></span>
                 </td>
-                <td class="px-4 py-2 mono fs-xs text-[var(--text-dim)]" x-text="row.model"></td>
-                <td class="px-4 py-2 fs-xs text-[var(--text-dim)]" x-text="tOr('stats.ai_cost.kind_' + row.kind, row.kind)"></td>
-                <td class="px-4 py-2 mono text-end" x-text="Number(row.total_tokens || 0).toLocaleString()"></td>
-                <td class="px-4 py-2 mono text-end font-semibold" x-text="'$' + (Number(row.cost_usd || 0)).toFixed(4)"></td>
-                <td class="px-4 py-2 mono text-end" x-text="row.response_time_ms ? (row.response_time_ms.toLocaleString() + ' ms') : '—'"></td>
+                <td :data-label="t('stats.ai_cost.top_expensive.col_model')" class="px-4 py-2 mono fs-xs text-[var(--text-dim)]" x-text="row.model"></td>
+                <td :data-label="t('stats.ai_cost.top_expensive.col_kind')" class="px-4 py-2 fs-xs text-[var(--text-dim)]" x-text="tOr('stats.ai_cost.kind_' + row.kind, row.kind)"></td>
+                <td :data-label="t('stats.ai_cost.top_expensive.col_tokens')" class="px-4 py-2 mono text-end" x-text="Number(row.total_tokens || 0).toLocaleString()"></td>
+                <td :data-label="t('stats.ai_cost.top_expensive.col_cost')" class="px-4 py-2 mono text-end font-semibold" x-text="'$' + (Number(row.cost_usd || 0)).toFixed(4)"></td>
+                <td :data-label="t('stats.ai_cost.top_expensive.col_rt')" class="px-4 py-2 mono text-end" x-text="row.response_time_ms ? (row.response_time_ms.toLocaleString() + ' ms') : '—'"></td>
               </tr>
             </template>
             <tr x-show="!(statsAiCost.top_expensive || []).length">

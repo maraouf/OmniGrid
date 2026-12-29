@@ -864,9 +864,19 @@ async def _build_telegram_ai_context(username: Optional[str] = None) -> dict:
         # are the actionable ones.
         order = {"down": 0, "unknown": 1, "paused": 2,
                  "up": 3, "unconfigured": 4, "loading": 5}
+        # Within a status the fullest first: what the cap leaves out is then the
+        # host with the most room, not the one late in the list.
+        def _full(r: dict) -> float:
+            return max(float(r.get("disk_percent") or 0), float(r.get("mem_percent") or 0))
         api_hosts_sorted = sorted(
-            api_hosts, key=lambda r: order.get((r.get("status") or "unknown").lower(), 9),
+            api_hosts, key=lambda r: (order.get((r.get("status") or "unknown").lower(), 9), -_full(r)),
         )
+        ctx["hosts_highest"] = {
+            name: [{"id": r.get("id"), "pct": round(float(r[key]), 1)} for r in sorted(
+                (r for r in api_hosts if r.get("status") == "up" and float(r.get(key) or 0) > 0),
+                key=lambda r: -float(r[key]))[:5]]
+            for name, key in (("disk", "disk_percent"), ("memory", "mem_percent"), ("cpu", "cpu_percent"))
+        }
 
         # Shape rows for the AI — strip the dozens of fields
         # `api_hosts_list` returns down to the ones the AI actually
@@ -884,6 +894,8 @@ async def _build_telegram_ai_context(username: Optional[str] = None) -> dict:
                 "mem_pct": r.get("mem_percent"),
                 "disk_pct": r.get("disk_percent"),
                 "uptime_s": r.get("uptime_s"),
+                "no_answer_for_s": r.get("no_answer_for_s") or None,
+                "no_answer_at_least": r.get("no_answer_capped") or None,
                 "host_hostname": r.get("host_hostname"),
                 "platform": r.get("host_platform"),
                 "kernel": r.get("host_kernel"),

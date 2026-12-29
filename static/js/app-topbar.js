@@ -36,7 +36,14 @@ export default {
   // fast-path cache. Routes through the same headerPrefs save flow
   // as the rest of the topbar weather widget — no separate Save.
   headerWeatherUnit: (typeof localStorage !== 'undefined' ? ((localStorage.getItem('headerWeatherUnit') || 'c').toLowerCase() === 'f' ? 'f' : 'c') : 'c'),
+  // Weather for where this device is, instead of the saved place. The choice
+  // follows the user; the position found stays in this browser.
+  weatherFollowDevice: (typeof localStorage !== 'undefined' && localStorage.getItem('weatherFollowDevice') === 'true'),
+  weatherLocationRefused: false,
+  _weatherAsk: 0,
   currentClock: '',
+  currentClockZone: '',
+  currentClockZoneTitle: '',
   weather: null,
   // Public IP + ISP lookup cache for AI palette context.
   // `publicIp.enabled` is the backend's `public_ip_enabled`
@@ -462,6 +469,18 @@ export default {
     // axes. Falls back to `HH:mm` when the user's pref had no time
     // component at all so the clock never goes blank.
     this.currentClock = this._applyDateTimeFormat(now, this._userTimeOnlyFormat());
+    const zone = this._deviceZone(now);
+    this.currentClockZone = [zone.city, zone.short].filter(Boolean).join(' · ');
+    this.currentClockZoneTitle = zone.name;
+  },
+  // The time zone the clock runs in, which is this device's: its city, its
+  // short name (EST, GMT+2) and its full name (America/New_York).
+  _deviceZone(now) {
+    const name = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    const parts = new Intl.DateTimeFormat('en-US', {timeZoneName: 'short'}).formatToParts(now);
+    const short = (parts.find((p) => p.type === 'timeZoneName') || {}).value || '';
+    const city = name.includes('/') && !name.startsWith('Etc/') ? name.split('/').pop().replace(/_/g, ' ') : '';
+    return {name, city, short};
   },
   startHeaderClock() {
     if (this._clockTimer) {
@@ -472,19 +491,63 @@ export default {
     // hammering the render loop.
     this._clockTimer = setInterval(() => this.tickHeaderClock(), 10000);
   },
+  // Where this device is, or null when the browser won't say. Two decimals (about
+  // a kilometre) are all the weather needs, so no more than that is kept or sent.
+  // The last position stands in for a failed try only while the time zone is the
+  // same: after a journey it would be the wrong city.
+  async _devicePlace() {
+    const zone = this._deviceZone(new Date());
+    const found = await new Promise((resolve) => {
+      if (!navigator.geolocation) {
+        resolve({error: true});
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        (pos) => resolve({lat: pos.coords.latitude, lon: pos.coords.longitude}),
+        (e) => resolve({error: true, refused: e && e.code === 1}),
+        {maximumAge: 600000, timeout: 10000},
+      );
+    });
+    this.weatherLocationRefused = !!found.refused;
+    try {
+      if (!found.error) {
+        const place = {lat: Number(found.lat.toFixed(2)), lon: Number(found.lon.toFixed(2)), zone: zone.name};
+        localStorage.setItem('weatherDevicePlace', JSON.stringify(place));
+        return {...place, label: '', city: zone.city};
+      }
+      const last = JSON.parse(localStorage.getItem('weatherDevicePlace') || 'null');
+      if (last && !found.refused && last.zone === zone.name) {
+        return {...last, label: '', city: zone.city};
+      }
+    } catch (_) {
+    }
+    return null;
+  },
+  // The device's place when that was chosen and is known, else the saved one.
+  async _weatherPlace() {
+    const here = this.weatherFollowDevice ? await this._devicePlace() : null;
+    if (here) {
+      return here;
+    }
+    return this.userLat == null || this.userLon == null ? null
+      : {lat: this.userLat, lon: this.userLon, label: this.userLabel || '', city: ''};
+  },
+  weatherPlaceKnown() {
+    return !!this.weatherFollowDevice || !!(this.userLat && this.userLon);
+  },
   async loadHeaderWeather(force = false) {
-    if (!this.headerWeatherEnabled
-      || this.userLat == null
-      || this.userLon == null) {
+    const ask = ++this._weatherAsk;
+    const at = this.headerWeatherEnabled ? await this._weatherPlace() : null;
+    // The place was changed while the browser was looking for the old one.
+    if (ask !== this._weatherAsk) {
+      return;
+    }
+    if (!at) {
       this.weather = null;
       return;
     }
     try {
-      const p = new URLSearchParams({
-        lat: String(this.userLat),
-        lon: String(this.userLon),
-        label: this.userLabel || '',
-      });
+      const p = new URLSearchParams({lat: String(at.lat), lon: String(at.lon), label: at.label});
       // Explicit Refresh bypasses the backend per-coord TTL cache so the
       // operator gets current data on demand. NOT done by zeroing the
       // freshness stamp (the old approach) — that blanked the "Updated
@@ -494,11 +557,14 @@ export default {
         p.set('force', '1');
       }
       const r = await fetch('/api/weather?' + p.toString());
+      const fresh = r.ok ? await r.json() : null;
+      if (ask !== this._weatherAsk) {
+        return;
+      }
       if (!r.ok) {
         this._markWeatherStale();
         return;
       }
-      const fresh = await r.json();
       // The backend can return a configured + in-body-error / null-temp
       // body (e.g. a WeatherAPI quota / key error surfaced in-body) — that
       // is NOT a usable reading. KEEP the last-known-good this.weather
@@ -509,6 +575,8 @@ export default {
         this._markWeatherStale(fresh && fresh.error);
         return;
       }
+      // Not every weather service names the place it was asked about.
+      fresh.label = fresh.label || at.city;
       // In-place reconcile instead of `this.weather = fresh`: replacing
       // the object reference makes Alpine tear down + rebuild the whole
       // widget subtree (the "updated section" visibly removed + re-added

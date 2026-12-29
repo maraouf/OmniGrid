@@ -185,16 +185,15 @@
       <span class="spin-lg" aria-hidden="true"></span>
       <span x-text="t('loading.section')"></span>
     </div>
-    <div class="overflow-x-auto scrollbar" x-show="schedulesLoaded">
-      <table class="w-full fs-sm">
+    <div class="row-table-box" x-show="schedulesLoaded">
+      <table class="row-table w-full fs-sm">
         <thead class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)]">
         <tr>
-          <th class="text-start px-4 py-2" :aria-sort="_sortAria('name', schedulesSort.col, schedulesSort.dir)">
+          <th class="text-start px-4 py-2" :aria-sort="_sortAria(schedulesSort.col === 'kind' ? 'kind' : 'name', schedulesSort.col, schedulesSort.dir)">
             <button type="button" @click="_sortToggle(schedulesSort, 'name')" class="hover:text-[var(--text)]">
               <span x-text="t('columns.name')"></span><span x-text="_sortIndicator('name', schedulesSort.col, schedulesSort.dir)"></span>
             </button>
-          </th>
-          <th class="text-start px-4 py-2" :aria-sort="_sortAria('kind', schedulesSort.col, schedulesSort.dir)">
+            <span aria-hidden="true">·</span>
             <button type="button" @click="_sortToggle(schedulesSort, 'kind')" class="hover:text-[var(--text)]">
               <span x-text="t('admin.schedules.cols.kind')"></span><span x-text="_sortIndicator('kind', schedulesSort.col, schedulesSort.dir)"></span>
             </button>
@@ -205,12 +204,11 @@
               <span x-text="t('admin.schedules.cols.enabled')"></span><span x-text="_sortIndicator('enabled', schedulesSort.col, schedulesSort.dir)"></span>
             </button>
           </th>
-          <th class="text-start px-4 py-2" :aria-sort="_sortAria('last_run_at', schedulesSort.col, schedulesSort.dir)">
+          <th class="text-start px-4 py-2" :aria-sort="_sortAria(schedulesSort.col === 'last_duration' ? 'last_duration' : 'last_run_at', schedulesSort.col, schedulesSort.dir)">
             <button type="button" @click="_sortToggle(schedulesSort, 'last_run_at')" class="hover:text-[var(--text)]">
               <span x-text="t('admin.schedules.cols.last_execution')"></span><span x-text="_sortIndicator('last_run_at', schedulesSort.col, schedulesSort.dir)"></span>
             </button>
-          </th>
-          <th class="text-start px-4 py-2" :aria-sort="_sortAria('last_duration', schedulesSort.col, schedulesSort.dir)">
+            <span aria-hidden="true">·</span>
             <button type="button" @click="_sortToggle(schedulesSort, 'last_duration')" class="hover:text-[var(--text)]">
               <span x-text="t('admin.schedules.cols.last_duration')"></span><span x-text="_sortIndicator('last_duration', schedulesSort.col, schedulesSort.dir)"></span>
             </button>
@@ -231,29 +229,33 @@
         <tbody>
         <template x-for="s in sortedSchedules()" :key="s.id">
           <tr class="border-t border-[var(--border)]">
-            <td class="px-4 py-2 font-medium" x-text="s.name"></td>
-            <td class="px-4 py-2 mono fs-xs text-[var(--text-dim)]"
-                x-text="t('admin.schedules.kinds.' + s.kind) || s.kind"></td>
-            <td class="px-4 py-2 mono fs-xs text-[var(--text-dim)]"
-                x-text="cadenceLabel(s)"></td>
+            <!-- What it does under its name, and how long it took under when it
+                 ran: as columns of their own each wrapped to a few letters. -->
             <td class="px-4 py-2">
+              <div class="font-medium" x-text="s.name"></div>
+              <div class="fs-xs text-[var(--text-dim)]" x-text="t('admin.schedules.kinds.' + s.kind) || s.kind"></div>
+            </td>
+            <td :data-label="t('admin.schedules.cols.interval')" class="px-4 py-2 fs-xs text-[var(--text-dim)] whitespace-nowrap"
+                x-text="cadenceLabel(s)"></td>
+            <td :data-label="t('admin.schedules.cols.enabled')" class="px-4 py-2">
               <button type="button" @click="toggleScheduleEnabled(s)"
                       class="btn btn-soft fs-xs"
                       :title="s.enabled ? t('admin.schedules.disable_title') : t('admin.schedules.enable_title')"
                       x-text="s.enabled ? t('admin.schedules.on') : t('admin.schedules.off')"></button>
             </td>
-            <td class="px-4 py-2 mono fs-xs text-[var(--text-dim)]"
-                x-text="s.last_run_at ? humanRelTime(s.last_run_at) : '—'"
-                :title="s.last_run_at ? fmtDate(s.last_run_at) : ''"></td>
-            <td class="px-4 py-2 mono fs-xs text-[var(--text-dim)]"
-                x-text="s.last_duration != null ? fmtDuration(s.last_duration) : '—'"></td>
-            <td class="px-4 py-2">
+            <td :data-label="t('admin.schedules.cols.last_execution')" class="px-4 py-2 fs-xs text-[var(--text-dim)] whitespace-nowrap"
+                :title="s.last_run_at ? fmtDate(s.last_run_at) : ''">
+              <div x-text="s.last_run_at ? humanRelTime(s.last_run_at) : '—'"></div>
+              <div x-show="s.last_run_at && s.last_duration != null" class="text-[var(--text-faint)]"
+                   x-text="t('admin.schedules.took', { duration: fmtDuration(s.last_duration) })"></div>
+            </td>
+            <td :data-label="t('admin.schedules.cols.last_status')" class="px-4 py-2">
                       <span x-show="s.last_status"
                             :class="scheduleStatusClass(s.last_status)"
                             x-text="tOr('history.status_' + s.last_status, s.last_status)"></span>
               <span x-show="!s.last_status" class="text-[var(--text-faint)] fs-xs">—</span>
             </td>
-            <td class="px-4 py-2 mono fs-xs text-[var(--text-dim)]"
+            <td :data-label="t('admin.schedules.cols.next_execution')" class="px-4 py-2 fs-xs text-[var(--text-dim)] whitespace-nowrap"
                 x-text="s.enabled ? humanNextRun(s.next_run_at) : t('admin.schedules.paused')"
                 :title="s.enabled ? fmtDate(s.next_run_at) : ''"></td>
             <td class="px-4 py-2 text-end">
@@ -297,7 +299,7 @@
           </tr>
         </template>
         <tr x-show="schedules.length===0">
-          <td colspan="9" class="text-center py-8 text-[var(--text-faint)]"
+          <td colspan="7" class="text-center py-8 text-[var(--text-faint)]"
               x-text="t('admin.schedules.empty')"></td>
         </tr>
         </tbody>
@@ -339,8 +341,8 @@
         </div>
       </div>
     </div>
-    <div class="overflow-x-auto scrollbar">
-      <table class="w-full fs-sm">
+    <div class="row-table-box">
+      <table class="row-table w-full fs-sm">
         <thead class="bg-[var(--surface-2)] fs-2xs text-[var(--text-faint)]">
         <tr>
           <th class="text-start px-4 py-2" x-text="t('admin.schedules.cols.queue_name')"></th>
@@ -354,13 +356,13 @@
         <template x-for="q in scheduleQueuePageItems()" :key="q.id">
           <tr class="border-t border-[var(--border)]">
             <td class="px-4 py-2 mono fs-xs" x-text="q.target_name || '—'"></td>
-            <td class="px-4 py-2 mono fs-xs text-[var(--text-dim)]"
+            <td :data-label="t('admin.schedules.cols.queue_kind')" class="px-4 py-2 mono fs-xs text-[var(--text-dim)]"
                 x-text="t('admin.schedules.kinds.' + q.op_type) || q.op_type"></td>
-            <td class="px-4 py-2 mono fs-xs text-[var(--text-dim)]"
+            <td :data-label="t('admin.schedules.cols.started')" class="px-4 py-2 mono fs-xs text-[var(--text-dim)]"
                 x-text="humanRelTime(q.ts)" :title="fmtDate(q.ts)"></td>
-            <td class="px-4 py-2 mono fs-xs text-[var(--text-dim)]"
+            <td :data-label="t('admin.schedules.cols.duration')" class="px-4 py-2 mono fs-xs text-[var(--text-dim)]"
                 x-text="fmtDuration(q.duration)"></td>
-            <td class="px-4 py-2">
+            <td :data-label="t('admin.schedules.cols.status')" class="px-4 py-2">
               <span :class="scheduleStatusClass(q.status)" x-text="tOr('history.status_' + q.status, q.status)"></span>
             </td>
           </tr>

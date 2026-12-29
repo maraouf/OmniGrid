@@ -374,22 +374,46 @@ function apcVoltagePoints(inst) {
 export const extender = {
   slugs: ['apc'],
   requiresApiKey: false,
-  // Render the card header as a widget-style accent eyebrow (dot +
-  // uppercase + status-accent colour) instead of the plain bold app
-  // name — APC is a telemetry card, so a widget-tile-style title reads
-  // as cohesive with the weather / moon / pubip widget tiles it sits
-  // beside. The generic `appsCardEyebrowTitle(app)` helper walks the
-  // registered extenders for this flag.
-  eyebrowTitle: true,
-  // Vertical card layout (title row on TOP, logo below it + smaller,
-  // then the per-host ports + the UPS extras filling the rest) instead
-  // of the generic logo-left / content-right row. Makes far better use
-  // of the tile for a telemetry card whose body is a stat panel rather
-  // than a long instance list. The generic `appsCardVerticalLayout(app)`
-  // helper walks the registered extenders for this flag; CSS does the
-  // reflow via `.apps-card--vertical` (display:contents on the content
-  // wrapper hoists header + body so the article grid can stack them).
-  verticalLayout: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.apcHostUpsData(inst);
+    const raw = c.appsAppData(inst);
+    if (!d || !raw) {
+      return null;
+    }
+    const t = (k, v) => c.t('apps.ups.' + k, v);
+    const battery = Number(raw.battery_percent) || 0;
+    const load = Number(raw.load_percent) || 0;
+    const onBattery = Number(raw.time_on_battery_s) || 0;
+    const history = raw.history || {};
+    let low = '';
+    if (raw.battery_percent != null && battery < 50) {
+      low = battery < 20 ? 'danger' : 'warning';
+    }
+    let note = null;
+    if (raw.battery_replace === 1) {
+      note = {text: c.t('apps.apc.battery_replace'), tone: 'danger'};
+    } else if (onBattery > 0) {
+      note = {text: c.t('apps.apc.on_battery_for', {dur: c.apcUpsRuntimeLabel(onBattery)}), tone: 'warning'};
+    }
+    return {
+      ...g.figure(g.percent(raw.battery_percent)),
+      label: t('battery'),
+      tone: low,
+      stats: [
+        {label: t('runtime'), value: c.apcUpsRuntimeLabel(raw.battery_runtime_s)},
+        {label: t('output_load'), value: g.percent(raw.load_percent), tone: g.above(load, 80, 'warning')},
+        {label: t('battery_state'), value: d.status || '—'},
+      ],
+      bars: [
+        {label: t('battery'), pct: battery, text: g.percent(raw.battery_percent), good: true},
+        {label: t('output_load'), pct: load, text: g.percent(raw.load_percent)},
+      ],
+      series: history.load_series,
+      caption: t('output_load'),
+      note,
+    };
+  },
   cardSpan(app) {
     return isApcApp(app) ? 2 : 1;
   },

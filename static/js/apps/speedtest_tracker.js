@@ -394,6 +394,30 @@ function isSpeedtestApp(app) {
 export const extender = {
   slugs: ['speedtest-tracker', 'speedtest'],
   requiresApiKey: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.appsAppData(inst);
+    const last = d && d.latest;
+    if (!last) {
+      return null;
+    }
+    const t = (k, v) => c.t('apps.speedtest.' + k, v);
+    const avg = d.averages || {};
+    const n = avg.sample_size || 10;
+    const runs = (Array.isArray(d.series) ? d.series : []).map((r) => Number(r && r.download)).filter(isFinite);
+    return {
+      ...g.figure(c.speedtestMbpsLabel(last.download)),
+      label: c.t('apps.glance.download'),
+      stats: [
+        {label: c.t('apps.glance.upload'), value: c.speedtestMbpsLabel(last.upload)},
+        {label: c.t('apps.glance.ping'), value: c.speedtestPingLabel(last.ping)},
+        {label: t('avg_download', {n}), value: c.speedtestMbpsLabel(avg.download)},
+        {label: t('avg_upload', {n}), value: c.speedtestMbpsLabel(avg.upload)},
+      ],
+      series: runs,
+      caption: t('trend'),
+    };
+  },
   // Speedtest expanded card takes 2 columns so the chart +
   // averages have room without forcing the per-instance host
   // list narrower than its siblings on the same row.

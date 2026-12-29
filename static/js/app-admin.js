@@ -1324,6 +1324,7 @@ export default {
       lat: this.userLat == null ? '' : String(this.userLat),
       lon: this.userLon == null ? '' : String(this.userLon),
       label: this.userLabel || '',
+      here: !!this.weatherFollowDevice,
       unit: (this.headerWeatherUnit === 'f') ? 'f' : 'c',
       // AI launcher visibility participates in the dirty/save flow
       // so toggling the checkbox marks the form dirty (amber ring +
@@ -1351,6 +1352,7 @@ export default {
       localStorage.setItem('userLat', this.userLat == null ? '' : String(this.userLat));
       localStorage.setItem('userLon', this.userLon == null ? '' : String(this.userLon));
       localStorage.setItem('userLabel', this.userLabel || '');
+      localStorage.setItem('weatherFollowDevice', String(!!this.weatherFollowDevice));
       localStorage.setItem('headerWeatherUnit', (this.headerWeatherUnit === 'f') ? 'f' : 'c');
     } catch (_) {
     }
@@ -1381,6 +1383,7 @@ export default {
             userLat: this.userLat == null ? null : Number(this.userLat),
             userLon: this.userLon == null ? null : Number(this.userLon),
             userLabel: this.userLabel || null,
+            weatherFollowDevice: !!this.weatherFollowDevice,
             headerWeatherUnit: (this.headerWeatherUnit === 'f') ? 'f' : 'c',
             datetime_format: dtFmtTrimmed || null,
           }
@@ -1402,7 +1405,12 @@ export default {
     }
     // Re-fetch with the new settings immediately rather than waiting
     // for the 10-min tick. Also flushes weather to null when disabled.
-    this.loadHeaderWeather();
+    // The first time, this is where the browser asks for the location.
+    void this.loadHeaderWeather().then(() => {
+      if (this.headerWeatherEnabled && this.weatherFollowDevice && this.weatherLocationRefused) {
+        this.showToast(this.t('topbar_widgets.device_location_refused'), 'warning');
+      }
+    });
     // Commit the AI-launcher draft (Settings → Profile checkbox)
     // through its existing PATCH helper. The draft is what the
     // checkbox binds to via x-model; save flips the live value
@@ -1463,6 +1471,13 @@ export default {
       this.userLabel = p.userLabel;
       try {
         localStorage.setItem('userLabel', p.userLabel);
+      } catch (_) {
+      }
+    }
+    if (typeof p.weatherFollowDevice === 'boolean') {
+      this.weatherFollowDevice = p.weatherFollowDevice;
+      try {
+        localStorage.setItem('weatherFollowDevice', String(p.weatherFollowDevice));
       } catch (_) {
       }
     }

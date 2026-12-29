@@ -266,8 +266,28 @@ function plexSignIn() {
 export const extender = {
   slugs: ['plex'],
   requiresApiKey: true,
-  eyebrowTitle: true,
-  verticalLayout: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.plexData(inst);
+    if (!d) {
+      return null;
+    }
+    const t = (k, v) => c.t('apps.plex.' + k, v);
+    const trend = d.trend || {};
+    const transcoding = Number(d.sessions_transcoding) || 0;
+    return {
+      value: g.count(d.sessions_active),
+      label: t('now_playing'),
+      stats: [
+        {label: t('movies'), value: g.count(d.movies)},
+        {label: t('shows'), value: g.count(d.shows)},
+        {label: t('music'), value: g.count(d.music)},
+      ],
+      series: trend.series_streams,
+      caption: t('streams_trend', {days: trend.days}),
+      note: transcoding > 0 ? {text: t('transcoding_footnote', {n: transcoding}), tone: ''} : null,
+    };
+  },
   cardSpan(app) {
     return isPlexApp(app) ? 2 : 1;
   },

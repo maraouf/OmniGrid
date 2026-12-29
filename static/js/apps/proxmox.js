@@ -172,6 +172,35 @@ function proxmoxTrendPath(arr) {
 export const extender = {
   slugs: ['proxmox', 'proxmox-ve', 'pve'],
   requiresApiKey: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.proxmoxData(inst);
+    if (!d) {
+      return null;
+    }
+    const t = (k, v) => c.t('apps.proxmox.' + k, v);
+    const trend = d.trend || {};
+    const quorum = c.proxmoxQuorum(inst);
+    const bar = (label, pct) => ({label, pct: Number(pct) || 0, text: g.percent(pct)});
+    return {
+      value: g.count(d.vms_running),
+      label: c.t('apps.glance.vms_running'),
+      stats: [
+        {label: t('containers'), value: c.proxmoxFraction(inst, 'ct')},
+        {label: t('nodes'), value: c.proxmoxFraction(inst, 'node')},
+        {label: t('cpu'), value: g.percent(d.cpu_percent)},
+        {label: t('memory'), value: g.percent(d.mem_percent)},
+      ],
+      bars: [
+        bar(t('cpu'), d.cpu_percent),
+        bar(t('memory'), d.mem_percent),
+        bar(c.t('apps.arr.storage'), d.storage_percent),
+      ],
+      series: trend.series_cpu,
+      caption: t('resource_trend', {days: trend.days}),
+      note: quorum && quorum.quorate === false ? {text: t('no_quorum'), tone: 'danger'} : null,
+    };
+  },
   cardSpan(app) {
     return isProxmoxApp(app) ? 2 : 1;
   },

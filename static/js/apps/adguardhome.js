@@ -371,6 +371,10 @@ export const extender = {
   // opts it into the app-level slot (`anyAppAggExtrasMatch`).
   instanceExtras: false,
   appLevelExtras: true,
+  // One summary for every resolver; see _glance.js for the shape.
+  glanceApp(c, app, g) {
+    return g.dnsFilterGlance(c, c.adguardAggregate(app), 'adguard', (v) => g.percent(v, 1));
+  },
   // The aggregated card is wide (stats grid + action rows).
   cardSpan(app) {
     return isAdguardApp(app) ? 2 : 1;

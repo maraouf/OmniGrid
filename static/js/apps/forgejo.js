@@ -119,8 +119,28 @@ function forgejoTrendPath(arr) {
 export const extender = {
   slugs: ['forgejo'],
   requiresApiKey: true,
-  eyebrowTitle: true,
-  verticalLayout: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.forgejoData(inst);
+    if (!d) {
+      return null;
+    }
+    const t = (k, v) => c.t('apps.forgejo.' + k, v);
+    const review = Number(d.review_requested) || 0;
+    return {
+      value: g.count(d.open_prs),
+      label: t('open_prs'),
+      stats: [
+        {label: t('open_issues'), value: g.count(d.open_issues)},
+        {label: t('repos'), value: g.count(d.repos)},
+        {label: t('activity_week'), value: g.count(d.activity_week)},
+        {label: t('notifications'), value: g.count(d.notifications)},
+      ],
+      series: d.activity_series,
+      caption: t('activity_trend'),
+      note: review > 0 ? {text: t('review_requested_n', {n: review}), tone: ''} : null,
+    };
+  },
   cardSpan(app) {
     return isForgejoApp(app) ? 2 : 1;
   },

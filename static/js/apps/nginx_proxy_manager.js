@@ -149,6 +149,40 @@ function npmCertList(inst) {
 export const extender = {
   slugs: ['nginx-proxy-manager', 'npm'],
   requiresApiKey: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.npmData(inst);
+    if (!d) {
+      return null;
+    }
+    const t = (k, v) => c.t('apps.npm.' + k, v);
+    const trend = d.trend || {};
+    const days = c.npmCertMinDays(inst);
+    let certTone = '';
+    if (days != null && days <= 14) {
+      certTone = days < 0 ? 'danger' : 'warning';
+    }
+    return {
+      value: g.count(d.proxy_enabled),
+      label: t('proxy_hosts'),
+      stats: [
+        {label: t('certs'), value: g.count(d.certs)},
+        {label: t('next_cert'), value: c.npmCertMinLabel(inst), tone: certTone},
+        {label: t('plain_http'), value: g.count(d.proxy_plain_http), tone: g.above(d.proxy_plain_http, 0, 'warning')},
+        {label: t('streams'), value: g.count(d.streams)},
+      ],
+      list: {
+        title: t('certs_list'),
+        rows: c.npmCertList(inst).map((x) => ({
+          label: x.label,
+          value: x.days < 0 ? t('expired') : c.t('apps.glance.days', {n: x.days}),
+          tone: x.days <= 14 ? 'warning' : '',
+        })),
+      },
+      series: trend.series_hosts,
+      caption: c.t('apps.glance.last_days', {what: t('hosts_trend'), days: trend.days}),
+    };
+  },
   cardSpan(app) {
     return isNpmApp(app) ? 2 : 1;
   },

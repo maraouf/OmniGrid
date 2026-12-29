@@ -139,8 +139,10 @@ function embyTrendPath(arr) {
 export const extender = {
   slugs: ['emby'],
   requiresApiKey: true,
-  eyebrowTitle: true,
-  verticalLayout: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    return g.mediaServerGlance(c, c.embyData(inst), 'emby');
+  },
   cardSpan(app) {
     return isEmbyApp(app) ? 2 : 1;
   },

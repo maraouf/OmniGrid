@@ -139,8 +139,10 @@ function jellyfinTrendPath(arr) {
 export const extender = {
   slugs: ['jellyfin'],
   requiresApiKey: true,
-  eyebrowTitle: true,
-  verticalLayout: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    return g.mediaServerGlance(c, c.jellyfinData(inst), 'jellyfin');
+  },
   cardSpan(app) {
     return isJellyfinApp(app) ? 2 : 1;
   },

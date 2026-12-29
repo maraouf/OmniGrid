@@ -45,7 +45,9 @@ from logic.tuning import Tunable
 _GAP_TICKS = 3
 
 _lock = threading.Lock()
-_cache: dict = {"ts": 0.0, "map": {}, "building": False}
+# ``silent``: host_id -> (when it last answered, or how far back it was asked if
+# it never did; True for the second), for the hosts not answering now.
+_cache: dict = {"ts": 0.0, "map": {}, "building": False, "silent": {}}
 
 
 def streak_start(
@@ -76,7 +78,7 @@ def streak_start(
     return since, True
 
 
-def _walk(rows, now: float, max_gap_s: float, source: str, out: dict) -> None:
+def _walk(rows, now: float, max_gap_s: float, source: str, out: dict, silent: dict) -> None:
     """Group ``(host_id, ts, ok)`` rows (host-grouped, newest first) and
     record each host's streak in ``out`` unless it already has one. A host
     whose newest sample is current and failed is recorded as ``None``."""
@@ -91,6 +93,9 @@ def _walk(rows, now: float, max_gap_s: float, source: str, out: dict) -> None:
             out[cur] = {"since_ts": res[0], "capped": res[1], "source": source}
         elif now - buf[0][0] <= max_gap_s:
             out[cur] = None
+            answered = next((ts for ts, ok in buf if ok), None)
+            seen = (buf[-1][0], True) if answered is None else (answered, False)
+            silent[cur] = max(silent.get(cur, seen), seen)
 
     for host_id, ts, ok in rows:
         if host_id != cur:
@@ -105,6 +110,7 @@ def _build(now: float) -> dict:
     days = tuning.tuning_int(Tunable.STATS_HISTORY_DAYS)
     cutoff = int(now - days * 86400)
     out: dict = {}
+    silent: dict = {}
     with db_conn() as c:
         ping_rows = c.execute(
             "SELECT host_id, ts, alive FROM ping_samples "
@@ -112,7 +118,7 @@ def _build(now: float) -> dict:
             (cutoff,),
         ).fetchall()
         _walk(((r[0], r[1], r[2]) for r in ping_rows),
-              now, _GAP_TICKS * _ping_iv(), "ping", out)
+              now, _GAP_TICKS * _ping_iv(), "ping", out, silent)
         http_rows = c.execute(
             "SELECT host_id, ts, MAX(status_code IS NOT NULL) "
             "FROM host_http_samples WHERE ts >= ? "
@@ -121,7 +127,8 @@ def _build(now: float) -> dict:
         ).fetchall()
         http_iv = tuning.resolve_provider_interval(Tunable.HTTP_PROBE_SAMPLE_INTERVAL_SECONDS)
         _walk(((r[0], r[1], r[2]) for r in http_rows),
-              now, _GAP_TICKS * http_iv, "http", out)
+              now, _GAP_TICKS * http_iv, "http", out, silent)
+    _cache["silent"] = {h: seen for h, seen in silent.items() if not out.get(h)}
     return out
 
 
@@ -189,3 +196,14 @@ def for_host(host_id: str, now: Optional[float] = None) -> dict:
         "reachable_capped": bool(entry["capped"]),
         "reachable_source": entry["source"],
     }
+
+
+def silence(host_id: str, now: Optional[float] = None) -> dict:
+    """Row fields for a host that does not answer: ``no_answer_for_s`` and
+    ``no_answer_capped`` ("at least": it answered nothing in all the history
+    kept). Zero for one that answers or isn't asked."""
+    seen = _cache.get("silent", {}).get(host_id)
+    if not seen:
+        return {"no_answer_for_s": 0, "no_answer_capped": False}
+    t = time.time() if now is None else now
+    return {"no_answer_for_s": max(0, int(t - seen[0])), "no_answer_capped": seen[1]}

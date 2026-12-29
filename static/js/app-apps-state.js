@@ -9,9 +9,7 @@
 // lazy-render queue + per-tile diagnostic dict have ONE owner across
 // every sibling consumer — without this, each split file would have to
 // redeclare its own copy, and Alpine reactivity / WeakMap identity
-// would diverge between files (the orchestration file's `filteredApps`
-// memo would be different from the card file's `appsVisibleInstances`
-// memo even though they read the same source).
+// would diverge between files.
 //
 // Every export here is a plain JS value (object / WeakMap / fn). Module
 // state, not Alpine state — Alpine reactivity NEVER wraps these
@@ -20,13 +18,6 @@
 // Underscore-prefixed names match the existing project convention for
 // module-internal helpers (PyCharm's default name regex is suppressed
 // at the top of every app-apps* file via the noinspection block).
-
-// ---- Per-instance uptime-sparkline memo ----------------------------
-// Keyed on the instance's `status_history` array REFERENCE (stable
-// across reactive flushes until /api/apps reloads), so the SVG points
-// string + uptime % are built ONCE per series, not on every Alpine
-// flush.
-export const _appsSparkCache = new WeakMap();
 
 // ---- Per-flush memo for hostAppsHealth -----------------------------
 // The host row binds it ~3x per apps pill (count badge text + colour
@@ -80,30 +71,6 @@ export function _setFilteredAppsCacheKey(v) {
 
 export function _setFilteredAppsFlushScheduled(v) {
   _filteredAppsFlushScheduled = v;
-}
-
-// ---- Per-flush memo for appsVisibleInstances -----------------------
-// Called TWICE per app card per flush (once for the standard chip
-// list, once for the per-app extras x-for added with the encapsulation
-// architecture). Without memoization, the helper allocates a NEW slice
-// on each read, doubling the per-card work. WeakMap keyed on the app
-// reference so a card poll-reconcile invalidates cleanly.
-export const _appsVisibleInstancesCache = new WeakMap();
-export let _appsVisibleInstancesFlushScheduled = false;
-
-export function _clearAppsVisibleInstancesFlushCache() {
-  // WeakMap has no clear() in older browsers; rely on natural GC when
-  // app objects are replaced by poll-reconcile. Reset the scheduler
-  // flag so the next call re-queues a microtask.
-  const hasClear = (typeof _appsVisibleInstancesCache.clear === 'function');
-  if (hasClear) {
-    _appsVisibleInstancesCache.clear();
-  }
-  _appsVisibleInstancesFlushScheduled = false;
-}
-
-export function _setAppsVisibleInstancesFlushScheduled(v) {
-  _appsVisibleInstancesFlushScheduled = v;
 }
 
 // ---- Per-flush memo for the per-app-extras gate --------------------

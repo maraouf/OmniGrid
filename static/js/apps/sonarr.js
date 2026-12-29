@@ -121,8 +121,12 @@ function sonarrTrendPath(arr) {
 export const extender = {
   slugs: ['sonarr'],
   requiresApiKey: true,
-  eyebrowTitle: true,
-  verticalLayout: true,
+  // The card's figures; see _glance.js for the shape.
+  glance(c, inst, g) {
+    const d = c.sonarrData(inst);
+    return g.servarrGlance(c, d, 'sonarr', {label: 'series', value: d && d.series_total},
+      [{label: 'airing_week', value: d && d.airing_this_week}]);
+  },
   cardSpan(app) {
     return isSonarrApp(app) ? 2 : 1;
   },
