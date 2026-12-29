@@ -20,7 +20,7 @@ NOT ``speedtests``; the older ``/api/v1/speedtests`` path 404s on
 current builds, flagged from the deploy at
 ``docker.example.com:5050``):
     GET /api/v1/results/latest  — test-credential probe
-    GET /api/v1/results?perPage=60 — data fetch (latest + series + avg)
+    GET /api/v1/results?sort=-created_at — data fetch (latest + series + avg)
 """
 from __future__ import annotations
 
@@ -129,11 +129,14 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, **_kw)
     return {"ok": False, "detail": f"HTTP {r.status_code}", "status": r.status_code}
 
 
+# How many results the card, its average and its chart are made from.
+RECENT = 60
+
 # Operator-configurable averages window — how many of the MOST-RECENT
 # results the expanded card / skill rolls the "Avg of last N tests" over.
 # Stored per-instance on the chip (`avg_window`, validated + bounded in
 # _clean_host_services); absent => DEFAULT_AVG_WINDOW. Bounds match the
-# data fetch (perPage=60), so the average can never window more results
+# data fetch (RECENT = 60), so the average can never window more results
 # than were pulled.
 DEFAULT_AVG_WINDOW = 10
 _AVG_WINDOW_MIN = 2
@@ -216,9 +219,10 @@ async def suggest(kind: str, host_row: dict, chip: dict, *,
 
 async def fetch_data(host_row: dict, chip: dict, *,
                      host_id: str, service_idx: int,
-                     force: bool = False) -> dict:
+                     force: bool = False, count: int = RECENT) -> dict:
     """Fetch the upstream's recent results, derive latest +
-    averages + series for the expanded-card render.
+    averages + series for the expanded-card render. A longer ``count`` is for
+    the history and is not kept for the card.
 
     Returns ``{latest, averages, series, fetched_at}``. Raises
     ``ValueError`` (caller should map to HTTPException) when the
@@ -247,7 +251,10 @@ async def fetch_data(host_row: dict, chip: dict, *,
     print(f"[speedtest] INFO fetch host={host_id} svc_idx={service_idx} url={list_url}")
     try:
         async with AppClient(verify=False, timeout=15.0) as cli:
-            r = await cli.get(list_url, headers=headers, params={"perPage": 60})
+            r = await cli.get(list_url, headers=headers, params={
+                # Without an order the oldest results come first. Releases differ
+                # in how they take the size, and ignore the other name.
+                "sort": "-created_at", "per_page": count, "page[size]": count})
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         print(f"[speedtest] error: fetch host={host_id} url={list_url} "
               f"failed — {type(e).__name__}: {e}")
@@ -258,7 +265,7 @@ async def fetch_data(host_row: dict, chip: dict, *,
         # reverse-proxy sub-path, or http-vs-https, or a trailing
         # `/dashboard`). Log the full URL + status so the operator can
         # curl it directly. `request.url` carries the final URL incl. the
-        # perPage query so it's copy-pasteable.
+        # query so it's copy-pasteable.
         print(f"[speedtest] error: fetch host={host_id} url={r.request.url} "
               f"returned HTTP {r.status_code} "
               f"(check the chip URL points at the Speedtest Tracker root, "
@@ -432,15 +439,17 @@ async def fetch_data(host_row: dict, chip: dict, *,
             "result_url": result_url,
             "image_url": _image_url(result_url),
         })
-    # Latest = first row (Speedtest Tracker returns newest-first).
+    # Newest first, also from a release that ignores the order asked for.
+    series.sort(key=lambda p: p["ts"], reverse=True)
     latest: Optional[dict[str, Any]] = series[0] if series else None
     # Diagnostic: log the RAW upstream metrics of the newest row alongside
     # the normalised Mbps / ms so a unit mismatch is visible in Admin -> Logs
     # WITHOUT exposing the api_key. If the rendered Mbps ever looks off again
     # this line shows exactly what the upstream sent (flat field + whether the
     # nested Ookla `data` block was present) vs what we computed.
-    if rows and isinstance(rows[0], dict) and latest is not None:
-        _r0 = rows[0]
+    if latest is not None:
+        _r0 = max((row for row in rows if isinstance(row, dict)),
+                  key=lambda it: str(it.get("created_at") or it.get("scheduled") or ""))
         _has_nested = isinstance(_r0.get("data"), dict)
         print(
             f"[speedtest] INFO normalise host={host_id} nested={'yes' if _has_nested else 'no'} "
@@ -499,7 +508,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
         out["trend"] = _st_sampler.trend_summary(host_id, int(service_idx))
     except Exception as e:  # noqa: BLE001
         print(f"[speedtest] warning: trend_summary({host_id}#{service_idx}) failed: {e}")
-    _data_cache[cache_key(host_id, service_idx)] = (now, out)
+    if count <= RECENT:
+        _data_cache[cache_key(host_id, service_idx)] = (now, out)
     return out
 
 

@@ -326,3 +326,12 @@ def test_icons_are_offered_while_a_name_is_typed(tmp_path) -> None:
     assert len(out["things"]) > 50
     for name in out["things"]:
         assert (ROOT / f"static/img/icons/{name}.svg").is_file(), name
+
+
+def test_the_squares_of_many_hosts_stay_in_their_corner() -> None:
+    """26 of them ran over the ports of the card: three rows in the room of two."""
+    css = (ROOT / "static/css/style.css").read_text(encoding="utf-8")
+    base = css.split(".apptile-hosts {", 1)[1].split("}", 1)[0]
+    assert "height: 100%" in base and "align-content: start" in base
+    many = re.findall(r"\.apptile-hosts:has\(> \.apptile-host:nth-of-type\((?P<n>\d+)\)\) > \.apptile-host \{\s*width: (?P<px>\d+)px", css)
+    assert [(int(n), int(px)) for n, px in many] == [(11, 8), (22, 6)]

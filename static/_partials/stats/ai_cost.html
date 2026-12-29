@@ -278,7 +278,7 @@
             </tr>
             </thead>
             <tbody>
-            <template x-for="row in ((statsAiCost.avg_response_time_trend || []).slice().sort((a, b) => (b.bucket_ts || 0) - (a.bucket_ts || 0)))" :key="row.bucket_ts">
+            <template x-for="row in ((statsAiCost.avg_response_time_trend || []).filter(r => r.jobs).sort((a, b) => (b.bucket_ts || 0) - (a.bucket_ts || 0)))" :key="row.bucket_ts">
               <tr class="border-t border-[var(--border)]">
                 <td class="px-4 py-2 mono fs-xs"
                     x-text="statsBarLabel(row, statsAiCost.range || statsAiCostRange, true)"></td>

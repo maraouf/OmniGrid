@@ -530,7 +530,7 @@
       },
       "rt_trend": {
         "title": "Response time trend",
-        "hint": "How long answers took on average, in each hour, day or week with a call. A slow rise often comes before an outage at the provider or a rate limit.",
+        "hint": "How long answers took on average, in each hour, day or week. An empty place had no calls. A slow rise often comes before an outage at the provider or a rate limit.",
         "col_day": "Day",
         "col_week": "Week",
         "col_avg_ms": "Avg",

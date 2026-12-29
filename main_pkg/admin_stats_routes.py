@@ -1652,7 +1652,8 @@ async def api_admin_stats_ai_cost(
                     range_key = "30d"
                 range_seconds = _stats_range_seconds(range_key) or 0
                 range_cutoff = now_ts - range_seconds
-                # Avg response time over the window; a bar without a call is left out.
+                # Avg response time over the window. A bar without a call keeps its place,
+                # empty: left out, two days weeks apart stood side by side.
                 bars = _stats_bars(_stats_bucket_seconds_for_range(range_key), range_cutoff, now_ts)
                 sums = [[0.0, 0] for _ in bars]
                 for r in c.execute(
@@ -1663,9 +1664,9 @@ async def api_admin_stats_ai_cost(
                     at[0] += float(r[1])
                     at[1] += 1
                 out["avg_response_time_trend"] = [
-                    {"bucket_ts": start, "date": name, "avg_ms": total / jobs, "jobs": jobs}
-                    for (start, name), (total, jobs) in zip(bars, sums) if jobs
-                ]
+                    {"bucket_ts": start, "date": name, "avg_ms": total / jobs if jobs else None, "jobs": jobs}
+                    for (start, name), (total, jobs) in zip(bars, sums)
+                ] if any(jobs for _, jobs in sums) else []
                 # Top 10 most expensive single calls in the operator-selected window.
                 rows = c.execute(
                     "SELECT id, ts, provider, model, kind, total_tokens, cost_usd, response_time_ms "

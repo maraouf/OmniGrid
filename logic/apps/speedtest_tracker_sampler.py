@@ -6,8 +6,8 @@ configured retention schedule. This sampler ingests every result it sees into
 survives the upstream ageing its own data out ("your median download dropped
 15% over 90 days").
 
-Ingest model: each tick force-fetches the chip's results series (up to the last
-~60 tests) and INSERT OR IGNOREs each point keyed on the UPSTREAM result's own
+Ingest model: each tick force-fetches the chip's results series (the last 60
+tests, and on the first tick the last 500) and INSERT OR IGNOREs each point keyed on the UPSTREAM result's own
 ``created_at`` epoch (the sample ``ts`` IS that epoch, NOT the sampler
 wall-clock). Re-ingesting a result already recorded is therefore a no-op, and
 new results are picked up automatically — so the sampler self-heals + back-fills
@@ -63,7 +63,7 @@ def _ts_epoch(ts: Any) -> int:
 
 # noinspection DuplicatedCode
 async def _probe_one(host_id: str, service_idx: int,
-                     host_row: dict, chip: dict) -> None:
+                     host_row: dict, chip: dict, count: int) -> None:
     """Ingest one chip's results series into ``speedtest_samples`` (INSERT OR
     IGNORE on each result's created_at epoch). A chip that's down / unreachable /
     mis-configured skips the write (a transient outage shouldn't write phantom
@@ -71,7 +71,7 @@ async def _probe_one(host_id: str, service_idx: int,
     try:
         from logic.apps import speedtest_tracker as _st  # noqa: PLC0415
         data = await _st.fetch_data(host_row, chip, host_id=host_id,
-                                    service_idx=int(service_idx), force=True)
+                                    service_idx=int(service_idx), force=True, count=count)
     except (asyncio.CancelledError, KeyboardInterrupt):
         raise
     except (ValueError, RuntimeError) as e:
@@ -125,7 +125,9 @@ async def _tick(tick: int) -> None:
     instances = _instances()
     if instances:
         await asyncio.gather(
-            *(_probe_one(hid, idx, h, chip)
+            # The first round after a start fills the history as far back as one
+            # answer reaches; the ones after it only add what is new.
+            *(_probe_one(hid, idx, h, chip, 500 if tick == 1 else 60)
               for (hid, idx, h, chip) in instances),
             return_exceptions=True,
         )

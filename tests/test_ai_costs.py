@@ -87,3 +87,30 @@ def test_an_unknown_cost_is_a_dash(tmp_path) -> None:
     done([page.aiFormatCost(null), page.aiFormatCost(0.6096)]);
     """)
     assert out == ["—", "$0.6096"]
+
+
+def test_a_day_without_a_call_keeps_its_place(tmp_path) -> None:
+    """The 13th stood right beside the 29th, as if nothing lay between them."""
+    out = json.loads(run_isolated(tmp_path, """
+import asyncio, json, time
+from datetime import date
+from logic import schema
+from logic.db import db_conn
+import main
+from main_pkg.admin_stats_routes import api_admin_stats_ai_cost as page
+schema.init_db()
+ask = lambda r: asyncio.run(page(range=r, _admin=None))["avg_response_time_trend"]
+before = ask("30d")
+now = int(time.time())
+with db_conn() as c:
+    for days, ms in ((16, 2000), (16, 4000), (0, 15000)):
+        c.execute("INSERT INTO ai_jobs (ts, provider, model, kind, status, response_time_ms) VALUES (?, 'claude', 'm', 'palette', 'success', ?)",
+                  (now - days * 86400, ms))
+    c.commit()
+rows = ask("30d")
+days = [date.fromisoformat(r["date"]) for r in rows]
+print("OUT" + json.dumps([before, {(b - a).days for a, b in zip(days, days[1:])} == {1}, len(ask("90d")),
+                          [(len(rows) - 1 - i, r["avg_ms"], r["jobs"]) for i, r in enumerate(rows) if r["jobs"]],
+                          {r["avg_ms"] for r in rows if not r["jobs"]} == {None}]))
+""").split("OUT")[1])
+    assert out == [[], True, 13, [[16, 3000.0, 2], [0, 15000.0, 1]], True]

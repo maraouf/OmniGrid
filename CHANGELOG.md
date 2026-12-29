@@ -227,6 +227,9 @@ this whole block to `[X.Y.0]` and adds a fresh empty `[Unreleased]` above.
 
 ### Fixed
 
+- **Speedtest Tracker shows your latest speed test.** OmniGrid asked for results without an order and was given the oldest, so the card, its averages, the assistant and Telegram could show a test from long ago. The long-term trend stayed empty for the same reason and fills up again after this update.
+- **An app card with many hosts no longer draws over its own figures.** The squares, one per host, get smaller when there are many and stay in their corner.
+- **The response time chart keeps a place for every day.** Days without an AI call were left out, so two days weeks apart stood side by side. They are now empty places, and the table below still lists only the days with calls.
 - **AI costs are right again.** Newer models, such as Gemini 3.8 Flash, had no price in OmniGrid and showed as $0.0000, and several Claude and Gemini models were counted at an old price. The price list is current, knows prices that change on a date or for long prompts, and counts Gemini's thinking. The calls already stored are worked out again once. A model without a known price shows "—" instead of $0.
 - **Dates on the Stats charts say what a bar covers.** A bar for a week was named after its first day only; it now shows both ends, such as "23/12 – 29/12", and the newest bar always has its date. Days start at midnight in OmniGrid's own time zone instead of UTC, and the 24-hour network chart shows hours. The samples chart also says that most samples are deleted after some days, which is why its older bars are nearly empty.
 - **Today's network traffic is no longer shown too low.** The figure for a day that had just begun was divided by the whole day.

@@ -11082,11 +11082,14 @@ select.field-invalid {
   stroke: var(--danger);
 }
 
+/* Filled from the bottom up, so what has no room goes into the empty space above. */
 .apptile-hosts {
   display: flex;
   flex-wrap: wrap-reverse;
+  align-content: start;
   justify-content: end;
   gap: 3px;
+  height: 100%;
 }
 
 .apptile-host {
@@ -11106,6 +11109,24 @@ select.field-invalid {
 
 .apptile-host--down {
   background: var(--danger);
+}
+
+/* The more hosts, the smaller their squares, where they share the card's width. */
+@container apptile ((height < 100px) or (width < 560px)) and (height < 300px) {
+  .apptile-hosts:has(> .apptile-host:nth-of-type(11)) {
+    gap: 2px;
+  }
+
+  .apptile-hosts:has(> .apptile-host:nth-of-type(11)) > .apptile-host {
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+  }
+
+  .apptile-hosts:has(> .apptile-host:nth-of-type(22)) > .apptile-host {
+    width: 6px;
+    height: 6px;
+  }
 }
 
 .apptile-caption,
@@ -11587,11 +11608,6 @@ select.field-invalid {
     align-content: end;
   }
 
-  .apptile-host {
-    width: 16px;
-    height: 16px;
-  }
-
   .apptile-caption {
     display: block;
   }
@@ -11650,6 +11666,13 @@ select.field-invalid {
 
   .apptile-stat:nth-of-type(n + 4) {
     display: none;
+  }
+}
+
+@container apptile (height >= 300px) and (width >= 210px) {
+  .apptile-host {
+    width: 16px;
+    height: 16px;
   }
 }
 
