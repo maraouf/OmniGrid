@@ -248,37 +248,17 @@ def test_sibling_lines_in_one_frame_are_not_each_normalised_to_their_own_range()
         "sibling lines normalised independently:\n  " + "\n  ".join(problems))
 
 
-def test_the_long_horizon_speedtest_trend_carries_a_dual_axis():
-    """Mbps and ms in one frame is not a reason to leave the frame unlabelled --
-    it is a reason to draw two y-axes, which the recent-series chart in this
-    same app already did. This one drew three unlabelled lines instead.
-    """
+def test_every_stretched_chart_keeps_its_lines_even():
+    """A line stretched with its chart is several times as thick where it is steep."""
+    css = _read(ROOT / "static" / "css" / "style.css")
+    rule = css.split('svg[preserveAspectRatio="none"] :is(path, polyline, line) {', 1)[1].split("}", 1)[0]
+    assert "vector-effect: non-scaling-stroke" in rule
+
+
+def test_ping_has_a_frame_of_its_own_and_the_speeds_share_a_scale():
     body = _read(PARTIALS / "_components" / "apps" / "speedtest_tracker_extras.html")
-    assert body.count("speedtestTrendChartModel(") == 1, (
-        "the long-horizon trend chart is not wired to the dual-axis model")
-    # Both axed charts: Mbps ticks on the left, ms ticks on the right, time on x.
-    assert body.count("yTicks[2].label") == 2
-    assert body.count("pTicks[1].label") == 2
-    assert body.count("xTicks[1].label") == 2
-
-
-def test_download_and_upload_share_one_mbps_scale_while_ping_gets_its_own():
-    """The whole point of the dual axis: the two Mbps series are comparable to
-    each other, and the millisecond series is not forced onto their scale."""
-    js = _read(ROOT / "static" / "js" / "apps" / "speedtest_tracker.js")
-    assert "function _axedModel(" in js, "the shared axed-model builder is gone"
-    body = js[js.index("function _axedModel("):]
-    body = body[:body.index("// Build the AXED chart model")]
-    # One ceiling covering BOTH Mbps series; a separate one for ping.
-    assert "peak(dl), peak(ul)" in body, "download and upload no longer share a ceiling"
-    assert "pingMax = _niceMax(Math.max(1, peak(pg)))" in body, "ping lost its own scale"
-    assert "path(dl, yMbps)" in body and "path(ul, yMbps)" in body
-    assert "path(pg, yPing)" in body
-
-
-def test_the_replaced_single_series_trend_builder_is_gone():
-    """Leaving it exported invites the next chart to reach for it."""
-    js = _read(ROOT / "static" / "js" / "apps" / "speedtest_tracker.js")
-    assert "speedtestTrendSparkPath" not in js
-    body = _read(PARTIALS / "_components" / "apps" / "speedtest_tracker_extras.html")
-    assert "speedtestTrendSparkPath" not in body
+    speed = body.split('class="st-chart-speed"', 1)[1].split("</svg>", 1)[0]
+    ping = body.split('class="st-chart-ping"', 1)[1].split("</svg>", 1)[0]
+    assert ':d="c.down"' in speed and ':d="c.up"' in speed and "c.ping" not in speed
+    assert ':d="c.ping"' in ping
+    assert "c.top" in body and "c.pingTop" in body

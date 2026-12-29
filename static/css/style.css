@@ -12836,46 +12836,153 @@ select.field-invalid {
   gap: var(--s-2);
 }
 
-.apps-card-speedtest-axchart-svg {
+/* A speed test chart: speeds above, ping below in its own frame, one time axis.
+   The legend carries the figures of the point under the pointer, else the newest. */
+.st-chart {
+  display: grid;
+  grid-template: "legend legend" auto "speed plot" 132px "ping lag" 40px ". dates" auto / 40px minmax(0, 1fr);
+  row-gap: var(--s-6);
+  margin-block-start: var(--s-2);
+}
+
+.st-chart-legend {
+  grid-area: legend;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--s-5);
+  font-size: var(--fs-2xs);
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.st-chart-legend > span::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 2px;
+  margin-inline-end: var(--s-2);
+  vertical-align: middle;
+  background: currentcolor;
+}
+
+.st-chart-legend b {
+  display: inline-block;
+  min-width: 3.4ch;
+  color: var(--text);
+}
+
+.st-chart-legend > .st-chart-key--down::before {
+  background: var(--success);
+}
+
+.st-chart-legend > .st-chart-key--up::before {
+  background: var(--info);
+}
+
+.st-chart-legend > .st-chart-key--ping::before {
+  background: var(--warning);
+}
+
+.st-chart-legend > .st-chart-key--failed::before {
+  width: 2px;
+  height: 8px;
+  background: var(--danger);
+}
+
+.st-chart-scale {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  margin-block: -0.6em;
+  padding-inline-end: var(--s-3);
+  font-size: var(--fs-3xs);
+  line-height: 1.2;
+  text-align: end;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.st-chart-scale--speed {
+  grid-area: speed;
+}
+
+.st-chart-scale--ping {
+  grid-area: ping;
+}
+
+.st-chart > svg {
   display: block;
   width: 100%;
-  height: 84px;
+  height: 100%;
+  overflow: visible;
 }
 
-/* Axis chrome — gridlines / axis baseline / tick text. Stroke + fill use theme
-   tokens; the small tick font-size is an SVG-COORDINATE value (scaled by the
-   viewBox), not a UI typography token, so a literal is correct here. */
-.apps-axchart-grid {
+.st-chart-speed {
+  grid-area: plot;
+}
+
+.st-chart-ping {
+  grid-area: lag;
+}
+
+/* Over both frames, so one line marks the same moment in each. */
+.st-chart-pointer {
+  position: relative;
+  grid-area: plot / plot / lag / lag;
+  touch-action: pan-y;
+}
+
+.st-chart-grid {
   stroke: var(--border);
-  stroke-width: 0.5;
+  stroke-width: 1;
+}
+
+.st-chart-line {
+  fill: none;
+  stroke-width: 1.75;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.st-chart-line--down {
+  stroke: var(--success);
+}
+
+.st-chart-line--up {
+  stroke: var(--info);
+}
+
+.st-chart-line--ping {
+  stroke: var(--warning);
+}
+
+.st-chart-line--failed {
+  stroke: var(--danger);
+  stroke-width: 2;
+}
+
+.st-chart-cursor {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: var(--w);
+  width: 1px;
+  background: var(--border-bright);
+  pointer-events: none;
+}
+
+.st-chart-dates {
+  grid-area: dates;
+  margin-block-start: calc(var(--s-3) - var(--s-6));
+  display: flex;
+  justify-content: space-between;
+  font-size: var(--fs-3xs);
+  color: var(--text-faint);
+}
+
+/* A chart is stretched to the width it gets. Its lines are not: a steep one came
+   out several times as thick as a flat one. */
+svg[preserveAspectRatio="none"] :is(path, polyline, line) {
   vector-effect: non-scaling-stroke;
-}
-
-.apps-axchart-axis {
-  stroke: var(--border-bright);
-  stroke-width: 0.75;
-  vector-effect: non-scaling-stroke;
-}
-
-.apps-axchart-tick {
-  fill: var(--text-faint);
-  font-size: 7px;
-}
-
-.apps-axchart-tick--ping {
-  fill: var(--warning);
-}
-
-/* x-axis time-tick anchoring via CSS (not a dynamic :text-anchor SVG attr —
-   binding a non-literal value to that enum attribute trips the HTML
-   validator). First tick anchors start, last tick anchors end so the edge
-   labels stay inside the plot. */
-.apps-axchart-tick--start {
-  text-anchor: start;
-}
-
-.apps-axchart-tick--end {
-  text-anchor: end;
 }
 
 /* App-drawer per-app extras render as their OWN bordered card

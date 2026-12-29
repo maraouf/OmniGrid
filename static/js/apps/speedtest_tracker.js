@@ -127,249 +127,92 @@ function speedtestProvenance(latest) {
   return [isp, srvFull].filter(Boolean).join(' · ');
 }
 
-// SVG path builder for one metric (download / upload / ping)
-// over the cached series array. Empty / missing series returns
-// "" so the path renders nothing. `width` / `height` are the
-// SVG viewBox dimensions consumed by the matching template's
-// `<svg viewBox="0 0 200 32">` in the extras partial -- change
-// either side together if the chart card resizes.
-// `peerKey` is a SECOND field sharing this frame and this unit. Download
-// and upload are both Mbps, and the interesting thing about showing them
-// together is which is higher — but each was normalised to its own range,
-// so an upload a tenth the size of the download still filled the plot and
-// the two tracked each other. Passing the sibling key puts both on one
-// scale. Ping is deliberately NOT given a peer: it is milliseconds, a
-// different dimension, and forcing it onto a Mbps scale would be a worse
-// lie than leaving it on its own.
-function sparkPath(series, key, peerKey) {
-  if (!Array.isArray(series) || series.length < 2) {
-    return '';
-  }
-  const coercer = _makeCoercer(key);
-  const values = series.map(coercer).filter(_isFiniteNumber);
-  if (values.length < 2) {
-    return '';
-  }
-  let scale = values;
-  if (peerKey) {
-    const peerVals = series.map(_makeCoercer(peerKey)).filter(_isFiniteNumber);
-    if (peerVals.length) {
-      scale = values.concat(peerVals);
-    }
-  }
-  const width = 200;
-  const height = 32;
-  const min = Math.min(...scale);
-  const max = Math.max(...scale);
-  const range = (max - min) || 1;
-  const stepX = width / Math.max(1, values.length - 1);
-  let d = '';
-  for (let i = 0; i < values.length; i++) {
-    const x = (i * stepX).toFixed(1);
-    const y = (height - ((values[i] - min) / range) * height).toFixed(1);
-    const cmd = (i === 0) ? 'M' : 'L';
-    d += cmd + x + ',' + y + ' ';
-  }
-  return d.trim();
+// The next round figure for the top of a scale: 53 -> 60, 974 -> 1000.
+function _roundTop(v) {
+  const base = Math.pow(10, Math.floor(Math.log10(Math.max(1, v))));
+  return [1, 1.5, 2, 3, 4, 5, 6, 8, 10].find((m) => v <= m * base) * base;
 }
 
-// Round a positive max UP to a friendly 1 / 2 / 5 x 10^n step so axis tick
-// labels read cleanly (187 -> 200, 53 -> 60, 4200 -> 5000). Returns 1 for
-// non-positive / non-finite input so the axis never divides by zero.
-function _niceMax(v) {
-  if (!isFinite(v) || v <= 0) {
-    return 1;
-  }
-  const exp = Math.floor(Math.log10(v));
-  const base = Math.pow(10, exp);
-  const f = v / base;
-  let nice;
-  if (f <= 1) {
-    nice = 1;
-  } else if (f <= 2) {
-    nice = 2;
-  } else if (f <= 5) {
-    nice = 5;
-  } else {
-    nice = 10;
-  }
-  return nice * base;
-}
+const _toEpoch = (ts) => (typeof ts === 'number' ? ts : Math.floor(new Date(ts || 0).getTime() / 1000)) || 0;
 
-// Short local time label for an x-axis tick from an ISO `created_at` string.
-// Browser locale owns the HH:MM format; '' when unparseable.
-function _fmtChartTs(ts) {
-  if (!ts) {
-    return '';
+// The points of one chart: every recent test, or the medians of OmniGrid's own
+// history. A failed test measured nothing, so it has no figures.
+function _chartPoints(d, kind) {
+  if (kind === 'long') {
+    const tr = d.trend || {};
+    return (tr.series || []).map((down, i) => ({
+      ts: ((tr.series_from || [])[i] + (tr.series_to || [])[i]) / 2,
+      from: (tr.series_from || [])[i], to: (tr.series_to || [])[i],
+      down, up: (tr.series_upload || [])[i], ping: (tr.series_ping || [])[i],
+    }));
   }
-  const d = new Date(ts);
-  if (isNaN(d.getTime())) {
-    return '';
-  }
-  return d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
-}
-
-// Build the AXED chart model for the wide-tall tiles (3x2 / 4x2). The simple
-// `sparkPath` chart has no axes + normalises each line independently; here we
-// put download + upload on a SHARED Mbps scale (left y-axis) so their relative
-// magnitudes read true, ping on its own ms scale (right y-axis), over a time
-// x-axis, with tick labels. Coordinates live in a fixed viewBox; the partial
-// draws the axis lines / gridlines / tick text / polylines from this model.
-// Returns null when < 2 points (caller hides the chart).
-// Short local DATE label for an x-axis tick from an epoch-seconds value.
-// Used by the long-horizon trend chart, whose points are DAILY buckets — a
-// clock time there would claim a precision the bucket does not have.
-function _fmtChartDate(epochSeconds) {
-  const n = Number(epochSeconds) || 0;
-  if (n <= 0) {
-    return '';
-  }
-  const d = new Date(n * 1000);
-  if (isNaN(d.getTime())) {
-    return '';
-  }
-  return d.toLocaleDateString([], {month: 'short', day: 'numeric'});
-}
-
-// Shared coordinate + tick builder behind BOTH axed charts. Takes three
-// parallel numeric arrays and the two x-axis end labels, and returns the model
-// the partial draws: axis extents, one path per metric, and the tick arrays.
-//
-// download + upload share ONE Mbps scale (left y-axis) so their relative
-// magnitudes read true; ping gets its OWN ms scale (right y-axis) because it
-// is a different dimension and forcing it onto the Mbps scale would misstate
-// it. That dual-axis treatment is the answer to "these lines are not the same
-// unit" — not leaving the frame unlabelled.
-//
-// `ul` / `pg` may be empty (an older history with no companion series): the
-// missing line's path comes back '' and it contributes nothing to the scale.
-function _axedModel(dl, ul, pg, xStartLabel, xEndLabel) {
-  // Wide + SHORT viewBox. The SVG is rendered with preserveAspectRatio="none"
-  // + a fixed CSS height equal to H, so it ALWAYS fills the tile width and is
-  // exactly H px tall (no letterbox gap, no auto-height ambiguity). W is set
-  // near a typical wide-tile width so the horizontal stretch stays ~1.0; the
-  // data-line strokes use vector-effect="non-scaling-stroke" to stay crisp.
-  const W = 460, H = 92, padL = 42, padR = 36, padT = 8, padB = 16;
-  const plotW = W - padL - padR;
-  const plotH = H - padT - padB;
-
-  function peak(arr) {
-    let m = 0;
-    for (let i = 0; i < arr.length; i++) {
-      const v = Number(arr[i]) || 0;
-      if (v > m) {
-        m = v;
-      }
-    }
-    return m;
-  }
-
-  const mbpsMax = _niceMax(Math.max(1, peak(dl), peak(ul)));
-  const pingMax = _niceMax(Math.max(1, peak(pg)));
-  const n = dl.length;
-  const stepX = plotW / Math.max(1, n - 1);
-
-  function xAt(i) {
-    return padL + i * stepX;
-  }
-
-  function yMbps(v) {
-    return padT + plotH - (Math.min(v, mbpsMax) / mbpsMax) * plotH;
-  }
-
-  function yPing(v) {
-    return padT + plotH - (Math.min(v, pingMax) / pingMax) * plotH;
-  }
-
-  function path(vals, yf) {
-    let d = '';
-    for (let i = 0; i < vals.length; i++) {
-      d += (i === 0 ? 'M' : 'L') + xAt(i).toFixed(1) + ',' + yf(Number(vals[i]) || 0).toFixed(1) + ' ';
-    }
-    return d.trim();
-  }
-
-  const yTicks = [0, mbpsMax / 2, mbpsMax].map(function (v) {
-    return {y: yMbps(v).toFixed(1), label: (Math.round(v * 10) / 10).toLocaleString()};
+  return (d.series || []).map((p) => {
+    const ts = _toEpoch(p.ts);
+    return Number(p.download) > 0
+      ? {ts, from: ts, to: ts, down: Number(p.download), up: Number(p.upload) || 0, ping: Number(p.ping) || 0}
+      : {ts, from: ts, to: ts, failed: true};
   });
-  const pTicks = [0, pingMax].map(function (v) {
-    return {y: yPing(v).toFixed(1), label: String(Math.round(v))};
-  });
-  const xTicks = [
-    {x: xAt(0).toFixed(1), label: xStartLabel, anchor: 'start'},
-    {x: xAt(Math.max(0, n - 1)).toFixed(1), label: xEndLabel, anchor: 'end'},
-  ];
-  return {
-    w: W, h: H,
-    axisX0: padL, axisX1: (W - padR), axisY0: padT, axisY1: (padT + plotH),
-    downPath: path(dl, yMbps),
-    upPath: path(ul, yMbps),
-    pingPath: path(pg, yPing),
-    yTicks: yTicks, pTicks: pTicks, xTicks: xTicks,
-  };
 }
 
-// Build the AXED chart model for the wide-tall tiles (3x2 / 4x2) and the app
-// drawer, over the RECENT per-test series. The simple `sparkPath` chart has no
-// axes + normalises each line independently; this one is scaled and labelled.
-// Returns null when < 2 points (caller hides the chart).
-function speedtestChartModel(series) {
-  if (!Array.isArray(series) || series.length < 2) {
+const _chartMemo = new WeakMap();
+
+// One speed test chart, `kind` 'recent' or 'long': SVG paths over 0..1000 by
+// 0..100, their scales, and the points themselves. Speeds share one scale from
+// zero; ping has a frame of its own below, not a second scale over the first.
+// null when there are fewer than two points.
+function speedtestChart(d, kind) {
+  if (!d) {
     return null;
   }
-  const dl = series.map(function (p) {
-    return Number(p && p.download) || 0;
-  });
-  const ul = series.map(function (p) {
-    return Number(p && p.upload) || 0;
-  });
-  const pg = series.map(function (p) {
-    return Number(p && p.ping) || 0;
-  });
-  return _axedModel(dl, ul, pg,
-                    _fmtChartTs(series[0].ts),
-                    _fmtChartTs(series[series.length - 1].ts));
+  const kept = _chartMemo.get(d) || {};
+  if (kind in kept) {
+    return kept[kind];
+  }
+  const points = _chartPoints(d, kind).filter((p) => p.ts > 0);
+  let chart = null;
+  if (points.length > 1) {
+    const first = points[0].ts;
+    const span = Math.max(1, points[points.length - 1].ts - first);
+    points.forEach((p) => {
+      p.x = Math.round((p.ts - first) / span * 10000) / 10;
+    });
+    const measured = points.filter((p) => !p.failed);
+    const top = _roundTop(Math.max(1, ...measured.map((p) => Math.max(p.down, p.up || 0))));
+    const pingTop = _roundTop(Math.max(1, ...measured.map((p) => p.ping || 0)));
+    // A line stops at a failed test and starts again after it.
+    const line = (key, max) => points.map((p, i) => (p.failed ? '' : (i && !points[i - 1].failed ? 'L' : 'M')
+      + p.x + ',' + (100 - (p[key] || 0) / max * 100).toFixed(1))).join('');
+    chart = {
+      kind, points, top, pingTop,
+      last: points[points.length - 1],
+      down: line('down', top),
+      up: line('up', top),
+      ping: line('ping', pingTop),
+      failed: points.filter((p) => p.failed).map((p) => 'M' + p.x + ',100V88').join(''),
+      failedCount: points.length - measured.length,
+      from: first, middle: first + span / 2, to: first + span,
+      days: kind === 'long' ? (d.trend.bucket_days || 1) : 0,
+    };
+  }
+  _chartMemo.set(d, {...kept, [kind]: chart});
+  return chart;
 }
 
-// Memo: one model per trend block reference. The trend arrays are rebuilt only
-// when the payload is refetched, so keying on the block itself is stable and
-// keeps the model out of every Alpine flush.
-const _stTrendModelMemo = new WeakMap();
+// The point nearest to the pointer.
+function speedtestPointAt(ev, chart) {
+  const box = ev.currentTarget.getBoundingClientRect();
+  let at = (ev.clientX - box.left) / Math.max(1, box.width) * 1000;
+  if (document.documentElement.dir === 'rtl') {
+    at = 1000 - at;
+  }
+  return chart.points.reduce((best, p) => (Math.abs(p.x - at) < Math.abs(best.x - at) ? p : best));
+}
 
-// Build the AXED model for the LONG-HORIZON trend (daily medians out of
-// OmniGrid's own speedtest_samples history). Same dual-axis treatment as the
-// recent-series chart above.
-//
-// This frame previously drew its three lines through a builder that
-// normalised each array to its OWN min/max. Download and upload are both
-// Mbps — so an upload a fifth the size of the download still climbed to the top
-// of the plot and the two read as level. Sharing the Mbps scale is what makes
-// them comparable, and is what lets the frame carry an honest axis.
-//
-// Returns null when there are < 2 daily points (caller hides the chart).
-function speedtestTrendChartModel(trend) {
-  if (!trend || typeof trend !== 'object') {
-    return null;
-  }
-  const dl = Array.isArray(trend.series) ? trend.series : [];
-  if (dl.length < 2) {
-    return null;
-  }
-  const hit = _stTrendModelMemo.get(trend);
-  if (hit) {
-    return hit;
-  }
-  // The companion series share `series`' day buckets + stride, so they line up
-  // index-for-index when present. A short/absent one is simply not drawn.
-  const ul = (Array.isArray(trend.series_upload) && trend.series_upload.length === dl.length)
-    ? trend.series_upload : [];
-  const pg = (Array.isArray(trend.series_ping) && trend.series_ping.length === dl.length)
-    ? trend.series_ping : [];
-  const model = _axedModel(dl, ul, pg,
-                           _fmtChartDate(trend.first_ts),
-                           _fmtChartDate(trend.last_ts));
-  _stTrendModelMemo.set(trend, model);
-  return model;
+// The failed tests on Speedtest Tracker's own page, where they can be deleted:
+// its API has no call for that. '' without an address to open.
+function speedtestFailedUrl(url) {
+  const base = String(url || '').trim().replace(/\/(admin.*)?$/, '');
+  return /^https?:\/\//i.test(base) ? base + '/admin/results?' + encodeURI('filters[status][values][0]=failed') : '';
 }
 
 // True when `app` is a Speedtest Tracker catalog template
@@ -415,7 +258,7 @@ export const extender = {
         {label: t('avg_upload', {n}), value: c.speedtestMbpsLabel(avg.upload)},
       ],
       series: runs,
-      caption: t('trend'),
+      caption: t('trend', {n: runs.length}),
     };
   },
   // Speedtest expanded card takes 2 columns so the chart +
@@ -436,7 +279,7 @@ export const helpers = {
   speedtestPingLabel: fmtPing,
   speedtestPctLabel: fmtPct,
   speedtestProvenance: speedtestProvenance,
-  speedtestSparkPath: sparkPath,
-  speedtestChartModel: speedtestChartModel,
-  speedtestTrendChartModel: speedtestTrendChartModel,
+  speedtestChart: speedtestChart,
+  speedtestPointAt: speedtestPointAt,
+  speedtestFailedUrl: speedtestFailedUrl,
 };

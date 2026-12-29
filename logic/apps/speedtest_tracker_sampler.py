@@ -154,20 +154,21 @@ async def speedtest_tracker_sampler_loop() -> None:
 
 # noinspection DuplicatedCode
 def trend_summary(host_id: str, service_idx: int,
-                  days: Optional[int] = None, *, max_points: int = 90) -> dict:
+                  days: Optional[int] = None, *, max_points: int = 45) -> dict:
     """Long-horizon download/upload/ping trend for one chip from the local
     history. Returns ``{days, samples, median_download, median_upload,
     median_ping, series, first_ts, last_ts}`` where ``series`` is up to
-    ``max_points`` daily-MEDIAN download points (oldest-first, days WITH data
-    only — gaps collapse, since a 0-filled day would read as a misleading
-    outage on a Mbps line). Zeroed shape when no samples yet — never raises."""
+    ``max_points`` MEDIAN downloads, oldest first, each of ``bucket_days`` days;
+    days without a result have no point. ``series_from`` / ``series_to`` are the
+    moments of each point's first and last result. Zeroed shape when no samples
+    yet — never raises."""
     win = int(days) if days else _tuning.tuning_int(_Tunable.SPEEDTEST_HISTORY_DAYS)
     out: dict = {"days": int(win), "samples": 0, "median_download": 0.0,
                  "median_upload": 0.0, "median_ping": 0.0, "series": [],
-                 # Upload + ping daily-median companion series (same buckets as
-                 # `series`) so the chart can toggle metrics, + best/worst
-                 # download seen in the window.
+                 # Upload and ping of the same points, + best/worst download
+                 # seen in the window.
                  "series_upload": [], "series_ping": [],
+                 "series_from": [], "series_to": [], "bucket_days": 1,
                  "best_download": 0.0, "worst_download": 0.0,
                  "failed_count": 0, "failed_pct": 0.0,
                  "first_ts": 0, "last_ts": 0}
@@ -204,31 +205,18 @@ def trend_summary(host_id: str, service_idx: int,
         out["median_ping"] = round(float(median([float(r["ping"]) for r in ok_rows])), 1)
         out["best_download"] = round(max(dls), 2)
         out["worst_download"] = round(min(dls), 2)
-    # Daily-MEDIAN download / upload / ping — bucket by day, median per day,
-    # oldest-first. Only days with data (gaps collapse rather than 0-fill).
-    # Downsample to max_points by striding so a multi-year window stays a tidy
-    # sparkline. Successful rows only (a failed zero would read as a misleading
-    # outage). The three series share the same day buckets + stride so the chart
-    # can overlay / toggle them.
-    dl_day: dict = {}
-    up_day: dict = {}
-    pg_day: dict = {}
-    for r in ok_rows:
-        d = int(r["ts"]) // 86400
-        dl_day.setdefault(d, []).append(float(r["download"]))
-        up_day.setdefault(d, []).append(float(r["upload"]))
-        pg_day.setdefault(d, []).append(float(r["ping"]))
-    days_sorted = sorted(dl_day)
-    daily = [round(float(median(dl_day[d])), 2) for d in days_sorted]
-    daily_up = [round(float(median(up_day[d])), 2) for d in days_sorted]
-    daily_pg = [round(float(median(pg_day[d])), 1) for d in days_sorted]
-    if len(daily) > max_points:
-        stride = len(daily) / float(max_points)
-        idx = [int(i * stride) for i in range(max_points)]
-        daily = [daily[i] for i in idx]
-        daily_up = [daily_up[i] for i in idx]
-        daily_pg = [daily_pg[i] for i in idx]
-    out["series"] = daily
-    out["series_upload"] = daily_up
-    out["series_ping"] = daily_pg
+    # The medians of a day, or of as many days together as keep the line readable.
+    # Every result counts; each point says when its first and last one were.
+    if ok_rows:
+        first_day = int(ok_rows[0]["ts"]) // 86400
+        width = max(1, -(-(int(ok_rows[-1]["ts"]) // 86400 - first_day + 1) // max_points))
+        out["bucket_days"] = width
+        buckets: dict = {}
+        for r in ok_rows:
+            buckets.setdefault((int(r["ts"]) // 86400 - first_day) // width, []).append(r)
+        for _, rs in sorted(buckets.items()):
+            for key, col in (("series", "download"), ("series_upload", "upload"), ("series_ping", "ping")):
+                out[key].append(round(float(median([float(r[col] or 0) for r in rs])), 2))
+            out["series_from"].append(int(rs[0]["ts"]))
+            out["series_to"].append(int(rs[-1]["ts"]))
     return out

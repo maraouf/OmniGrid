@@ -14,7 +14,7 @@
        speedtestIsApp(app)           -- gate "is this a Speedtest chip"
        speedtestMbpsLabel(v)         -- format download/upload Mbps
        speedtestPingLabel(v)         -- format ping ms
-       speedtestSparkPath(series, k) -- SVG `d` attr for the chart -->
+       speedtestChart(data, kind)    -- one chart's paths, scales and points -->
 <!--suppress HtmlUnknownAttribute, HtmlUnknownTag -->
 <template x-if="speedtestIsApp && speedtestIsApp(app) && appsShowExtras(app, inst, (typeof item !== 'undefined' ? item : null))">
   <div class="apps-card-speedtest mt-1 pt-1 border-t border-[var(--border)] space-y-2">
@@ -89,109 +89,7 @@
               </div>
             </div>
           </template>
-          <template x-if="(typeof appsExtrasInDrawer !== 'undefined' && appsExtrasInDrawer) && appsAppData(inst).series && appsAppData(inst).series.length >= 2">
-            <div class="space-y-1 apps-speedtest-trend">
-              <!-- No per-chart reload button — the card header already carries a
-                   refresh pill, so a second reload affordance here is redundant
-                   (operator-flagged). -->
-              <span class="fs-2xs text-[var(--text-faint)] block"
-                    x-text="t('apps.speedtest.trend') || 'Trend (last ' + appsAppData(inst).series.length + ' tests)'"></span>
-              <svg viewBox="0 0 200 32" preserveAspectRatio="none"
-                   class="w-full h-8 apps-card-speedtest-chart">
-                <path :d="speedtestSparkPath(appsAppData(inst).series, 'download', 'upload')"
-                      fill="none" stroke="var(--success)" stroke-width="1.5"/>
-                <path :d="speedtestSparkPath(appsAppData(inst).series, 'upload', 'download')"
-                      fill="none" stroke="var(--info)" stroke-width="1.5"/>
-                <path :d="speedtestSparkPath(appsAppData(inst).series, 'ping')"
-                      fill="none" stroke="var(--warning)" stroke-width="1.5"
-                      stroke-dasharray="2 2"/>
-              </svg>
-              <div class="flex items-center justify-around fs-2xs text-[var(--text-faint)]">
-              <span><span class="inline-block w-2 h-2 rounded-full me-1"
-                          style="background: var(--success);"></span><span
-                x-text="t('apps.speedtest.legend_download') || 'down'"></span></span>
-                <span><span class="inline-block w-2 h-2 rounded-full me-1"
-                            style="background: var(--info);"></span><span
-                  x-text="t('apps.speedtest.legend_upload') || 'up'"></span></span>
-                <span><span class="inline-block w-2 h-2 rounded-full me-1"
-                            style="background: var(--warning);"></span><span
-                  x-text="t('apps.speedtest.legend_ping') || 'ping'"></span></span>
-              </div>
-            </div>
-          </template>
         </div>
-        <!-- Axed trend chart — shown ONLY on the wide-tall tiles (3x2 / 4x2)
-             via CSS (.apps-speedtest-axchart hidden elsewhere; the simple
-             .apps-speedtest-trend above is hidden at those two sizes). Puts
-             download + upload on a SHARED Mbps left axis + ping on a ms right
-             axis over a time x-axis with tick labels so the operator can read
-             absolute values + see the lines relative to one another. The model
-             (paths + ticks) is built once via a single-element x-for over
-             speedtestChartModel(series). preserveAspectRatio is left at the
-             default (meet) so the tick TEXT isn't horizontally stretched. -->
-        <template x-if="(typeof appsExtrasInDrawer !== 'undefined' && appsExtrasInDrawer) && appsAppData(inst).series && appsAppData(inst).series.length >= 2">
-          <div class="apps-speedtest-axchart space-y-1">
-            <template x-for="cm in [speedtestChartModel(appsAppData(inst).series)]" :key="'axc'">
-              <div>
-                <!-- Axes are rendered as EXPLICIT (non-x-for) SVG children: an
-                     Alpine x-for template nested inside an SVG element
-                     instantiates its clones in the HTML namespace, so the
-                     line / text it produces don't render as SVG shapes (the bug
-                     that made the axes vanish while the direct path data lines
-                     drew fine). The tick arrays are fixed-length (yTicks 3 /
-                     pTicks 2 / xTicks 2) so we index them directly. cm is
-                     guaranteed non-null here — the outer x-if gates on
-                     series.length >= 2. -->
-                <!-- viewBox is a STATIC attribute (W/H are fixed constants in
-                     speedtestChartModel: 460 x 92). A `:viewBox` Alpine binding
-                     is silently broken on inline SVG: the HTML parser lowercases
-                     the directive name to `:viewbox` (it is NOT in the SVG
-                     attribute-case-adjustment table, unlike a static viewBox), so
-                     Alpine setAttribute('viewbox', ...) which SVG ignores -> no
-                     valid viewBox -> paths render in raw userspace and the chart
-                     fills only the left ~460px of a wide box (the "half width" /
-                     "scattered" symptom). Keeping it static preserves the case. -->
-                <svg viewBox="0 0 460 92" preserveAspectRatio="none" width="100%"
-                     class="w-full apps-card-speedtest-axchart-svg" role="img"
-                     :aria-label="t('apps.speedtest.chart_aria') || 'Speedtest trend: download and upload in Mbps, ping in ms, over time'">
-                  <!-- Mbps gridlines + left y-axis ticks (0 / half / max) -->
-                  <line :x1="cm.axisX0" :y1="cm.yTicks[0].y" :x2="cm.axisX1" :y2="cm.yTicks[0].y" class="apps-axchart-grid"/>
-                  <line :x1="cm.axisX0" :y1="cm.yTicks[1].y" :x2="cm.axisX1" :y2="cm.yTicks[1].y" class="apps-axchart-grid"/>
-                  <line :x1="cm.axisX0" :y1="cm.yTicks[2].y" :x2="cm.axisX1" :y2="cm.yTicks[2].y" class="apps-axchart-grid"/>
-                  <text :x="cm.axisX0 - 3" :y="cm.yTicks[0].y" text-anchor="end" dominant-baseline="middle" class="apps-axchart-tick" x-text="cm.yTicks[0].label"></text>
-                  <text :x="cm.axisX0 - 3" :y="cm.yTicks[1].y" text-anchor="end" dominant-baseline="middle" class="apps-axchart-tick" x-text="cm.yTicks[1].label"></text>
-                  <text :x="cm.axisX0 - 3" :y="cm.yTicks[2].y" text-anchor="end" dominant-baseline="middle" class="apps-axchart-tick" x-text="cm.yTicks[2].label"></text>
-                  <!-- ping right y-axis ticks (0 / max), ms -->
-                  <text :x="cm.axisX1 + 3" :y="cm.pTicks[0].y" text-anchor="start" dominant-baseline="middle" class="apps-axchart-tick apps-axchart-tick--ping" x-text="cm.pTicks[0].label"></text>
-                  <text :x="cm.axisX1 + 3" :y="cm.pTicks[1].y" text-anchor="start" dominant-baseline="middle" class="apps-axchart-tick apps-axchart-tick--ping" x-text="cm.pTicks[1].label"></text>
-                  <!-- x-axis baseline + first/last time labels -->
-                  <line :x1="cm.axisX0" :y1="cm.axisY1" :x2="cm.axisX1" :y2="cm.axisY1" class="apps-axchart-axis"/>
-                  <text :x="cm.xTicks[0].x" :y="cm.h - 4" class="apps-axchart-tick apps-axchart-tick--start" x-text="cm.xTicks[0].label"></text>
-                  <text :x="cm.xTicks[1].x" :y="cm.h - 4" class="apps-axchart-tick apps-axchart-tick--end" x-text="cm.xTicks[1].label"></text>
-                  <!-- data lines: download + upload (Mbps, left), ping (ms, right, dashed) -->
-                  <path :d="cm.downPath" fill="none" stroke="var(--success)" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
-                  <path :d="cm.upPath" fill="none" stroke="var(--info)" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
-                  <path :d="cm.pingPath" fill="none" stroke="var(--warning)" stroke-width="1.5" stroke-dasharray="2 2" vector-effect="non-scaling-stroke"/>
-                </svg>
-                <div class="flex items-center justify-between fs-3xs text-[var(--text-faint)]">
-                  <span x-text="t('apps.speedtest.axis_mbps') || 'Mbps (down / up)'"></span>
-                  <span x-text="t('apps.speedtest.axis_ms') || 'ms (ping)'"></span>
-                </div>
-                <div class="flex items-center justify-around fs-2xs text-[var(--text-faint)]">
-                  <span><span class="inline-block w-2 h-2 rounded-full me-1"
-                              style="background: var(--success);"></span><span
-                    x-text="t('apps.speedtest.legend_download') || 'down'"></span></span>
-                  <span><span class="inline-block w-2 h-2 rounded-full me-1"
-                              style="background: var(--info);"></span><span
-                    x-text="t('apps.speedtest.legend_upload') || 'up'"></span></span>
-                  <span><span class="inline-block w-2 h-2 rounded-full me-1"
-                              style="background: var(--warning);"></span><span
-                    x-text="t('apps.speedtest.legend_ping') || 'ping'"></span></span>
-                </div>
-              </div>
-            </template>
-          </div>
-        </template>
         <!-- ISP / test-server provenance footnote (Ookla data.isp +
              data.server.name/location). DRAWER-ONLY. Shown when the latest
              result carries it. -->
@@ -199,65 +97,74 @@
              class="fs-2xs text-[var(--text-faint)] truncate"
              :title="speedtestProvenance(appsAppData(inst).latest)"
              x-text="speedtestProvenance(appsAppData(inst).latest)"></div>
-        <!-- Long-horizon trend — from OmniGrid's INDEPENDENT speedtest_samples
-             history (survives the upstream ageing out its own results). Daily-
-             median download sparkline + the median download/upload/ping over
-             the retention window. Shown once the sampler has ≥ 2 daily points. -->
-        <template x-if="(typeof appsExtrasInDrawer !== 'undefined' && appsExtrasInDrawer) && appsAppData(inst).trend && appsAppData(inst).trend.series && appsAppData(inst).trend.series.length >= 2">
-          <div class="space-y-1 pt-1 border-t border-[var(--border)]">
-            <span class="fs-2xs text-[var(--text-faint)] block"
-                  x-text="t('apps.speedtest.longterm', { days: appsAppData(inst).trend.days }) || ('Long-term trend (' + appsAppData(inst).trend.days + ' days)')"></span>
-            <!-- Daily-median download + upload on a SHARED Mbps left axis
-                 (they are the same unit, so scaling each to its own range made
-                 a small upload climb as high as a large download and the two
-                 read as level), ping on its own ms right axis, over a date
-                 x-axis. Same dual-axis model as the recent-series chart above.
-                 Axes are EXPLICIT (non-x-for) SVG children and the viewBox is a
-                 STATIC attribute — see that chart's comment for why both of
-                 those matter inside an inline <svg>. Tick arrays are
-                 fixed-length (yTicks 3 / pTicks 2 / xTicks 2) so we index them
-                 directly; tm is non-null here (the outer x-if gates on
-                 series.length >= 2). -->
-            <template x-for="tm in [speedtestTrendChartModel(appsAppData(inst).trend)]" :key="'sttrend'">
-              <svg viewBox="0 0 460 92" preserveAspectRatio="none" width="100%"
-                   class="w-full apps-card-speedtest-axchart-svg" role="img"
-                   :aria-label="t('apps.speedtest.trend_chart_aria') || 'Long-term speedtest trend: daily median download and upload in Mbps, ping in ms, over time'">
-                <!-- Mbps gridlines + left y-axis ticks (0 / half / max) -->
-                <line :x1="tm.axisX0" :y1="tm.yTicks[0].y" :x2="tm.axisX1" :y2="tm.yTicks[0].y" class="apps-axchart-grid"/>
-                <line :x1="tm.axisX0" :y1="tm.yTicks[1].y" :x2="tm.axisX1" :y2="tm.yTicks[1].y" class="apps-axchart-grid"/>
-                <line :x1="tm.axisX0" :y1="tm.yTicks[2].y" :x2="tm.axisX1" :y2="tm.yTicks[2].y" class="apps-axchart-grid"/>
-                <text :x="tm.axisX0 - 3" :y="tm.yTicks[0].y" text-anchor="end" dominant-baseline="middle" class="apps-axchart-tick" x-text="tm.yTicks[0].label"></text>
-                <text :x="tm.axisX0 - 3" :y="tm.yTicks[1].y" text-anchor="end" dominant-baseline="middle" class="apps-axchart-tick" x-text="tm.yTicks[1].label"></text>
-                <text :x="tm.axisX0 - 3" :y="tm.yTicks[2].y" text-anchor="end" dominant-baseline="middle" class="apps-axchart-tick" x-text="tm.yTicks[2].label"></text>
-                <!-- ping right y-axis ticks (0 / max), ms -->
-                <text :x="tm.axisX1 + 3" :y="tm.pTicks[0].y" text-anchor="start" dominant-baseline="middle" class="apps-axchart-tick apps-axchart-tick--ping" x-text="tm.pTicks[0].label"></text>
-                <text :x="tm.axisX1 + 3" :y="tm.pTicks[1].y" text-anchor="start" dominant-baseline="middle" class="apps-axchart-tick apps-axchart-tick--ping" x-text="tm.pTicks[1].label"></text>
-                <!-- x-axis baseline + first/last date labels -->
-                <line :x1="tm.axisX0" :y1="tm.axisY1" :x2="tm.axisX1" :y2="tm.axisY1" class="apps-axchart-axis"/>
-                <text :x="tm.xTicks[0].x" :y="tm.h - 4" class="apps-axchart-tick apps-axchart-tick--start" x-text="tm.xTicks[0].label"></text>
-                <text :x="tm.xTicks[1].x" :y="tm.h - 4" class="apps-axchart-tick apps-axchart-tick--end" x-text="tm.xTicks[1].label"></text>
-                <!-- data lines: download + upload (Mbps, left), ping (ms, right, dashed) -->
-                <path :d="tm.downPath" fill="none" stroke="var(--success)" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
-                <path :d="tm.upPath" fill="none" stroke="var(--info)" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
-                <path :d="tm.pingPath" fill="none" stroke="var(--warning)" stroke-width="1.5" stroke-dasharray="2 2" vector-effect="non-scaling-stroke"/>
-              </svg>
+        <!-- The recent tests, then OmniGrid's own long history, which outlives the
+             tracker's. DRAWER-ONLY. The axes are HTML: only the lines may be
+             stretched to the width. Alpine templates stay outside the SVGs. -->
+        <template x-if="(typeof appsExtrasInDrawer !== 'undefined' && appsExtrasInDrawer)">
+          <div>
+            <template x-for="c in ['recent', 'long'].map(k => speedtestChart(appsAppData(inst), k)).filter(Boolean)" :key="c.kind">
+              <section class="pt-3 mt-3 border-t border-[var(--border)]" x-data="{ at: null, get now() { return this.at || c.last; } }">
+                <div class="flex items-baseline justify-between gap-3">
+                  <h4 class="fs-xs font-semibold"
+                      x-text="c.kind === 'long' ? t('apps.speedtest.longterm', { from: fmtDateOnly(c.from) }) : t('apps.speedtest.trend', { n: c.points.length })"></h4>
+                  <bdi class="fs-2xs text-[var(--text-faint)]"
+                       x-text="c.days ? fmtDateOnly(now.from) + (c.days > 1 ? ' – ' + fmtDateOnly(now.to) : '') : fmtDateTimeShort(now.ts)"></bdi>
+                </div>
+                <p class="fs-2xs text-[var(--text-faint)]" x-show="c.days > 1" x-text="t('apps.speedtest.longterm_hint', { n: c.days })"></p>
+                <div class="st-chart">
+                  <div class="st-chart-legend">
+                    <span class="st-chart-key--down"><span x-text="t('apps.speedtest.legend_download')"></span> <b x-text="now.failed ? '—' : Math.round(now.down).toLocaleString()"></b></span>
+                    <span class="st-chart-key--up"><span x-text="t('apps.speedtest.legend_upload')"></span> <b x-text="now.failed ? '—' : Math.round(now.up).toLocaleString()"></b></span>
+                    <span class="st-chart-key--ping"><span x-text="t('apps.speedtest.legend_ping')"></span> <b x-text="now.failed ? '—' : Math.round(now.ping)"></b></span>
+                    <span class="st-chart-key--failed" x-show="c.failedCount" x-text="t('apps.speedtest.legend_failed')"></span>
+                  </div>
+                  <div class="st-chart-scale st-chart-scale--speed" aria-hidden="true">
+                    <span x-text="c.top.toLocaleString()" :title="speedtestMbpsLabel(c.top)"></span><span x-text="(c.top / 2).toLocaleString()"></span><span>0</span>
+                  </div>
+                  <svg class="st-chart-speed" viewBox="0 0 1000 100" preserveAspectRatio="none" role="img"
+                       :aria-label="t('apps.speedtest.chart_aria', { from: fmtDateOnly(c.from), to: fmtDateOnly(c.to), top: speedtestMbpsLabel(c.top) })">
+                    <path class="st-chart-grid" d="M0,0H1000M0,50H1000M0,100H1000"/>
+                    <path class="st-chart-line st-chart-line--up" :d="c.up"/>
+                    <path class="st-chart-line st-chart-line--down" :d="c.down"/>
+                    <path class="st-chart-line st-chart-line--failed" :d="c.failed"/>
+                  </svg>
+                  <div class="st-chart-scale st-chart-scale--ping" aria-hidden="true">
+                    <span x-text="speedtestPingLabel(c.pingTop).replace('.0', '')"></span><span>0</span>
+                  </div>
+                  <svg class="st-chart-ping" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
+                    <path class="st-chart-grid" d="M0,0H1000M0,100H1000"/>
+                    <path class="st-chart-line st-chart-line--ping" :d="c.ping"/>
+                  </svg>
+                  <div class="st-chart-pointer" @pointermove="at = speedtestPointAt($event, c)" @pointerdown="at = speedtestPointAt($event, c)" @pointerleave="at = null">
+                    <span class="st-chart-cursor" x-show="at" :style="'--w: ' + (at ? at.x / 10 : 0) + '%'"></span>
+                  </div>
+                  <div class="st-chart-dates" aria-hidden="true">
+                    <template x-for="ts in [c.from, c.middle, c.to]" :key="ts">
+                      <span x-text="c.to - c.from > 172800 ? fmtDateOnly(ts) : fmtDateTimeShort(ts)"></span>
+                    </template>
+                  </div>
+                </div>
+                <template x-if="c.kind === 'long'">
+                  <div class="apps-speedtest-statgrid pt-2">
+                    <template x-for="f in [
+                        [t('apps.speedtest.median_download'), speedtestMbpsLabel(appsAppData(inst).trend.median_download)],
+                        [t('apps.speedtest.median_upload'), speedtestMbpsLabel(appsAppData(inst).trend.median_upload)],
+                        [t('apps.speedtest.median_ping'), speedtestPingLabel(appsAppData(inst).trend.median_ping)],
+                        [t('apps.speedtest.best_download'), speedtestMbpsLabel(appsAppData(inst).trend.best_download)],
+                        [t('apps.speedtest.worst_download'), speedtestMbpsLabel(appsAppData(inst).trend.worst_download)],
+                        [t('apps.speedtest.failed_label'), t('apps.speedtest.failed_stat', { count: appsAppData(inst).trend.failed_count || 0, total: (appsAppData(inst).trend.samples || 0).toLocaleString() })]]" :key="f[0]">
+                      <div class="apps-card-stat">
+                        <div class="fs-2xs text-[var(--text-faint)]" x-text="f[0]"></div>
+                        <div class="fs-sm" x-text="f[1]"></div>
+                      </div>
+                    </template>
+                  </div>
+                </template>
+              </section>
             </template>
-            <div class="flex items-center justify-around fs-2xs text-[var(--text-faint)]">
-              <span><span class="inline-block w-2 h-2 rounded-full me-1" style="background: var(--success);"></span><span x-text="t('apps.speedtest.legend_download') || 'down'"></span></span>
-              <span><span class="inline-block w-2 h-2 rounded-full me-1" style="background: var(--info);"></span><span x-text="t('apps.speedtest.legend_upload') || 'up'"></span></span>
-              <span><span class="inline-block w-2 h-2 rounded-full me-1" style="background: var(--warning);"></span><span x-text="t('apps.speedtest.legend_ping') || 'ping'"></span></span>
-            </div>
-            <div class="fs-2xs text-[var(--text-faint)]"
-                 x-text="(t('apps.speedtest.median_label') || 'Median') + ': ⬇️ ' + speedtestMbpsLabel(appsAppData(inst).trend.median_download) + '  ⬆️ ' + speedtestMbpsLabel(appsAppData(inst).trend.median_upload) + '  🏓 ' + speedtestPingLabel(appsAppData(inst).trend.median_ping)"></div>
-            <!-- Best / worst download seen across the retention window. -->
-            <div x-show="(Number(appsAppData(inst).trend.best_download) || 0) > 0"
-                 class="fs-2xs text-[var(--text-faint)]"
-                 x-text="t('apps.speedtest.best_worst', { best: speedtestMbpsLabel(appsAppData(inst).trend.best_download), worst: speedtestMbpsLabel(appsAppData(inst).trend.worst_download) })"></div>
-            <!-- Reliability: failed / errored tests over the retention window
-                 (amber, only when > 0). A flaky ISP shows up here. -->
-            <div x-show="(Number(appsAppData(inst).trend.failed_count) || 0) > 0"
-                 class="fs-2xs text-[var(--warning)]"
-                 x-text="t('apps.speedtest.failed_stat', { count: (Number(appsAppData(inst).trend.failed_count) || 0), pct: (Number(appsAppData(inst).trend.failed_pct) || 0), days: appsAppData(inst).trend.days }) || ((Number(appsAppData(inst).trend.failed_count) || 0) + ' failed (' + (Number(appsAppData(inst).trend.failed_pct) || 0) + '%) in ' + appsAppData(inst).trend.days + 'd')"></div>
+            <a x-show="speedtestFailedUrl(inst.url) && appsAppData(inst).trend && appsAppData(inst).trend.failed_count" target="_blank" rel="noopener"
+               :href="speedtestFailedUrl(inst.url) || null" class="btn btn-ghost fs-xs mt-3" :title="t('apps.speedtest.failed_open_hint')"
+               x-text="t('apps.speedtest.failed_open')"></a>
           </div>
         </template>
         <!-- Below-floor reliability — % of SUCCESSFUL recent tests below the

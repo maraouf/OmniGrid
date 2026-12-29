@@ -459,7 +459,8 @@ async def fetch_data(host_row: dict, chip: dict, *,
         )
     # Averages over the most-recent N points (per-instance `avg_window`,
     # default 10) — windowed so a single anomalous spike doesn't dominate.
-    sample = series[:_avg_window(chip)]
+    # A failed test measured nothing and is no part of an average.
+    sample = [p for p in series if p["download"] > 0][:_avg_window(chip)]
     n = len(sample)
     if n > 0:
         avg = {

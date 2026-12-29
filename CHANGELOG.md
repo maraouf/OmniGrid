@@ -172,6 +172,8 @@ this whole block to `[X.Y.0]` and adds a fresh empty `[Unreleased]` above.
 
 ### Changed
 
+- **Clearer speed test graphs.** Speedtest Tracker's details show the last tests and the long history as two graphs of the same kind: real dates, download and upload on one scale, ping in a frame of its own, and the figures of the point under the pointer. A failed test is a red mark instead of a drop to zero, and no longer lowers the averages. The long history uses every result instead of a selection of days.
+- **A way to clear failed speed tests.** A button opens Speedtest Tracker's own list of failed tests, where they can all be ticked and deleted. OmniGrid can't delete them itself, because the tracker offers no such call.
 - **The clock in the top bar says which time it shows.** The city and time zone of your device are under the time, for example "New York · EST".
 - **The weather can follow you.** Turn on **Show the weather where this device is** in Settings → Profile, and the top bar, the Weather card and the Moon card use the place you are in. Your browser asks for permission first. If it can't tell, the location you saved is used. Prayer Times and reminders keep using the saved location.
 - **Admin and Stats pages no longer scroll sideways.** The pages are wider, and a table that still doesn't fit shows each row as a small card with its headings beside the values. Schedules show what a job does under its name and how long it took under its last run, and Sessions name the browser and system instead of a long line of text.
@@ -227,6 +229,7 @@ this whole block to `[X.Y.0]` and adds a fresh empty `[Unreleased]` above.
 
 ### Fixed
 
+- **Lines in the app graphs are even.** In a stretched graph, steep parts of a line came out several times as thick as flat ones.
 - **Posters appear much faster.** The release calendar and the lists of Radarr, Sonarr, Lidarr, Readarr and Seerr loaded each poster in full size to show it as a thumbnail. They now load a small one, and the full one only where a site has nothing smaller.
 - **Speedtest Tracker shows your latest speed test.** OmniGrid asked for results without an order and was given the oldest, so the card, its averages, the assistant and Telegram could show a test from long ago. The long-term trend stayed empty for the same reason and fills up again after this update.
 - **An app card with many hosts no longer draws over its own figures.** The squares, one per host, get smaller when there are many and stay in their corner.
