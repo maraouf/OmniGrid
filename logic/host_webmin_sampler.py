@@ -40,6 +40,7 @@ from logic.db import (
     active_host_stats_providers as _active_providers,
     iter_curated_hosts,
 )
+from logic.host_metrics_sampler import record_providers_ok
 from logic.settings_keys import Settings
 
 
@@ -292,6 +293,7 @@ async def host_webmin_sampler_loop() -> None:
                         rows.append(row)
                 if rows:
                     await _persist_tick(rows)
+                    await record_providers_ok([r[1] for r in rows], "webmin")
                 # Per-tick visibility — same shape as the Pulse +
                 # Beszel samplers. Webmin is per-host (not hub-batch)
                 # so the columns describe `probed=K` (probes that

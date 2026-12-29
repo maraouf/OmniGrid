@@ -40,9 +40,18 @@ def _legacy() -> ssl.SSLContext:
     return ctx
 
 
+def _public_and_system() -> ssl.SSLContext:
+    """Certificates checked against httpx's own CA list and the operating
+    system's, which is where the owner installs the CA of the home network."""
+    ctx = httpx.create_ssl_context()
+    ctx.load_default_certs()
+    return ctx
+
+
 _BUILDERS: dict[str, Callable[[], ssl.SSLContext]] = {
     "http": httpx.create_ssl_context,  # what httpx itself uses for verify=True
     "system": ssl.create_default_context,  # the operating system's own CA list
+    "public+system": _public_and_system,
     "unverified": _unverified,
     "legacy": _legacy,
 }

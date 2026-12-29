@@ -76,7 +76,7 @@ from logic.coerce import as_list
 from logic.merge import resolve_probe_target as _resolve_probe_target
 from logic.merge import dedupe_shared_pool_totals as _dedupe_shared_pool_totals
 import time
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 # IDE contract: PyCharm/Pyright can't trace `from X import *`, so the
 # wildcard above leaves every resolved name flagged as "Unresolved
@@ -1078,6 +1078,7 @@ async def _process_hub_provider(
     providers_hit: list[str],
     active,
     counted: set,
+    has_readings: Callable[[dict], bool] = bool,
 ) -> None:
     """Canonical state machine for a HUB-style provider (Pulse, Beszel).
 
@@ -1090,6 +1091,8 @@ async def _process_hub_provider(
       4. on hit:
          - if `<status_field>` is down/paused/unreachable: put that status
            on the row, and record a failure when hub_ok
+         - with no figure in it (`has_readings`): keep what it says of
+           the machine, but count it as a failure, not as an answer
          - else: merge stats into `merged`, append to `providers_hit`,
            record success
       5. on miss + hub_ok: record "host not found in hub map" failure
@@ -1128,6 +1131,14 @@ async def _process_hub_provider(
                 await _record_provider_outcome(
                     h["id"], name, False,
                     error=f"{name} status={st}",
+                    round_threshold=pause_round_threshold,
+                )
+        elif not has_readings(stats):
+            _merge_best(merged, stats)
+            if hub_ok and first_look:
+                await _record_provider_outcome(
+                    h["id"], name, False,
+                    error=f"{name.capitalize()} knows this host but sends no readings for it",
                     round_threshold=pause_round_threshold,
                 )
         else:
@@ -1232,6 +1243,7 @@ async def _merge_one_host(h: dict, state: dict, *, force: bool = False,
         providers_hit=providers_hit,
         active=active,
         counted=state.setdefault("_counted", set()),
+        has_readings=_pulse.has_readings,
     )
 
     # SNMP — runs AFTER Pulse but BEFORE Beszel so the unix-
@@ -2621,7 +2633,7 @@ def _shape_host_api_row(
         host_status = "up" if ping_alive else "down"
     elif providers_hit:
         host_status = "up"
-    elif s.get("_stale_fields") and (not probed or _answered_lately(h["id"])):
+    elif (s.get("_stale_fields") or s.get("_fresh_ts")) and (not probed or _answered_lately(h["id"])):
         # Only while nobody has asked yet, or when the host missed a single
         # round. A host that was asked and did not answer is not "up"
         # because it once was, and neither is one known to be silent.

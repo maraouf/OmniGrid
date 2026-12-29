@@ -71,8 +71,6 @@ _token_cache: dict[tuple[str, str], _TokenEntry] = {}
 # instead print the warning ONCE per (host_key) for the lifetime of the
 # process. If mounts start appearing later (operator fixed the agent),
 # we clear the host's entry so a future regression would re-warn.
-# The "sample system_id has no efs key" line uses its own one-shot
-# guard (`_warned_sample_no_efs`) so it doesn't fire every cycle either.
 #
 # Cardinality cap: a fleet with rotating ephemeral
 # hostnames (uncommon but possible — short-lived k8s pods, dev VMs)
@@ -87,7 +85,6 @@ _token_cache: dict[tuple[str, str], _TokenEntry] = {}
 
 _WARNED_NO_MOUNTS_CAP = 1024
 _warned_no_mounts: _OrderedDict[str, None] = _OrderedDict()
-_warned_sample_no_efs: bool = False
 
 
 def _warned_no_mounts_add(host_key: str) -> None:
@@ -1411,41 +1408,13 @@ async def probe_hub(
             _mark_unreachable()
         return {"systems": {}, "error": str(e)}
 
-    # Log the first system_stats row's ``efs`` contents so a
-    # user can confirm what Beszel is actually sending for each
-    # host. An empty ``efs`` on a machine with multiple mounts means
-    # the Beszel agent wasn't started with ``EXTRA_FILESYSTEMS=...``.
-    # The "no efs key" warning is guarded by a one-shot module flag
-    # so it doesn't print every gather cycle — the hint is useful at
-    # startup but becomes noise on subsequent ticks.
-    if latest_stats:
-        global _warned_sample_no_efs
-        sample_sid = next(iter(latest_stats))
-        sample = _as_dict(latest_stats[sample_sid])
-        efs = sample.get("efs")
-        if efs:
-            shape = "dict" if isinstance(efs, dict) else type(efs).__name__
-            # Pull keys in a way that narrows cleanly for pyright /
-            # PyCharm — `if isinstance` blocks per shape, vs the
-            # earlier double-ternary that PyCharm flagged for redundant
-            # parens around the inner conditional.
-            if isinstance(efs, dict):
-                keys = list(efs.keys())
-            elif isinstance(efs, list):
-                keys = efs
-            else:
-                keys = []
-            print(f"[beszel] sample efs for system_id={sample_sid!r}: "
-                  f"type={shape} count={len(keys)} keys={keys[:8]}")
-            # If ``efs`` reappears after a prior warning (operator set
-            # EXTRA_FILESYSTEMS), reset the one-shot so a future
-            # regression re-warns.
-            _warned_sample_no_efs = False
-        elif not _warned_sample_no_efs:
-            print(f"[beszel] sample system_id={sample_sid!r} has no 'efs' key — "
-                  f"agent probably not configured with EXTRA_FILESYSTEMS "
-                  f"(this warning is suppressed on subsequent ticks)")
-            _warned_sample_no_efs = True
+    # Say once per system which extra disks its agent sends, and again when that
+    # changes. An agent without EXTRA_FILESYSTEMS sends none, which is normal.
+    for sid, raw in latest_stats.items():
+        efs = _as_dict(raw).get("efs")
+        names = tuple(sorted(map(str, efs))) if isinstance(efs, (dict, list)) else ()
+        if _efs_diag_changed(f"sample:{sid}", names):
+            print(f"[beszel] INFO system_id={sid!r} extra disks: {list(names[:8]) or 'none'}")
 
     out: dict[str, dict] = {}
     services_match_count = 0

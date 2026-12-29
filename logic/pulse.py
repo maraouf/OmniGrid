@@ -23,6 +23,7 @@ Beszel.
 """
 from __future__ import annotations
 import asyncio
+import difflib
 import math
 
 import time
@@ -30,7 +31,11 @@ from typing import Callable, Optional
 
 import httpx
 
+from logic.log_gate import OnChange
 from logic.merge import normalize_arch as _normalize_arch
+
+# What was last said about each name and each reply; see logic/log_gate.py.
+_said = OnChange()
 
 
 def _headers(token: str) -> dict:
@@ -68,9 +73,8 @@ _version_cache: dict[str, str] = {}  # base_url → version string
 _current_probe_base_url: str = ""
 
 # Versions whose payload uses bytes for mem/disk fields. Anything not
-# matching this list (including unknown versions) falls through to the
-# magnitude heuristic.
-_PULSE_BYTES_VERSIONS_PREFIX = ("4.", "5.")
+# older than v3 or unreadable falls through to the magnitude heuristic.
+_FIRST_BYTES_MAJOR = 4
 
 
 def _pulse_uses_bytes(base_url: str) -> Optional[bool]:
@@ -80,11 +84,12 @@ def _pulse_uses_bytes(base_url: str) -> Optional[bool]:
     v = _version_cache.get(base_url or "")
     if not v:
         return None
-    if v.startswith(_PULSE_BYTES_VERSIONS_PREFIX):
+    major = v.lstrip("vV").split(".")[0]
+    if not major.isdigit():
+        return None
+    if int(major) >= _FIRST_BYTES_MAJOR:
         return True
-    if v.startswith("3."):
-        return False
-    return None
+    return False if major == "3" else None
 
 
 def _value_is_gib(value: float, base_url: str = "") -> bool:
@@ -737,7 +742,17 @@ async def _probe_pulse_impl(
         )):
             _mark_unreachable()
         return {"hosts": {}, "error": str(e)}
-    # Nodes live at ``state.nodes`` in every Pulse version we've seen.
+    resources = state.get("resources")
+    if (isinstance(resources, list) and resources
+            and not any(state.get(k) for k in ("nodes", "vms", "containers", "hosts", "dockerHosts"))):
+        from logic.pulse_resources import hosts as _resource_hosts
+        found, machines = _resource_hosts(resources)
+        if _said.changed("reply", ("resources", tuple(sorted(machines)))):
+            print(f"[pulse] probe: resources format, {len(resources)} entries, "
+                  f"{len(machines)} machines: {sorted(machines, key=str.lower)}")
+        _mark_reachable()
+        return _reply(found)
+    # Nodes live at ``state.nodes`` in every Pulse version up to v5.
     nodes = state.get("nodes") or []
 
     def _looks_like_guest(item) -> bool:
@@ -803,7 +818,7 @@ async def _probe_pulse_impl(
                 collected.extend(_harvest(_v, inherited_node))
         return collected
 
-    guests: list = _harvest(state)
+    guests: list = _harvest({k: v for k, v in state.items() if k != "resources"})
     # Also walk each node's sub-dicts — some builds attach guests
     # there. Stamp the parent node name so ``extract_guest_stats``
     # can report "on pve-1" even when the guest lacks ``node``.
@@ -828,29 +843,9 @@ async def _probe_pulse_impl(
         unique_guests.append(g)
     guests = unique_guests
 
-    print(f"[pulse] probe: state top-level keys={sorted(state.keys())} "
-          f"nodes={len(nodes)} guests={len(guests)}")
-    # Schema-discovery diagnostic for Pulse v4's `hosts` / `containers`
-    # top-level arrays. Pulse v4 hosts records (Pulse-agent-tracked Linux
-    # hosts, not PVE guests) live in this array. Currently
-    # `extract_guest_stats` is shaped for PVE-guest
-    # schema (cpu top-level / mem / maxmem / disk / maxdisk) and reads
-    # zeros from Pulse hosts records because their schema is different.
-    # This dump captures hosts[0] + containers[0] sample shapes so we
-    # can write a proper extractor.
-    import json as _dbg_json
-    for top_key in ("hosts", "containers", "dockerHosts"):
-        arr = state.get(top_key) or []
-        if isinstance(arr, list) and arr:
-            sample = arr[0] or {}
-            if isinstance(sample, dict):
-                print(f"[pulse] probe: state.{top_key}[0] fields={sorted(sample.keys())} "
-                      f"count={len(arr)}")
-                try:
-                    raw = _dbg_json.dumps(sample, default=str)[:1200]
-                except (TypeError, ValueError):
-                    raw = repr(sample)[:1200]
-                print(f"[pulse] probe: state.{top_key}[0] RAW={raw}")
+    if _said.changed("reply", ("lists", tuple(sorted(state.keys())), bool(nodes), bool(guests))):
+        print(f"[pulse] probe: state top-level keys={sorted(state.keys())} "
+              f"nodes={len(nodes)} guests={len(guests)}")
     # The raw node/guest schema dumps that used to print here were removed.
     # They existed to discover which fields a given Pulse version carries;
     # that is settled, and they were emitting a 1,200-character JSON blob
@@ -882,23 +877,6 @@ async def _probe_pulse_impl(
     # Guests come second so their keys don't collide with node keys —
     # if a guest happens to share a name with a node (rare), the guest
     # wins because it has more specific stats.
-    # Dump per-mount detection on the first guest so operators can
-    # see whether Pulse is even emitting multi-mount data. The
-    # ``_pulse_mounts`` helper walks disks / filesystems /
-    # mountpoints / storage / config.mountpoints — empty output
-    # means Pulse isn't reporting those keys for this guest type,
-    # and we fall back to the synthesised single "/" entry.
-    if guests:
-        g0 = guests[0] or {}
-        mp_keys: list[str] = [k for k in ("disks", "filesystems", "mountpoints",
-                                          "storage") if k in g0]
-        if isinstance(g0.get("config"), dict) and "mountpoints" in g0["config"]:
-            mp_keys.append("config.mountpoints")
-        parsed = _pulse_mounts(g0, 1024 ** 3)
-        print(f"[pulse] sample guest mount keys present={mp_keys} "
-              f"parsed_count={len(parsed)} "
-              f"names={[m.get('n') for m in parsed[:5]]}")
-
     for g in guests:
         if not isinstance(g, dict):
             continue
@@ -932,7 +910,6 @@ async def _probe_pulse_impl(
     # `extract_pulse_host_stats` instead of `extract_guest_stats`
     # which assumes PVE shape and would return zeros.
     pulse_hosts_arr = state.get("hosts") or []
-    pulse_hosts_added = 0
     if isinstance(pulse_hosts_arr, list):
         for ph in pulse_hosts_arr:
             if not isinstance(ph, dict):
@@ -942,15 +919,11 @@ async def _probe_pulse_impl(
             # (operator's curated `pulse_name` typically matches
             # this), then `hostname`, then `name`. Each non-empty
             # alias gets registered so lookup is forgiving.
-            keys_added = _register_pulse_host_keys(
+            _register_pulse_host_keys(
                 ph, stats, _add,
                 name_keys=("host", "hostname", "name"),
                 id_keys=("id",),
             )
-            if keys_added:
-                pulse_hosts_added += 1
-    print(f"[pulse] probe: pulse_hosts_array_added={pulse_hosts_added} "
-          f"(of {len(pulse_hosts_arr) if isinstance(pulse_hosts_arr, list) else 0} entries in state.hosts)")
 
     # Pulse v4 `dockerHosts` array — Docker daemons (separate from
     # the `containers` array which is per-container PVE LXCs).
@@ -959,27 +932,38 @@ async def _probe_pulse_impl(
     # / `cpuCount`. extract_pulse_host_stats handles both via the
     # multi-path probes.
     pulse_docker_hosts_arr = state.get("dockerHosts") or []
-    pulse_docker_hosts_added = 0
     if isinstance(pulse_docker_hosts_arr, list):
         for dh in pulse_docker_hosts_arr:
             if not isinstance(dh, dict):
                 continue
             stats = extract_pulse_host_stats(dh)
             stats["pulse_kind"] = "docker_host"  # distinguishable from plain "host"
-            keys_added = _register_pulse_host_keys(
+            _register_pulse_host_keys(
                 dh, stats, _add,
                 name_keys=("hostname", "displayName", "name"),
                 id_keys=("id", "agentId", "machineId"),
             )
-            if keys_added:
-                pulse_docker_hosts_added += 1
-    print(f"[pulse] probe: pulse_docker_hosts_added={pulse_docker_hosts_added} "
-          f"(of {len(pulse_docker_hosts_arr) if isinstance(pulse_docker_hosts_arr, list) else 0} entries in state.dockerHosts)")
-    print(f"[pulse] probe: indexed keys={sorted(out.keys())}")
     # Latch reachable on success so the next probe gets its full
     # timeout back. Mirrors the Beszel reachable-latch pattern.
     _mark_reachable()
-    return {"hosts": out, "error": None}
+    return _reply(out)
+
+
+def has_readings(stats: Optional[dict]) -> bool:
+    """Whether Pulse sent a figure for this machine, not only its name."""
+    return bool(stats) and any(
+        _num(stats.get(k)) > 0
+        for k in ("host_cpu_percent", "host_mem_total", "host_disk_total", "host_uptime_s"))
+
+
+def _reply(found: dict[str, dict]) -> dict:
+    """The probe's answer. Machines without a single figure between them mean
+    Pulse changed its format again: that is an error, not a healthy source, and
+    it is Pulse's own, so no host is blamed for it."""
+    if found and not any(has_readings(s) for s in found.values()):
+        return {"hosts": {}, "error": "Pulse answered without any readings OmniGrid understands; "
+                                      "its version may be newer than this one supports"}
+    return {"hosts": found, "error": None}
 
 
 def extract_pulse_host_stats(host: dict) -> dict:
@@ -1176,23 +1160,22 @@ def lookup(pulse_hosts: dict, needle: str) -> Optional[dict]:
     an exact-key hit misses; returns ``None`` on no match.
     """
     if not pulse_hosts or not needle:
-        print(f"[pulse] lookup: short-circuit "
-              f"(hosts={len(pulse_hosts) if pulse_hosts else 0} "
-              f"needle={needle!r})")
         return None
     if needle in pulse_hosts:
-        print(f"[pulse] lookup: exact hit {needle!r}")
+        if _said.changed(("lookup", needle), "hit"):
+            print(f"[pulse] lookup: exact hit {needle!r}")
         return pulse_hosts[needle]
     key = needle.strip().lower()
     if not key:
-        print(f"[pulse] lookup: needle normalised to empty {needle!r}")
         return None
     for k, v in pulse_hosts.items():
         if k.strip().lower() == key:
-            print(f"[pulse] lookup: fuzzy hit {needle!r} → {k!r}")
+            if _said.changed(("lookup", needle), k):
+                print(f"[pulse] lookup: fuzzy hit {needle!r} → {k!r}")
             return v
-    print(f"[pulse] lookup: MISS needle={needle!r} normalised={key!r} "
-          f"known_keys={sorted(pulse_hosts.keys())}")
+    if _said.changed(("lookup", needle), None):
+        near = difflib.get_close_matches(key, [k.lower() for k in pulse_hosts], n=5, cutoff=0.5)
+        print(f"[pulse] lookup: MISS needle={needle!r} among {len(pulse_hosts)} names, closest={near}")
     return None
 
 

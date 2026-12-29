@@ -45,6 +45,7 @@ from logic.db import (
     active_host_stats_providers as _active_providers,
     iter_curated_hosts,
 )
+from logic.host_metrics_sampler import record_providers_ok
 from logic.settings_keys import Settings
 
 
@@ -422,6 +423,7 @@ async def host_beszel_sampler_loop() -> None:
                         await _persist_services(hid, services_raw, now)
                 if rows:
                     await _persist_tick(rows)
+                    await record_providers_ok([r[1] for r in rows], "beszel")
                 # One-line tick summary so operators can confirm the
                 # sampler is alive AND see where each host fell on the
                 # lookup-vs-shape gate. `curated`=N hosts in the curated

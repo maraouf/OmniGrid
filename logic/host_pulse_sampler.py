@@ -35,6 +35,7 @@ from logic import pulse as _pulse
 from logic import tuning
 from logic.counter_rate import pair_rate
 from logic.tuning import Tunable
+from logic.log_gate import OnChange
 from logic.db import (
     db_conn,
     get_setting,
@@ -42,6 +43,7 @@ from logic.db import (
     active_host_stats_providers as _active_providers,
     iter_curated_hosts,
 )
+from logic.host_metrics_sampler import record_providers_ok
 from logic.settings_keys import Settings
 # Numeric-coercion helpers — shared logic.coerce leaf module, aliased to
 # the legacy underscore names so call sites are unchanged.
@@ -57,6 +59,7 @@ from logic.coerce import (
 # cancel / restart so the post-restart first delta is correctly
 # SKIPPED rather than stamping a synthesized zero.
 _last_counters: dict[str, tuple[float, float, float]] = {}
+_said = OnChange()
 
 
 def _curated_pulse_hosts() -> list[dict]:
@@ -124,6 +127,9 @@ def _shape_row_for_db(host_id: str, stats: dict, now: float) -> Optional[tuple]:
     rx_total = stats.get("host_net_rx_total_bytes")
     tx_total = stats.get("host_net_tx_total_bytes")
     nr_bps, ns_bps = pair_rate(_last_counters, host_id, now, rx_total, tx_total)
+    if nr_bps is None and ns_bps is None:
+        # Pulse v6 sends the rate itself, not a counter.
+        nr_bps, ns_bps = stats.get("pulse_rx_bps"), stats.get("pulse_tx_bps")
     # Skip-empty: if every value is null / 0 / missing, don't insert.
     cpu_f = _safe_float(cpu)
     mem_total_f = _safe_float(mem_total)
@@ -138,10 +144,9 @@ def _shape_row_for_db(host_id: str, stats: dict, now: float) -> Optional[tuple]:
         # Diagnostic — operator chasing "wrote=0 even though looked_up>0"
         # needs to see WHICH field came back null for which host. The
         # tick summary's `wrote=0` only tells us the gate fired; this
-        # per-host trace tells us why. Throttled at the sampler tick
-        # cadence (~5 min) so safe to print verbatim. Lists the first
-        # 12 stats keys + first 3 sample values so we can tell whether
-        # extract_guest_stats produced the host_* prefix at all.
+        # per-host trace tells us why, once per host until it recovers.
+        if not _said.changed(host_id, "empty"):
+            return None
         sample_keys = sorted(stats.keys())[:12] if isinstance(stats, dict) else []
         print(
             # `INFO` right after the tag is load-bearing, not decoration:
@@ -159,6 +164,7 @@ def _shape_row_for_db(host_id: str, stats: dict, now: float) -> Optional[tuple]:
             f"stats_keys={sample_keys}"
         )
         return None
+    _said.changed(host_id, "readings")
     return (
         int(now), host_id,
         _float_or_none(cpu),
@@ -294,6 +300,7 @@ async def host_pulse_sampler_loop() -> None:
                         rows.append(row)
                 if rows:
                     await _persist_tick(rows)
+                    await record_providers_ok([r[1] for r in rows], "pulse")
                 # One-line tick summary — same shape as the
                 # host_beszel_sampler. Lets operators confirm the
                 # sampler is alive AND see where hosts fall on the

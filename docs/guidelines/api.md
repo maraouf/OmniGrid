@@ -418,6 +418,9 @@ state to scripted callers:
   `/api/hosts/one/{id}` shares the in-flight hub probe via the
   single-flight lock, so each row's eventual upgrade gets the fresh
   data without re-paying the probe cost.
+- CPU, memory and disk on `/api/hosts/list` come from the newest
+  background readings (at most three sampling rounds old). A field that
+  has none keeps its last saved value and is named in `_stale_fields`.
 
 Scripts that need authoritative data should poll until both flags read
 `false` (or use `?force=true` to await a fresh gather synchronously —

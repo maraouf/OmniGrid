@@ -1046,6 +1046,35 @@ def _record_ok_db(host_id: str, provider: str) -> bool:
     return had_row
 
 
+async def record_providers_ok(host_ids: list[str], provider: str) -> None:
+    """Record that these hosts answered in one round of ``provider``'s sampler.
+
+    One transaction for the round instead of one per host. A host whose check
+    is paused is left alone: only the owner resumes it. One with failures on
+    record goes through :func:`record_provider_outcome`, which clears them and
+    tells the open pages.
+    """
+    try:
+        failing = await run_write(_record_round_ok, host_ids, provider)
+    except sqlite3.Error as e:
+        print(f"[host_metrics_sampler] {provider} last_ok upsert failed: {e}")
+        return
+    for host_id in failing:
+        await record_provider_outcome(host_id, provider, True)
+
+
+def _record_round_ok(host_ids: list[str], provider: str) -> list[str]:
+    """Stamp the healthy hosts; return the ones with unpaused failures."""
+    now = int(time.time())
+    with db_conn() as c:
+        paused = {r[0]: bool(r[1]) for r in c.execute(
+            "SELECT host_id, paused FROM host_failure_state WHERE provider = ?", (provider,))}
+        c.executemany(
+            "INSERT OR REPLACE INTO host_provider_last_ok (host_id, provider, last_ok_ts) VALUES (?, ?, ?)",
+            [(h, provider, now) for h in host_ids if h not in paused])
+    return [h for h in host_ids if paused.get(h) is False]
+
+
 async def _record_ne_failure(host_id: str, error: str) -> None:
     """Record one failed node-exporter probe: the node-exporter row first, then
     — unless that just paused it — the whole-host window. One dead exporter

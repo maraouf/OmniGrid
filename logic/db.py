@@ -336,6 +336,12 @@ _SLOW_QUERY_SKIP_PATH_SUBSTRINGS: tuple[str, ...] = (
     "\\sqlite3\\",
     "/contextlib.py",  # db_conn() context manager bookkeeping
     "\\contextlib.py",
+    "/concurrent/futures/",  # a worker thread's own frames
+    "\\concurrent\\futures\\",
+    "/threading.py",
+    "\\threading.py",
+    "/logic/writes.py",  # the turn every write takes
+    "\\logic\\writes.py",
 )
 
 
@@ -363,16 +369,18 @@ def _resolve_caller_site() -> str:
         # and avoids the much-more-expensive `inspect.stack()` (which
         # builds a list of FrameInfo objects for the full traversal).
         depth = 1
+        own = "<unknown>"
         while True:
             try:
                 frame = _sys._getframe(depth)
             except ValueError:
-                # Walked past the top of the stack without finding a
-                # non-infrastructure frame. Should never happen in
-                # practice (the route handler / sampler is always
-                # somewhere up the stack) but defence-in-depth.
-                return "<unknown>"
+                # Nothing above this module: one of its helpers was handed
+                # straight to a worker thread (`WriteBatch.apply`). Name the
+                # helper; the statement in the log line says the table.
+                return own
             path = frame.f_code.co_filename
+            if path.replace("\\", "/").endswith("/logic/db.py"):
+                own = f"logic/db.py:{frame.f_code.co_name}:{frame.f_lineno}"
             if not any(needle in path for needle in _SLOW_QUERY_SKIP_PATH_SUBSTRINGS):
                 # Found the operator-meaningful frame. Strip the
                 # repo prefix so the output reads as a relative path

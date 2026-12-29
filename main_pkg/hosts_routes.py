@@ -613,6 +613,8 @@ async def hosts_list_payload(force: bool = False, timings: Optional[list] = None
         # Snapshot table not yet migrated, or DB temporarily unavailable
         # — degrade gracefully to "no fallback data".
         snapshots = {}
+    from logic import fresh_readings as _fresh
+    _fresh_rows = _fresh.latest([h["id"] for h in curated if h.get("enabled", True) and h.get("id")])
     _phase("snapshots")
 
     # Bulk-prefetch port-scan / http-probe / service-sample data for the
@@ -693,6 +695,7 @@ async def hosts_list_payload(force: bool = False, timings: Optional[list] = None
             except (TypeError, KeyError, AttributeError):
                 pass
             merged = container[h["id"]]
+        _fresh.overlay(merged, _fresh_rows.get(h["id"]) or [])
         # Port-scan history fold-in — same call as `_merge_one_host`'s
         # path so the LIST endpoint surfaces previously-scanned ports
         # for hosts whose live providers are currently unreachable.

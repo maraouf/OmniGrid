@@ -61,15 +61,16 @@ def disk_table(c, host_id: str, since: int = 0) -> str | None:
     if not candidates:
         return None
     shown = _shown_total(host_id)
+    return min(candidates, key=lambda n: off_by(n[2], shown))[0]
+
+
+def off_by(total: int, shown: int) -> float:
+    """How far a size is from the page's; 0 when they agree or the page shows
+    none, so that `min` keeps the order the candidates came in."""
     if shown <= 0:
-        return candidates[0][0]
-
-    def off_by(total: int) -> float:
-        """How far a size is from the page's; 0 when they agree."""
-        off = abs(total - shown) / shown
-        return 0.0 if off <= _SAME_SIZE else off
-
-    return min(candidates, key=lambda n: off_by(n[2]))[0]
+        return 0.0
+    off = abs(total - shown) / shown
+    return 0.0 if off <= _SAME_SIZE else off
 
 
 def readings(c, host_id: str, table: str, since: int) -> list[tuple[int, int, int]]:

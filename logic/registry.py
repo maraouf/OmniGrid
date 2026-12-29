@@ -967,8 +967,10 @@ async def _get_release_notes_impl(image: str) -> dict:
         out = {"ok": False, "error": "could not parse image reference"}
         _release_notes_cache[image] = {"ts": time.time(), "data": out}
         return out
-    async with httpx.AsyncClient(timeout=10.0, verify=await shared_context("http")) as client:
+    registry_tls = await shared_context("public+system" if verify_tls_for(reg) else "unverified")
+    async with httpx.AsyncClient(timeout=10.0, verify=registry_tls) as client:
         labels = await _fetch_image_config_labels(client, image)
+    async with httpx.AsyncClient(timeout=10.0, verify=await shared_context("http")) as client:
         source_url = (
             labels.get("org.opencontainers.image.source")
             or labels.get("org.opencontainers.image.url")

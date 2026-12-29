@@ -26,6 +26,7 @@ def test_unchecked_kinds_do_not_check_and_checked_ones_do(monkeypatch):
     monkeypatch.setattr(tls, "_cache", {})
     kinds = {k: asyncio.run(tls.shared_context(k)).verify_mode for k in tls._BUILDERS}
     assert kinds == {"http": ssl.CERT_REQUIRED, "system": ssl.CERT_REQUIRED,
+                     "public+system": ssl.CERT_REQUIRED,
                      "unverified": ssl.CERT_NONE, "legacy": ssl.CERT_NONE}
 
 
