@@ -24,7 +24,7 @@
           :class="settings.public_ip_enabled ? 'pill-ok' : 'pill-muted'"
           x-text="settings.public_ip_enabled ? t('admin_integrations.enabled_pill') : t('admin_integrations.disabled_pill')"></span>
   </div>
-  <p class="fs-xs text-[var(--text-faint)] mb-3 leading-snug max-w-[720px]"
+  <p class="fs-xs text-[var(--text-faint)] mb-3 leading-snug"
      x-text="t('admin_public_ip.intro')"></p>
 
   <!-- Master switch — the plain `public_ip_enabled` DB setting (like

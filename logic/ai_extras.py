@@ -2193,7 +2193,7 @@ def record_ai_call(
         # rate-card edit. None when no entry matches (model not in
         # RATE_CARD) — dashboard renders "—" via aiFormatCost null
         # branch instead of misleading $0.0000.
-        cost_usd = compute_cost_usd(provider, model or "", prompt_t, completion_t)
+        cost_usd = compute_cost_usd(provider, model or "", prompt_t, completion_t, now_ts)
         # Coarse accuracy signal — see logic/ai.py:score_accuracy.
         # `text` is read from history_events for the heuristic; the
         # caller already passes it in events for both palette + filter

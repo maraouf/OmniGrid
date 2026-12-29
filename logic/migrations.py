@@ -676,6 +676,24 @@ def _migration_009_drop_duplicate_ts_indexes(conn: sqlite3.Connection) -> None:
                 conn.execute(f'DROP INDEX "{name}"')
 
 
+def _migration_010_price_ai_calls_again(conn: sqlite3.Connection) -> None:
+    """Work out the cost of every stored AI call again, at the price of its day.
+
+    Newer models had no price and were stored without a cost, and several
+    others were stored at a price that was never theirs. A model that still has
+    no known price keeps what it has.
+    """
+    from logic.ai import compute_cost_usd
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ai_jobs'").fetchone():
+        return
+    for row in conn.execute(
+        "SELECT id, provider, model, prompt_tokens, completion_tokens, ts FROM ai_jobs WHERE total_tokens > 0"
+    ).fetchall():
+        cost = compute_cost_usd(*tuple(row)[1:])
+        if cost is not None:
+            conn.execute("UPDATE ai_jobs SET cost_usd = ? WHERE id = ?", (cost, row[0]))
+
+
 MIGRATIONS: List[Tuple[int, str, MigrationFn]] = [
     (1, "flip_ssh_per_host_to_opt_in", _migration_001_flip_ssh_per_host_to_opt_in),
     (2, "split_provider_host_pk", _migration_002_split_provider_host_pk),
@@ -686,4 +704,5 @@ MIGRATIONS: List[Tuple[int, str, MigrationFn]] = [
     (7, "rename_user_location_keys", _migration_007_rename_user_location_keys),
     (8, "relax_auth_source_check", _migration_008_relax_auth_source_check),
     (9, "drop_duplicate_ts_indexes", _migration_009_drop_duplicate_ts_indexes),
+    (10, "price_ai_calls_again", _migration_010_price_ai_calls_again),
 ]

@@ -18,7 +18,7 @@
           :class="(registryRows || []).length ? 'pill-ok' : 'pill-muted'"
           x-text="t('admin_registries.count_pill', {count: (registryRows || []).length})"></span>
   </div>
-  <p class="fs-xs text-[var(--text-faint)] mb-3 leading-snug max-w-[720px]"
+  <p class="fs-xs text-[var(--text-faint)] mb-3 leading-snug"
      x-text="t('admin_registries.intro')"></p>
 
   <!-- Rows. Each is one registry hostname exactly as an image reference
@@ -76,7 +76,7 @@
         <!-- Turning verification off is a real decision, so say what it
              costs at the moment it's made rather than only in the docs. -->
         <p x-show="row.verify_tls === false"
-           class="fs-2xs text-[var(--text-faint)] mt-2 leading-snug max-w-[520px]"
+           class="fs-2xs text-[var(--text-faint)] mt-2 leading-snug"
            x-text="t('admin_registries.fields.verify_tls_off_hint')"></p>
 
         <!-- Test. The optional repository turns "the credential logs in"
@@ -88,12 +88,12 @@
           <!-- The shared test component stacks its button above its result
                box, so it gets its own row: inside a flex row beside the
                input, the growing result box drags the button off-centre. -->
-          <input type="text" class="input w-full max-w-[420px]" aria-label="Repository" :aria-label="t('admin_registries.fields.test_repository')" :id="'reg-repo-' + idx"
+          <input type="text" class="input w-full" aria-label="Repository" :aria-label="t('admin_registries.fields.test_repository')" :id="'reg-repo-' + idx"
                  :value="registryTestRepo[idx] || ''"
                  @input="registryTestRepo = {...registryTestRepo, [idx]: $event.target.value}"
                  :disabled="isReadonly()"
                  placeholder="user/image:latest">
-          <p class="fs-2xs text-[var(--text-faint)] mt-1 leading-snug max-w-[520px]"
+          <p class="fs-2xs text-[var(--text-faint)] mt-1 leading-snug"
              x-text="t('admin_registries.fields.test_repository_help')"></p>
           <div class="mt-2" x-data="{ tcRun: () => testRegistryRow(idx), tcResult: () => (registryTests[idx] || null) }">
             <!-- INCLUDE: _components/og-test-connection.html -->

@@ -79,3 +79,58 @@ def test_the_samples_chart_labels_do_not_touch(tmp_path) -> None:
             assert x2 - x1 > (len(a) + len(b)) / 2 * 6, (name, a, b)
     # A day keeps its own name west of Greenwich.
     assert out["one"]["at"][0][1] == "28/09/2026"
+    # The newest bar is always named, and a week by both its ends.
+    assert out["weeks"]["at"][-1][1] == "21/12 – 27/12"
+    assert out["month"]["at"][-1][1] == "28/10/2026"
+
+
+def test_a_day_starts_at_midnight_in_omnigrid_s_time_zone(tmp_path) -> None:
+    """Days were cut at midnight UTC, so an evening in New York was already tomorrow."""
+    out = json.loads(run_isolated(tmp_path, """
+import calendar, json
+from logic import schema
+from logic.db import set_setting
+from logic.settings_keys import Settings
+import main
+from main_pkg.admin_stats_routes import _bar_at, _stats_bars
+schema.init_db()
+set_setting(Settings.SCHEDULER_TIMEZONE, "America/New_York")
+now = calendar.timegm((2026, 12, 30, 2, 0, 0))  # still the 29th there
+res = {}
+for name, step, days in (("week", 7 * 86400, 90), ("day", 86400, 7)):
+    bars = _stats_bars(step, now - days * 86400, now)
+    res[name] = [len(bars), bars[0][1], bars[-1][1], bars[-1][0], bars[_bar_at(bars, now)][1],
+                 bars[_bar_at(bars, bars[1][0] - 1)][1]]
+res["hours"] = [b[1] for b in _stats_bars(3600, now - 3600, now)]
+print("OUT" + json.dumps(res))
+""").split("OUT")[1])
+    assert out["day"] == [8, "2026-12-22", "2026-12-29", 1798520400, "2026-12-29", "2026-12-22"]
+    assert out["week"][:3] == [13, "2026-09-30", "2026-12-23"]
+    assert out["hours"] == ["2026-12-30T01:00", "2026-12-30T02:00"]
+
+
+def test_traffic_is_averaged_over_the_time_that_was_measured(tmp_path) -> None:
+    """Today's figure was divided by a whole day, however early it was."""
+    out = json.loads(run_isolated(tmp_path, """
+import asyncio, json, time
+from logic import schema
+from logic.db import db_conn
+import main
+from main_pkg.admin_stats_routes import api_admin_stats_network as page
+schema.init_db()
+now = int(time.time())
+with db_conn() as c:
+    c.executemany("INSERT INTO host_net_samples (ts, host_id, rx_bytes_per_s, tx_bytes_per_s) VALUES (?, 'a', 100, 50)",
+                  [(now - i * 300,) for i in range(1, 500)])
+    c.commit()
+out = asyncio.run(page(hours=168, _admin=None))
+print("OUT" + json.dumps([[round(p["rx_bps"]), round(p["tx_bps"]), p["date"][:2]] for p in out["timeseries"]]))
+""").split("OUT")[1])
+    assert len(out) >= 2 and all(p == [100, 50, "20"] for p in out), out
+
+
+@pytest.mark.parametrize("path", sorted((ROOT / "static/_partials/admin").glob("*.html")), ids=lambda p: p.stem)
+def test_an_admin_page_uses_its_whole_width(path) -> None:
+    """Prayer Times stopped at half the page. Only a dialog has a width of its own."""
+    for tag in re.findall(r"<[a-z]+\b[^>]*\bmax-w-\[[4-9]\d\dpx\][^>]*>", path.read_text(encoding="utf-8")):
+        assert "panel--float" in tag, tag

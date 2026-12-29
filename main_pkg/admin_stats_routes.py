@@ -56,6 +56,7 @@ from logic.settings_keys import (  # noqa: E402,F401 — explicit for IDE; runti
     ai_provider_base_url_key,
 )
 import asyncio
+import bisect
 import json
 import time
 from main import sqlite3  # noqa: E402,F401 — explicit-from-facade for IDE; used only in `except sqlite3.Error`
@@ -208,6 +209,36 @@ def _effective_sample_tables(c) -> "list[tuple]":
             prov = name[:-len("_samples")]
             out.append((name, prov, prov + " per-tick", "ts", "host_id"))
     return out
+
+
+def _stats_bars(step: int, since: int, now: int) -> "list[tuple[int, str]]":
+    """Where each bar of a Stats chart starts, oldest first, with its name.
+
+    Bars of a day or more start at midnight in OmniGrid's own time zone and are
+    named by that day; shorter ones are named by the UTC moment they start."""
+    from datetime import datetime, time as clock, timedelta
+    from logic.schedules import scheduler_tz
+    if step < 86400:
+        return [(t, time.strftime("%Y-%m-%dT%H:%M", time.gmtime(t)))
+                for t in range(since - since % step, now + 1, step)]
+    tz = scheduler_tz()
+    day, today = (datetime.fromtimestamp(t, tz=tz).date() for t in (since, now))
+    bars: "list[tuple[int, str]]" = []
+    while day <= today:
+        start = datetime.combine(day, clock.min, tzinfo=tz)
+        bars.append((int(start.timestamp()), day.isoformat()))
+        day += timedelta(days=round(step / 86400))
+    return bars
+
+
+def _bar_at(bars: "list[tuple[int, str]]", ts: int) -> int:
+    """Which bar of ``_stats_bars`` a moment belongs to."""
+    return max(0, bisect.bisect_right(bars, (ts, "~")) - 1)
+
+
+# Rows are counted in SQL per quarter of an hour, which every time zone's
+# midnight falls on, and the quarters are then put in their bars.
+_QUARTER = 900
 
 
 # In-process cache for the dashboard summary card endpoint. The total-samples
@@ -1279,30 +1310,22 @@ async def api_admin_stats_network(
                 # not the per-host average. A previous AVG-based query
                 # immediately discarded its result before falling back to
                 # this SUM query; lint-flagged as dead code, removed.
-                rows = c.execute(
-                    "SELECT (ts / ?) * ? AS bucket_ts, "
-                    "       SUM(rx_bytes_per_s) AS rx, "
-                    "       SUM(tx_bytes_per_s) AS tx "
-                    "  FROM host_net_samples "
-                    " WHERE ts >= ? "
-                    " GROUP BY bucket_ts "
-                    " ORDER BY bucket_ts ASC",
-                    (bucket, bucket, cutoff),
-                ).fetchall()
-                # Each bucket may aggregate multiple ticks per host
-                # (cadence < bucket size). Average across ticks within the
-                # bucket so the value reflects the bucket's mean throughput
-                # rather than the sum-of-rates-by-tick (which would scale
-                # linearly with bucket size). Computed in Python so the
-                # division stays clean across SQLite versions.
-                ticks_per_bucket = max(1, bucket // cadence)
+                bars = _stats_bars(bucket, int(cutoff), int(time.time()))
+                sums = [[0.0, 0.0, 0, 0] for _ in bars]  # rx, tx, first and last reading
+                for start, rx, tx, first, last in c.execute(
+                    "SELECT (ts / ?) * ?, SUM(rx_bytes_per_s), SUM(tx_bytes_per_s), MIN(ts), MAX(ts) "
+                    "  FROM host_net_samples WHERE ts >= ? GROUP BY 1 ORDER BY 1",
+                    (_QUARTER, _QUARTER, cutoff),
+                ):
+                    at = sums[_bar_at(bars, int(start))]
+                    at[:] = [at[0] + (rx or 0), at[1] + (tx or 0), at[2] or int(first), int(last)]
+                # Averaged over the rounds the readings span, not over the whole bar:
+                # today is not over yet, and the oldest bar may be partly deleted.
                 out["timeseries"] = [
-                    {
-                        "bucket_ts": int(r["bucket_ts"] if hasattr(r, "keys") else r[0]),
-                        "rx_bps": float((r["rx"] if hasattr(r, "keys") else r[1] or 0) / ticks_per_bucket),
-                        "tx_bps": float((r["tx"] if hasattr(r, "keys") else r[2] or 0) / ticks_per_bucket),
-                    }
-                    for r in rows
+                    {"bucket_ts": start, "date": name,
+                     "rx_bps": rx / rounds, "tx_bps": tx / rounds}
+                    for (start, name), (rx, tx, first, last) in zip(bars, sums) if first
+                    for rounds in [max(1, round((last - first) / cadence) + 1)]
                 ]
         except Exception as e:  # noqa: BLE001
             out["error"] = str(e)
@@ -1597,7 +1620,7 @@ async def api_admin_stats_ai_cost(
                 rows = c.execute(
                     "SELECT provider, model, "
                     "       COALESCE(SUM(total_tokens), 0) AS tokens, "
-                    "       COALESCE(SUM(cost_usd), 0.0) AS cost, "
+                    "       SUM(cost_usd) AS cost, "  # NULL: no price is known
                     "       COUNT(*) AS jobs "
                     "  FROM ai_jobs "
                     " WHERE ts >= ? AND model IS NOT NULL AND model != '' "
@@ -1610,7 +1633,7 @@ async def api_admin_stats_ai_cost(
                         "provider": r["provider"] if hasattr(r, "keys") else r[0],
                         "model": r["model"] if hasattr(r, "keys") else r[1],
                         "tokens": int(r["tokens"] if hasattr(r, "keys") else r[2]),
-                        "cost_usd": float(r["cost"] if hasattr(r, "keys") else r[3]),
+                        "cost_usd": _row_get(r, "cost", 3),
                         "jobs": int(r["jobs"] if hasattr(r, "keys") else r[4]),
                     }
                     for r in rows
@@ -1629,25 +1652,19 @@ async def api_admin_stats_ai_cost(
                     range_key = "30d"
                 range_seconds = _stats_range_seconds(range_key) or 0
                 range_cutoff = now_ts - range_seconds
-                bucket_seconds = _stats_bucket_seconds_for_range(range_key)
-                # Avg response time over operator-selected window, bucketed.
-                rows = c.execute(
-                    f"SELECT CAST((ts / {bucket_seconds}) AS INTEGER) * {bucket_seconds} AS bucket_ts, "
-                    "        AVG(response_time_ms) AS avg_ms, "
-                    "        COUNT(*) AS jobs "
-                    "  FROM ai_jobs "
-                    " WHERE ts >= ? AND response_time_ms IS NOT NULL "
-                    " GROUP BY bucket_ts "
-                    " ORDER BY bucket_ts ASC",
+                # Avg response time over the window; a bar without a call is left out.
+                bars = _stats_bars(_stats_bucket_seconds_for_range(range_key), range_cutoff, now_ts)
+                sums = [[0.0, 0] for _ in bars]
+                for r in c.execute(
+                    "SELECT ts, response_time_ms FROM ai_jobs WHERE ts >= ? AND response_time_ms IS NOT NULL",
                     (range_cutoff,),
-                ).fetchall()
+                ):
+                    at = sums[_bar_at(bars, int(r[0]))]
+                    at[0] += float(r[1])
+                    at[1] += 1
                 out["avg_response_time_trend"] = [
-                    {
-                        "bucket_ts": int(r["bucket_ts"] if hasattr(r, "keys") else r[0]),
-                        "avg_ms": float(r["avg_ms"] if hasattr(r, "keys") else r[1] or 0),
-                        "jobs": int(r["jobs"] if hasattr(r, "keys") else r[2]),
-                    }
-                    for r in rows
+                    {"bucket_ts": start, "date": name, "avg_ms": total / jobs, "jobs": jobs}
+                    for (start, name), (total, jobs) in zip(bars, sums) if jobs
                 ]
                 # Top 10 most expensive single calls in the operator-selected window.
                 rows = c.execute(
@@ -1760,24 +1777,21 @@ def _compute_admin_stats_samples(range_str: str = "90d") -> dict:
     #   7d  → 1-day buckets   (7 bars)
     #   30d → 1-day buckets   (30 bars)
     #   90d → 1-WEEK buckets  (13 bars)
-    # A bucket is named after the moment it starts, in `bucket_fmt`; rows are
-    # put in theirs by counting whole buckets from the first one. Grouping by
-    # the name alone made 92 daily bars out of 90d.
-    range_spec = {
-        "1h": {"sql_offset": "-1 hour", "bucket_fmt": "%Y-%m-%dT%H:00", "bucket_seconds": 3600},
-        "24h": {"sql_offset": "-24 hours", "bucket_fmt": "%Y-%m-%dT%H:00", "bucket_seconds": 3600},
-        "7d": {"sql_offset": "-7 days", "bucket_fmt": "%Y-%m-%d", "bucket_seconds": 86400},
-        "30d": {"sql_offset": "-30 days", "bucket_fmt": "%Y-%m-%d", "bucket_seconds": 86400},
-        "90d": {"sql_offset": "-90 days", "bucket_fmt": "%Y-%m-%d", "bucket_seconds": 604800},
-    }
-    sel = range_spec.get(range_str) or range_spec["90d"]
-    bucket_fmt = sel["bucket_fmt"]
-    bucket_seconds = int(sel["bucket_seconds"])
-    first_bucket = 0
-    bucket_totals: dict[str, int] = {}
+    from logic.tuning import (
+        STATS_RANGE_SECONDS, Tunable, stats_bucket_seconds_for_range, tuning_int,
+    )
+    if range_str not in STATS_RANGE_SECONDS:
+        range_str = "90d"
+    now = int(time.time())
+    cutoff_ts = now - STATS_RANGE_SECONDS[range_str]
+    # Every bar up to now is there from the start, so an empty stretch still shows.
+    bars = _stats_bars(stats_bucket_seconds_for_range(range_str), cutoff_ts, now)
+    totals = [0] * len(bars)
     out: dict = {
         "tables": [], "grand_total": 0, "errors": [],
-        "range": range_str if range_str in range_spec else "90d",
+        "range": range_str,
+        # Most samples are deleted after this many days, which the chart has to say.
+        "kept_days": tuning_int(Tunable.STATS_HISTORY_DAYS),
         "daily_totals": [],  # back-compat alias of bucket_totals
         "bucket_totals": [],
     }
@@ -1786,23 +1800,6 @@ def _compute_admin_stats_samples(range_str: str = "90d") -> dict:
             # Resolve the effective table roster (explicit spec + any
             # auto-discovered *_samples table) now that we have a connection.
             spec = _effective_sample_tables(c)
-            # Compute the cutoff once per request — cheaper than
-            # threading it through the per-table loop AND ensures every
-            # table queries against the same wall-clock anchor.
-            try:
-                cutoff_ts = int(c.execute(
-                    f"SELECT strftime('%s', 'now', '{sel['sql_offset']}')"
-                ).fetchone()[0])
-            except (sqlite3.Error, ValueError, TypeError):
-                cutoff_ts = 0
-            # Buckets start on the hour or at midnight UTC. Every one up to now is
-            # there from the start, so an empty stretch still shows as bars of 0.
-            first_bucket = cutoff_ts - cutoff_ts % min(bucket_seconds, 86400)
-            if cutoff_ts > 0:
-                for start in range(first_bucket, int(time.time()) + 1, bucket_seconds):
-                    bucket_totals[c.execute(
-                        "SELECT strftime(?, ?, 'unixepoch')", (bucket_fmt, start),
-                    ).fetchone()[0]] = 0
             for table, provider, kind, ts_col, host_col in spec:
                 row: dict = {
                     "name": table,
@@ -1847,30 +1844,14 @@ def _compute_admin_stats_samples(range_str: str = "90d") -> dict:
                                 pass
                     out["grand_total"] += row["rows"]
                     out["tables"].append(row)
-                    # Per-bucket query for the chart. Skip on empty
-                    # tables AND skip when the cutoff failed
-                    # (cutoff_ts == 0 means strftime didn't return a
-                    # number — bail rather than scan whole-table).
-                    # Bucket format is parameterised by the operator's
-                    # `?range=` choice (see `range_spec` above) so the
-                    # same loop covers 1-minute / 1-hour / 1-day
-                    # bucketing.
-                    if row["rows"] > 0 and cutoff_ts > 0:
+                    if row["rows"] > 0:
                         try:
-                            bucket_rows = c.execute(
-                                f"SELECT strftime('{bucket_fmt}', {first_bucket} + "
-                                f'CAST(("{ts_col}" - {first_bucket}) / {bucket_seconds} AS INTEGER) * {bucket_seconds}, '
-                                f"'unixepoch') AS d, COUNT(*) AS n "
-                                f'  FROM "{table}" '
-                                f' WHERE "{ts_col}" > ? '
-                                f' GROUP BY d',
+                            for start, n in c.execute(
+                                f'SELECT CAST("{ts_col}" / {_QUARTER} AS INTEGER) * {_QUARTER}, COUNT(*) '
+                                f'  FROM "{table}" WHERE "{ts_col}" > ? GROUP BY 1',
                                 (cutoff_ts,),
-                            ).fetchall()
-                            for r in bucket_rows:
-                                d = r[0] if isinstance(r, (list, tuple)) else r["d"]
-                                n = r[1] if isinstance(r, (list, tuple)) else r["n"]
-                                if d:
-                                    bucket_totals[d] = bucket_totals.get(d, 0) + int(n or 0)
+                            ):
+                                totals[_bar_at(bars, int(start))] += int(n)
                         except (sqlite3.Error, ValueError, TypeError):
                             # Table may lack the ts column or have a
                             # quirky type — skip the bucket query
@@ -1887,17 +1868,8 @@ def _compute_admin_stats_samples(range_str: str = "90d") -> dict:
                     out["errors"].append({"table": table, "error": str(tbl_err)})
     except (sqlite3.Error, OSError, RuntimeError) as samples_err:
         out["error"] = str(samples_err)
-    # Bucket-totals output: sorted ASC by bucket-key so the SPA
-    # chart can plot left-to-right without re-sorting client-side.
-    # Each entry is `{date: <bucket-key>, total: N}` — a single line
-    # summed across every sample-bearing table. Bucket-key shape
-    # depends on the `?range=` (minute / hour / day). The legacy
-    # `daily_totals` field is kept as an alias of `bucket_totals` for
-    # back-compat with any caller that hardcoded the old field name.
-    flattened = [
-        {"date": d, "total": bucket_totals[d]}
-        for d in sorted(bucket_totals.keys())
-    ]
+    # Oldest first. `daily_totals` is the older name of the same list.
+    flattened = [{"date": name, "total": n} for (_, name), n in zip(bars, totals)]
     out["bucket_totals"] = flattened
     out["daily_totals"] = flattened
     return out

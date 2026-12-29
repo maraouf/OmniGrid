@@ -525,12 +525,14 @@
         "col_tokens": "Tokens",
         "col_cost": "Cost",
         "col_jobs": "Calls",
-        "empty": "No AI calls recorded in the last 30 days."
+        "empty": "No AI calls recorded in the last 30 days.",
+        "no_price": "— means OmniGrid doesn't know that model's price. The totals above leave its cost out."
       },
       "rt_trend": {
         "title": "Response time trend",
-        "hint": "Mean response time per bucket over the operator-selected window. A creeping trend often precedes a model-side outage or a rate-limit throttle.",
+        "hint": "How long answers took on average, in each hour, day or week with a call. A slow rise often comes before an outage at the provider or a rate limit.",
         "col_day": "Day",
+        "col_week": "Week",
         "col_avg_ms": "Avg",
         "col_jobs": "Calls",
         "empty": "Not enough response-time data yet.",
@@ -585,13 +587,17 @@
         "title": "Tables that couldn't be queried"
       },
       "daily_chart": {
-        "title": "Samples written per bucket",
-        "hint": "Total across every sample-bearing table, bucketed per the selected range. A flat-zero band means a sampler stopped writing; a sudden slope-up usually means a host or stack was added.",
+        "title_hour": "Stored samples by hour",
+        "title_day": "Stored samples by day",
+        "title_week": "Stored samples by week",
+        "hint": "How many of the samples OmniGrid holds now were taken in each bar's time, over all tables. Most samples are deleted after {days} days, so older bars hold only the few that are kept longer. A gap within the last {days} days means a sampler stopped.",
         "empty": "No samples in the selected window yet — samplers haven't run long enough or no tables have data.",
         "row_unit": "rows",
         "bar_tooltip": "{date}: {count} rows",
         "legend_total": "Total: {n}",
-        "legend_days": "Buckets: {n}",
+        "legend_hour": "Hours: {n}",
+        "legend_day": "Days: {n}",
+        "legend_week": "Weeks: {n}",
         "range_label": "Time range"
       },
       "drill_down": {

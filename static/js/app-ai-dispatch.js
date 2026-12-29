@@ -217,25 +217,7 @@ export default {
   // 220px. Mirrors the disk-projection chart visual treatment but
   // standalone since the data shape and the calling surface are
   // distinct.
-  // SVG bar chart for the Stats → Samples "Samples written per
-  // bucket" panel. Replaces the earlier pure-CSS bar chart so x +
-  // y axes can render proper tick labels (operator-flagged
-  // 2026-05-11). Backend `/api/admin/stats/samples?range=X` returns
-  // `bucket_totals: [{date: <bucket-key>, total: N}, ...]`
-  // ascending; bucket-key is `YYYY-MM-DD` for daily windows,
-  // `YYYY-MM-DDTHH:00` for hourly (24h), `YYYY-MM-DDTHH:MM` for
-  // minutely (1h). Y-axis: 5 evenly-spaced ticks rounded to nice
-  // numbers. X-axis: ~6 tick labels, evenly-spaced across the
-  // window (first/last always shown). Hover on a bar reveals
-  // `<bucket>: N rows` via :title for cheap tooltip without a
-  // separate tooltip layer.
-  // Avg-response-time trend chart for Stats → AI Cost. Same SVG
-  // shape as `_renderSamplesBucketChart` (axes + gridlines + bars)
-  // so the visual treatment lands consistently across Stats charts
-  // per the operator-flagged unification ask. Points
-  // carry `{bucket_ts, avg_ms, jobs}` from the backend's bucketed
-  // SQL query; bucket size adapts per the unified rule (1h/24h →
-  // hour, 7d/30d → day, 90d → week).
+  // Response times on Stats → AI cost, one bar per hour, day or week.
   // Called from `static/_partials/stats/ai_cost.html` via x-html —
   // PyCharm can't trace HTML-attribute calls into ESM modules.
   // noinspection JSUnusedGlobalSymbols
@@ -259,107 +241,9 @@ export default {
     return hit;
   },
   _renderAiCostTrendChartBuild(points, range) {
-    if (!Array.isArray(points) || points.length === 0) {
-      return '';
-    }
-    // 90d range packs the X-axis with dense `dd/MM/yyyy` labels.
-    // Rotate -45° + reserve a wider bottom pad to keep dates legible
-    // (parallels `_renderSamplesBucketChart`'s treatment).
-    const W = 720, H = 220;
-    const rotateXLabels = ((range || '').toString() === '90d');
-    const PAD_L = 56, PAD_R = 12, PAD_T = 12, PAD_B = rotateXLabels ? 60 : 28;
-    const plotW = W - PAD_L - PAD_R;
-    const plotH = H - PAD_T - PAD_B;
-    const n = points.length;
-    const barW = plotW / n;
-    const yMaxRaw = Math.max(1, ...points.map(p => p.avg_ms || 0));
-    const niceMax = (v) => {
-      if (v <= 0) {
-        return 1;
-      }
-      const exp = Math.pow(10, Math.floor(Math.log10(v)));
-      const r = v / exp;
-      const stepMul = (r <= 1) ? 1 : (r <= 2) ? 2 : (r <= 5) ? 5 : 10;
-      return stepMul * exp;
-    };
-    const yMax = niceMax(yMaxRaw);
-    const Y = (v) => PAD_T + (1 - (v / Math.max(1, yMax))) * plotH;
-    const X = (i) => PAD_L + i * barW;
-    const yTicks = [0, 1, 2, 3, 4].map(i => {
-      const v = (yMax / 4) * i;
-      return {v, y: Y(v).toFixed(1), label: this.t('common.unit_ms_inline', {n: Math.round(v).toLocaleString()})};
-    });
-    const tickCount = Math.min(6, n);
-    const xIdxs = [];
-    if (tickCount === 1) {
-      xIdxs.push(0);
-    } else {
-      for (let i = 0; i < tickCount; i++) {
-        xIdxs.push(Math.round((i / (tickCount - 1)) * (n - 1)));
-      }
-    }
-    const dedup = Array.from(new Set(xIdxs));
-    const r = (range || '30d').toString();
-    // Per-bucket x-tick formatter — hour buckets render the
-    // user-pref time-only format, day + week buckets render the
-    // user-pref date-only format. Both routes through the shared
-    // `_user{Time,Date}OnlyFormat` strippers so the chart honours
-    // the operator's Formats preference (Settings → Profile).
-    const _timeOnlyFmt = this._userTimeOnlyFormat();
-    const _dateOnlyFmt = this._userDateOnlyFormat();
-    const fmtXLabel = (ts) => {
-      if (!ts) {
-        return '';
-      }
-      const dt = new Date(Number(ts) * 1000);
-      if (r === '1h' || r === '24h') {
-        return this._applyDateTimeFormat(dt, _timeOnlyFmt);
-      }
-      return this._applyDateTimeFormat(dt, _dateOnlyFmt);
-    };
-    const esc = (s) => this._logEscape(String(s));
-    let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" height="' + H + '" preserveAspectRatio="none" style="display:block;">';
-    for (const t of yTicks) {
-      svg += '<line x1="' + PAD_L + '" y1="' + t.y + '" x2="' + (W - PAD_R) + '" y2="' + t.y
-        + '" stroke="var(--chart-grid)" stroke-width="0.5" stroke-dasharray="2,2"></line>';
-      svg += '<text x="' + (PAD_L - 6) + '" y="' + (Number(t.y) + 4) + '" text-anchor="end" fill="var(--text-faint)" class="stats-chart-axis">'
-        + esc(t.label) + '</text>';
-    }
-    const totalBarW = Math.max(1, barW - 1);
-    for (let i = 0; i < n; i++) {
-      const p = points[i];
-      const v = Number(p.avg_ms || 0);
-      const bx = X(i).toFixed(2);
-      const by = Y(v).toFixed(2);
-      const bh = (PAD_T + plotH - Y(v)).toFixed(2);
-      const tip = this.t('stats.ai_cost.rt_trend.bar_tooltip', {
-        date: fmtXLabel(p.bucket_ts),
-        ms: Math.round(v).toLocaleString(),
-        jobs: Number(p.jobs || 0).toLocaleString(),
-      });
-      svg += '<rect x="' + bx + '" y="' + by + '" width="' + totalBarW.toFixed(2)
-        + '" height="' + bh + '" fill="var(--primary)" fill-opacity="0.7">'
-        + '<title>' + esc(tip) + '</title>'
-        + '</rect>';
-    }
-    for (const i of dedup) {
-      const p = points[i];
-      if (!p) {
-        continue;
-      }
-      const cx = (X(i) + barW / 2).toFixed(1);
-      if (rotateXLabels) {
-        const ly = (H - PAD_B + 16).toFixed(1);
-        svg += '<text x="' + cx + '" y="' + ly + '" text-anchor="end" fill="var(--text-faint)" class="stats-chart-axis"'
-          + ' transform="rotate(-45 ' + cx + ' ' + ly + ')">'
-          + esc(fmtXLabel(p.bucket_ts)) + '</text>';
-      } else {
-        svg += '<text x="' + cx + '" y="' + (H - 8) + '" text-anchor="middle" fill="var(--text-faint)" class="stats-chart-axis">'
-          + esc(fmtXLabel(p.bucket_ts)) + '</text>';
-      }
-    }
-    svg += '</svg>';
-    return svg;
+    const ms = (v) => Math.round(v || 0).toLocaleString();
+    return this._statsBarChart(points, range, (p) => p.avg_ms, (v) => this.t('common.unit_ms_inline', {n: ms(v)}),
+      (date, p) => this.t('stats.ai_cost.rt_trend.bar_tooltip', {date, ms: ms(p.avg_ms), jobs: Number(p.jobs || 0).toLocaleString()}));
   },
   async _runCommandPaletteAi(payload) {
     const query = (payload && payload.query) || '';

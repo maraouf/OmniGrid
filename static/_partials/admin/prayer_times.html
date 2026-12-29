@@ -17,13 +17,13 @@
           :class="settings.prayer_times_enabled ? 'pill-ok' : 'pill-muted'"
           x-text="settings.prayer_times_enabled ? t('admin_integrations.enabled_pill') : t('admin_integrations.disabled_pill')"></span>
   </div>
-  <p class="fs-xs text-[var(--text-faint)] mb-3 leading-snug max-w-[720px]"
+  <p class="fs-xs text-[var(--text-faint)] mb-3 leading-snug"
      x-text="t('admin_prayer_times.intro') || 'Show the five daily prayers + the Hijri date on a custom-dashboard widget card, and let the AI assistant + Telegram bot answer prayer-time and Hijri-calendar questions. Times come from the AlAdhan API (api.aladhan.com — free, no API key). The widget uses each user\'s saved location (Settings → Profile); set a calculation method + Asr school below.'"></p>
 
   <!-- Master switch (prayer_times_enabled — a plain DB setting like
        weather_enabled, loads with settingsLoaded; NOT a tunable). Help
        text BEFORE the checkbox per the canonical admin-section pattern. -->
-  <p class="fs-xs text-[var(--text-faint)] mb-1 leading-snug max-w-[720px]"
+  <p class="fs-xs text-[var(--text-faint)] mb-1 leading-snug"
      x-text="t('admin_prayer_times.enable_hint') || 'When off, the widget shows a disabled state and no outbound call to api.aladhan.com is made.'"></p>
   <label class="flex items-center gap-2 fs-sm cursor-pointer mb-3 select-none">
     <input type="checkbox"
@@ -40,7 +40,7 @@
        DB-backed (prayer_times_* settings). Disabled until the master
        toggle is on, mirroring the weather/portainer dependent-input
        pattern. -->
-  <div class="space-y-3 max-w-[560px]"
+  <div class="space-y-3"
        :class="settings.prayer_times_enabled ? '' : 'opacity-60'">
     <div>
       <label for="prayer-method" class="block fs-xs font-medium mb-1"

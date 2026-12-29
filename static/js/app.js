@@ -1777,6 +1777,8 @@ function app() {
         } catch (_) {
         }
       });
+      window.addEventListener('pagehide', () => this._parkSSE());
+      window.addEventListener('pageshow', () => this._unparkSSE());
       // pagehide is fired on iOS Safari and on bfcache freezes; mirrors
       // beforeunload to cover those paths. Both can fire so the persist
       // is idempotent (writes the same payload twice = no harm).

@@ -177,8 +177,8 @@
            range picker (1h / 24h / 7d / 30d / 90d) — the rest
            of the Samples tab stays all-time. -->
       <div>
-        <h4 class="font-semibold fs-sm mb-2" x-text="t('stats.samples.daily_chart.title')"></h4>
-        <p class="fs-xs text-[var(--text-faint)] mb-3" x-text="t('stats.samples.daily_chart.hint')"></p>
+        <h4 class="font-semibold fs-sm mb-2" x-text="t('stats.samples.daily_chart.title_' + statsBarUnit(statsSamples.range || statsSamplesRange))"></h4>
+        <p class="fs-xs text-[var(--text-faint)] mb-3" x-text="t('stats.samples.daily_chart.hint', {days: statsSamples.kept_days || '…'})"></p>
         <!-- Range picker + Reload button paired in their own
              row BELOW the heading + hint — matches the network
              tab's picker-plus-reload pattern so every stats
@@ -230,7 +230,7 @@
           <div x-html="_renderSamplesBucketChart(statsSamples.bucket_totals || statsSamples.daily_totals || [], statsSamples.range || statsSamplesRange)"></div>
           <div class="flex justify-between items-center mt-2 fs-2xs text-[var(--text-dim)]">
             <span x-text="t('stats.samples.daily_chart.legend_total', { n: Number((statsSamples.bucket_totals || statsSamples.daily_totals || []).reduce((a, d) => a + (d.total || 0), 0)).toLocaleString() })"></span>
-            <span x-text="t('stats.samples.daily_chart.legend_days', { n: (statsSamples.bucket_totals || statsSamples.daily_totals || []).length })"></span>
+            <span x-text="t('stats.samples.daily_chart.legend_' + statsBarUnit(statsSamples.range || statsSamplesRange), { n: (statsSamples.bucket_totals || statsSamples.daily_totals || []).length })"></span>
           </div>
         </div>
       </div>

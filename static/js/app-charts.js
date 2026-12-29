@@ -384,13 +384,11 @@ export default {
     const yTicks = [0, yMax * 0.25, yMax * 0.5, yMax * 0.75, yMax].map(v => ({
       v, y: Y(v).toFixed(1), label: fmt(v),
     }));
-    // X-axis ticks — 5 evenly-spaced. Use the user's date-only
-    // format for the labels.
+    // X-axis ticks — 5 evenly-spaced, named like the bars of the other charts.
     const xTicks = [0, 1, 2, 3, 4].map(i => {
       const idx = Math.min(points.length - 1, Math.round((i / 4) * (points.length - 1)));
       const p = points[idx];
-      const dt = new Date(p.bucket_ts * 1000);
-      return {x: X(p.bucket_ts).toFixed(1), label: this._applyDateTimeFormat(dt, this._userDateOnlyFormat())};
+      return {x: X(p.bucket_ts).toFixed(1), label: this.statsBarLabel(p, Number(hours) >= 2160 ? '90d' : '')};
     });
     const esc = (s) => this._logEscape(String(s));
     let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" height="' + H + '" preserveAspectRatio="none" style="display:block;">';
@@ -722,6 +720,33 @@ export default {
       () => this._renderSamplesBucketChartBuild(points, range));
   },
   _renderSamplesBucketChartBuild(points, range) {
+    return this._statsBarChart(points, range, (p) => p.total, (v) => Math.round(v).toLocaleString(),
+      (date, p) => this.t('stats.samples.daily_chart.bar_tooltip', {date, count: Number(p.total || 0).toLocaleString()}));
+  },
+  // What a Stats bar is called: its hour, its day, or both ends of its week.
+  // `date` is the name the server gave it, a UTC moment for hours. A day is a
+  // name and not a moment: read as UTC it was the day before west of Greenwich.
+  statsBarLabel(p, range, long) {
+    const [day, clock] = String((p && p.date) || '').split('T');
+    const [y, m, d] = day.split('-').map(Number);
+    if (!d) {
+      return '';
+    }
+    if (clock) {
+      const at = new Date(Date.UTC(y, m - 1, d, ...clock.split(':').map(Number)));
+      return long ? this.fmtDateTimeShort(at.getTime() / 1000) : this._applyDateTimeFormat(at, this._userTimeOnlyFormat());
+    }
+    const full = this._userDateOnlyFormat();
+    // Without its year a week fits below its bar.
+    const short = full.replace(/^y+[^A-Za-z]*|[^A-Za-z]*y+$|E+[^A-Za-z]*/g, '') || full;
+    const name = (plus) => this._applyDateTimeFormat(new Date(y, m - 1, d + plus), long || range !== '90d' ? full : short);
+    return range === '90d' ? name(0) + ' – ' + name(6) : name(0);
+  },
+  statsBarUnit(range) {
+    return range === '90d' ? 'week' : (range === '1h' || range === '24h' ? 'hour' : 'day');
+  },
+  // The bars of Stats → Samples and Stats → AI cost.
+  _statsBarChart(points, range, value, axis, tip) {
     if (!Array.isArray(points) || points.length === 0) {
       return '';
     }
@@ -729,130 +754,46 @@ export default {
     const page = document.querySelector('.page-content');
     const W = page && page.clientWidth ? Math.max(280, page.clientWidth - 66) : 720;
     const H = 220;
-    const PAD_L = 56, PAD_R = 12, PAD_T = 12, PAD_B = 28;
-    const plotW = W - PAD_L - PAD_R;
+    const PAD_R = 12, PAD_T = 12, PAD_B = 28;
     const plotH = H - PAD_T - PAD_B;
     const n = points.length;
-    const barW = plotW / n;
-    const yMaxRaw = Math.max(1, ...points.map(p => p.total || 0));
-    // Round yMax up to a nice number (1, 2, 5 × 10^k) so y-tick
-    // labels are clean integers.
-    const niceMax = (v) => {
-      if (v <= 0) {
-        return 1;
-      }
-      const exp = Math.pow(10, Math.floor(Math.log10(v)));
-      const r = v / exp;
-      const stepMul = (r <= 1) ? 1 : (r <= 2) ? 2 : (r <= 5) ? 5 : 10;
-      return stepMul * exp;
-    };
-    const yMax = niceMax(yMaxRaw);
-    const Y = (v) => PAD_T + (1 - (v / Math.max(1, yMax))) * plotH;
-    const X = (i) => PAD_L + i * barW;
-    // Y-axis ticks — 5 evenly-spaced from 0 to yMax.
-    const yTicks = [0, 1, 2, 3, 4].map(i => {
-      const v = (yMax / 4) * i;
-      return {v, y: Y(v).toFixed(1), label: Math.round(v).toLocaleString()};
-    });
-    const r = (range || '90d').toString();
-    // Format the x-tick label per range. Routes through the user's
-    // Formats preference (Settings → Profile → Formats) so labels
-    // honour the same `dd/MM/yyyy, HH:mm:ss` / `MM/dd/yyyy` / etc.
-    // grammar that powers every other date render in the SPA. Per
-    // the project conventions "User-pref token grammar with derived variants —
-    // single source of truth, strip-don't-store": hour buckets get a
-    // time-only format derived by stripping date tokens from the
-    // canonical pref; day + week buckets use `_userDateOnlyFormat()`.
-    // Backend bucket keys are ISO-shaped UTC anchors:
-    //   1h / 24h → `YYYY-MM-DDTHH:00` (hour bucket)
-    //   7d / 30d → `YYYY-MM-DD`        (day bucket)
-    //   90d      → `YYYY-MM-DD`        (start-of-week anchor)
-    const parseBucketKey = (key) => {
-      if (!key) {
-        return null;
-      }
-      const t = key.indexOf('T');
-      if (t >= 0) {
-        const [y, mo, da] = key.slice(0, 10).split('-').map(s => parseInt(s, 10));
-        const [hh, mm] = key.slice(t + 1).split(':').map(s => parseInt(s, 10));
-        return new Date(Date.UTC(y, (mo || 1) - 1, da || 1, hh || 0, mm || 0));
-      }
-      // A day is a name, not a moment: read as UTC it was the day before
-      // everywhere west of Greenwich.
-      const [y, mo, da] = key.split('-').map(s => parseInt(s, 10));
-      return new Date(y, (mo || 1) - 1, da || 1);
-    };
-    // Date + time format helpers — route through the shared
-    // `_user{Date,Time}OnlyFormat` strippers (canonical "derive
-    // date-only / time-only from the user's full pref" pattern).
-    const dateOnlyFmt = this._userDateOnlyFormat();
-    const timeOnlyFmt = this._userTimeOnlyFormat();
-    const fmtXLabel = (key) => {
-      const d = parseBucketKey(key);
-      if (!d) {
-        return '';
-      }
-      if (r === '1h' || r === '24h') {
-        return this._applyDateTimeFormat(d, timeOnlyFmt);
-      }
-      return this._applyDateTimeFormat(d, dateOnlyFmt);
-    };
-    // Tooltip helper for week buckets — still shows the FULL week
-    // range so operators can verify which 7 days a bar represents.
-    // Both endpoints route through the user's date-only format.
-    const fmtTooltipDate = (key) => {
-      const d = parseBucketKey(key);
-      if (!d) {
-        return '';
-      }
-      if (r === '1h' || r === '24h') {
-        return this.fmtDateTimeShort(Math.floor(d.getTime() / 1000));
-      }
-      if (r === '90d') {
-        const end = new Date(d.getTime());
-        end.setDate(end.getDate() + 6);
-        return this._applyDateTimeFormat(d, dateOnlyFmt)
-          + ' – '
-          + this._applyDateTimeFormat(end, dateOnlyFmt);
-      }
-      return this._applyDateTimeFormat(d, dateOnlyFmt);
-    };
-    const esc = (s) => this._logEscape(String(s));
+    const values = points.map((p) => Number(value(p) || 0));
+    // The top of the scale is the next 1, 2, 5 or 10 with zeros.
+    const top = Math.max(1, ...values);
+    const exp = Math.pow(10, Math.floor(Math.log10(top)));
+    const yMax = [1, 2, 5, 10].find((m) => top <= m * exp) * exp;
+    const PAD_L = Math.max(56, axis(yMax).length * 6.6 + 8);
+    const barW = (W - PAD_L - PAD_R) / n;
+    const Y = (v) => PAD_T + (1 - v / yMax) * plotH;
+    const esc = (v) => this._logEscape(String(v));
     let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" height="' + H + '" preserveAspectRatio="none" style="display:block;">';
-    // Horizontal gridlines + Y-axis labels.
-    for (const t of yTicks) {
-      svg += '<line x1="' + PAD_L + '" y1="' + t.y + '" x2="' + (W - PAD_R) + '" y2="' + t.y
-        + '" stroke="var(--chart-grid)" stroke-width="0.5" stroke-dasharray="2,2"></line>';
-      svg += '<text x="' + (PAD_L - 6) + '" y="' + (Number(t.y) + 4) + '" text-anchor="end" fill="var(--text-faint)" class="stats-chart-axis">'
-        + esc(t.label) + '</text>';
+    for (const part of [0, 1, 2, 3, 4]) {
+      const y = Y(yMax / 4 * part);
+      svg += '<line x1="' + PAD_L + '" y1="' + y.toFixed(1) + '" x2="' + (W - PAD_R) + '" y2="' + y.toFixed(1)
+        + '" stroke="var(--chart-grid)" stroke-width="0.5" stroke-dasharray="2,2"></line>'
+        + '<text x="' + (PAD_L - 6) + '" y="' + (y + 4).toFixed(1) + '" text-anchor="end" fill="var(--text-faint)" class="stats-chart-axis">'
+        + esc(axis(yMax / 4 * part)) + '</text>';
     }
-    // Bars — primary tint with darker hover-state via a per-bar
-    // <title> for cheap tooltips.
-    const totalBarW = Math.max(1, barW - 1);
-    for (let i = 0; i < n; i++) {
-      const p = points[i];
-      const total = Number(p.total || 0);
-      const bx = X(i).toFixed(2);
-      const by = Y(total).toFixed(2);
-      const bh = (PAD_T + plotH - Y(total)).toFixed(2);
-      svg += '<rect x="' + bx + '" y="' + by + '" width="' + totalBarW.toFixed(2)
-        + '" height="' + bh + '" fill="var(--primary)" fill-opacity="0.7">'
-        + '<title>' + esc(this.t('stats.samples.daily_chart.bar_tooltip', {date: fmtTooltipDate(p.date), count: total.toLocaleString()})) + '</title>'
-        + '</rect>';
+    points.forEach((p, i) => {
+      svg += '<rect x="' + (PAD_L + i * barW).toFixed(2) + '" y="' + Y(values[i]).toFixed(2) + '" width="' + Math.max(1, barW - 1).toFixed(2)
+        + '" height="' + (PAD_T + plotH - Y(values[i])).toFixed(2) + '" fill="var(--primary)" fill-opacity="0.7">'
+        + '<title>' + esc(tip(this.statsBarLabel(p, range, true), p)) + '</title></rect>';
+    });
+    // The newest bar always has its label, then as many of the others as fit. The
+    // room one needs comes from the user's own date format, which can be long.
+    const labels = points.map((p) => this.statsBarLabel(p, range));
+    const wide = Math.max(...labels.map((l) => l.length)) * 6.6;
+    let next = Infinity;
+    let axisText = '';
+    for (let i = n - 1; i >= 0; i--) {
+      const cx = Math.max(wide / 2, Math.min(W - wide / 2, PAD_L + (i + 0.5) * barW));
+      if (next - cx >= wide + 14) {
+        next = cx;
+        axisText = '<text x="' + cx.toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle" fill="var(--text-faint)" class="stats-chart-axis">'
+          + esc(labels[i]) + '</text>' + axisText;
+      }
     }
-    // As many labels as fit side by side, evenly spread. The room one needs
-    // comes from the user's own date format, which can be long.
-    const labels = points.map((p) => fmtXLabel(p.date));
-    const room = Math.max(...labels.map((l) => l.length)) * 6.6 + 14;
-    const step = Math.max(1, Math.ceil(room / barW));
-    for (let i = Math.floor(((n - 1) % step) / 2); i < n; i += step) {
-      const half = (room - 14) / 2;
-      const cx = Math.min(W - half, Math.max(half, X(i) + barW / 2)).toFixed(1);
-      svg += '<text x="' + cx + '" y="' + (H - 8) + '" text-anchor="middle" fill="var(--text-faint)" class="stats-chart-axis">'
-        + esc(labels[i]) + '</text>';
-    }
-    svg += '</svg>';
-    return svg;
+    return svg + axisText + '</svg>';
   },
   _renderDbProjectionChart(points, actual) {
     // Sub-key includes the `actual` array length — both `points` (projection)

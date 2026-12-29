@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import OrderedDict
+from typing import NamedTuple
 # noinspection PyUnresolvedReferences
 import time  # noqa: F401 — used at time.time() callsites below; IDE marks
 # this as "unused" because `logic.ai_extras` (loaded via the tail
@@ -70,71 +71,86 @@ _DEFAULT_MODELS = {
     "deepseek": "deepseek-chat",
 }
 
-# Per-(provider, model-prefix) USD rates per 1,000,000 tokens.
-# Prefix-matched longest-first so a versioned model id like
-# `claude-opus-4-7-20260101` still resolves to the base entry.
-# Numbers are public list rates as of 2026-Q2; operators on enterprise
-# / volume agreements should treat the resulting cost as an upper bound
-# rather than ground truth. When rates rotate, edit this table; existing
-# `ai_jobs.cost_usd` rows are historical (computed at insert time) and
-# do NOT retroactively update.
-RATE_CARD: dict[tuple[str, str], tuple[float, float]] = {
-    # Anthropic Claude — opus / sonnet / haiku
-    ("claude", "claude-opus-4-7"): (15.00, 75.00),
-    ("claude", "claude-opus-4"): (15.00, 75.00),
-    ("claude", "claude-opus"): (15.00, 75.00),
-    ("claude", "claude-sonnet-4-6"): (3.00, 15.00),
-    ("claude", "claude-sonnet-4"): (3.00, 15.00),
-    ("claude", "claude-sonnet"): (3.00, 15.00),
-    ("claude", "claude-haiku-4-5"): (1.00, 5.00),
-    ("claude", "claude-haiku-4"): (1.00, 5.00),
-    ("claude", "claude-haiku"): (1.00, 5.00),
-    # Google Gemini — 2.5 family pricing tiers
-    ("gemini", "gemini-2.5-pro"): (1.25, 10.00),
-    ("gemini", "gemini-2.5-flash-lite"): (0.0375, 0.15),
-    ("gemini", "gemini-2.5-flash"): (0.075, 0.30),
-    ("gemini", "gemini-1.5-pro"): (1.25, 5.00),
-    ("gemini", "gemini-1.5-flash"): (0.075, 0.30),
-    # OpenAI ChatGPT — gpt-5 / gpt-4o family
-    ("chatgpt", "gpt-5-mini"): (0.25, 2.00),
-    ("chatgpt", "gpt-5"): (1.25, 10.00),
-    ("chatgpt", "gpt-4o-mini"): (0.15, 0.60),
-    ("chatgpt", "gpt-4o"): (2.50, 10.00),
-    ("chatgpt", "gpt-4-turbo"): (10.00, 30.00),
-    # DeepSeek — chat (V3) + reasoner (R1)
-    ("deepseek", "deepseek-reasoner"): (0.55, 2.19),
-    ("deepseek", "deepseek-chat"): (0.27, 1.10),
+class Rate(NamedTuple):
+    """List price in USD per 1,000,000 tokens, thinking tokens counted as output."""
+    prompt: float
+    output: float
+    # (prompt tokens, prompt price, output price): a longer prompt costs this instead.
+    above: tuple[int, float, float] | None = None
+    # (first day in UTC, prompt price, output price): the price from that day on.
+    since: tuple[str, float, float] | None = None
+
+
+# Keyed on (provider, start of the model's name); the longest match wins, so a
+# dated id like `claude-opus-4-7-20260101` finds its entry. Read from the
+# providers' own price pages on 2026-12-29. An upper bound: a free tier, a
+# discount or a cached prompt costs less, and DeepSeek is at its peak price. A
+# model without an entry has no known cost, which is not the same as costing 0.
+# Correcting a price here changes new calls only (migration 10 did the old ones).
+RATE_CARD: dict[tuple[str, str], Rate] = {
+    ("claude", "claude-fable-5-2"): Rate(8.00, 40.00),
+    ("claude", "claude-fable"): Rate(10.00, 50.00),
+    ("claude", "claude-opus-5-6"): Rate(4.00, 20.00),
+    ("claude", "claude-opus-5-5"): Rate(4.00, 20.00),
+    ("claude", "claude-opus-5"): Rate(5.00, 25.00),
+    ("claude", "claude-opus-4-8"): Rate(5.00, 25.00),
+    ("claude", "claude-opus-4-7"): Rate(5.00, 25.00),
+    ("claude", "claude-opus-4-6"): Rate(5.00, 25.00),
+    ("claude", "claude-opus-4-5"): Rate(5.00, 25.00),
+    ("claude", "claude-opus-4"): Rate(15.00, 75.00),
+    ("claude", "claude-sonnet-5"): Rate(2.00, 10.00),
+    ("claude", "claude-sonnet-4"): Rate(3.00, 15.00),
+    ("claude", "claude-haiku-5-5"): Rate(0.10, 0.50, above=(100_000, 0.50, 2.50)),
+    ("claude", "claude-haiku-4-5"): Rate(1.00, 5.00),
+    ("gemini", "gemini-4-carbon"): Rate(4.00, 20.00),
+    ("gemini", "gemini-4-neon"): Rate(3.00, 15.00),
+    ("gemini", "gemini-4-hydrogen"): Rate(1.50, 7.50),
+    ("gemini", "gemini-helium"): Rate(1.50, 7.50),
+    ("gemini", "gemini-3.8-flash"): Rate(0.75, 3.75, since=("2027-01-01", 1.50, 7.50)),
+    ("gemini", "gemini-3.6-flash"): Rate(0.75, 3.75, since=("2027-01-01", 1.50, 7.50)),
+    ("gemini", "gemini-3.5-flash-lite"): Rate(0.30, 2.50),
+    ("gemini", "gemini-3.1-flash-lite"): Rate(0.25, 1.50),
+    ("gemini", "gemini-3.1-pro"): Rate(2.00, 12.00, above=(200_000, 4.00, 18.00)),
+    ("gemini", "gemini-3-flash"): Rate(0.50, 3.00),
+    ("gemini", "gemini-2.5-pro"): Rate(1.25, 10.00, above=(200_000, 2.50, 15.00)),
+    ("gemini", "gemini-2.5-flash-lite"): Rate(0.10, 0.40),
+    ("gemini", "gemini-2.5-flash"): Rate(0.30, 2.50),
+    ("gemini", "gemini-1.5-pro"): Rate(1.25, 5.00),
+    ("gemini", "gemini-1.5-flash"): Rate(0.075, 0.30),
+    ("chatgpt", "gpt-6.3-astra"): Rate(8.00, 40.00, above=(272_000, 16.00, 60.00)),
+    ("chatgpt", "gpt-6.2-sol"): Rate(2.00, 10.00, above=(272_000, 4.00, 15.00)),
+    ("chatgpt", "gpt-6.1-terra"): Rate(1.00, 5.00, above=(272_000, 2.00, 7.50)),
+    ("chatgpt", "gpt-6-luna"): Rate(0.10, 0.50, above=(272_000, 0.20, 0.75)),
+    ("chatgpt", "gpt-5-mini"): Rate(0.25, 2.00),
+    ("chatgpt", "gpt-5"): Rate(1.25, 10.00),
+    ("chatgpt", "gpt-4o-mini"): Rate(0.15, 0.60),
+    ("chatgpt", "gpt-4o"): Rate(2.50, 10.00),
+    ("chatgpt", "gpt-4-turbo"): Rate(10.00, 30.00),
+    ("deepseek", "deepseek-flash"): Rate(0.30, 1.20),
+    ("deepseek", "deepseek-v4-flash"): Rate(0.30, 1.20),
+    ("deepseek", "deepseek-v4-pro"): Rate(1.32, 3.96),
+    ("deepseek", "deepseek-reasoner"): Rate(0.55, 2.19),
+    ("deepseek", "deepseek-chat"): Rate(0.27, 1.10),
 }
 
 
-def compute_cost_usd(provider: str, model: str,
-                     prompt_tokens: int, completion_tokens: int) -> float | None:
-    """Resolve `(provider, model)` against `RATE_CARD` (longest-prefix
-    wins) and return USD cost for the call. Returns ``None`` when no
-    rate-card entry matches — recorder writes NULL so the dashboard
-    renders "—" instead of lying with $0.0000 on an unpriced model.
-    A genuinely-zero-token call against a known model still yields
-    0.0 (truthful — nothing was billed).
-    """
-    if not provider or not model:
+def compute_cost_usd(provider: str, model: str, prompt_tokens: int, completion_tokens: int,
+                     at: int | None = None) -> float | None:
+    """What a call cost at list price, at the moment ``at`` (default: now).
+
+    ``None`` when the model has no entry in ``RATE_CARD``: unknown, never 0."""
+    p, m = (provider or "").strip().lower(), (model or "").strip().lower()
+    matches = [prefix for prov, prefix in RATE_CARD if prov == p and m.startswith(prefix)]
+    if not matches:
         return None
-    p = provider.strip().lower()
-    m = model.strip().lower()
-    # Longest-prefix match — entries are sorted at lookup time so a
-    # new entry can land anywhere in the table without breaking
-    # resolution order.
-    candidates = [
-        (prefix, rates) for (prov, prefix), rates in RATE_CARD.items()
-        if prov == p and m.startswith(prefix.lower())
-    ]
-    if not candidates:
-        return None
-    # Sort by prefix length DESC, take the longest (most specific) match.
-    candidates.sort(key=lambda kv: len(kv[0]), reverse=True)
-    in_rate, out_rate = candidates[0][1]
-    pt = max(0, int(prompt_tokens or 0))
-    ct = max(0, int(completion_tokens or 0))
-    return round((pt * in_rate + ct * out_rate) / 1_000_000.0, 6)
+    rate = RATE_CARD[(p, max(matches, key=len))]
+    pt, ct = max(0, int(prompt_tokens or 0)), max(0, int(completion_tokens or 0))
+    price = (rate.prompt, rate.output)
+    if rate.above and pt > rate.above[0]:
+        price = rate.above[1:]
+    if rate.since and time.strftime("%Y-%m-%d", time.gmtime(at)) >= rate.since[0]:
+        price = rate.since[1:]
+    return round((pt * price[0] + ct * price[1]) / 1_000_000.0, 6)
 
 
 # Coarse heuristic for `accuracy_score`. Captures cheap structural
@@ -756,7 +772,9 @@ async def _chat_gemini(api_key: str, model: str, base_url: str,
         return {
             "ok": True, "status": 200, "text": text,
             "tokens": {"prompt": int(usage.get("promptTokenCount", 0)),
-                       "completion": int(usage.get("candidatesTokenCount", 0))},
+                       # Thinking is billed as output, and counted apart from it.
+                       "completion": int(usage.get("candidatesTokenCount") or 0)
+                       + int(usage.get("thoughtsTokenCount") or 0)},
             "model": mdl,
             "finish_reason": finish_reason,
             "tool_calls": gem_calls,

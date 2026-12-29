@@ -30,6 +30,26 @@ export default {
   // it without touching server state.
   sessionSecretBannerDismissed: false,
 
+  // The browser keeps a page you leave ready for its Back button, and an open
+  // stream with it. Over plain HTTP it allows six connections to one address, so
+  // after a few page loads the next one waited for ever. Let go on leaving, and
+  // connect again (which also catches up) when the page is shown again.
+  _sseParked: false,
+  _parkSSE() {
+    if (this._sse) {
+      this._sse.close();
+      this._sse = null;
+      this._sseConnected = false;
+      this._sseParked = true;
+    }
+  },
+  _unparkSSE() {
+    if (this._sseParked) {
+      this._sseParked = false;
+      this._initSSE();
+    }
+  },
+
   _initSSE() {
     // Defence-in-depth: never start two streams. ``init()`` runs once
     // per Alpine component instance but a future hot-reload path

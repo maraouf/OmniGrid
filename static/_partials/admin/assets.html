@@ -15,7 +15,7 @@
           :class="settings.asset_inventory_enabled ? 'pill-ok' : 'pill-muted'"
           x-text="settings.asset_inventory_enabled ? t('admin_integrations.enabled_pill') : t('admin_integrations.disabled_pill')"></span>
   </div>
-  <p class="fs-xs text-[var(--text-faint)] mb-3 leading-snug max-w-[720px]"
+  <p class="fs-xs text-[var(--text-faint)] mb-3 leading-snug"
      x-text="t('admin_assets.intro')"></p>
   <!-- Master switch. Disables /api/asset-inventory
        reads + refreshes + scheduled refreshes in the backend

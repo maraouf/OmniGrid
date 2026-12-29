@@ -15,7 +15,7 @@
     <span class="chip pill-info fs-2xs"
           x-text="(appsCatalog.length || 0) + ' ' + (t('admin_apps.templates_pill') || 'templates')"></span>
   </div>
-  <p class="fs-xs text-[var(--text-faint)] mb-3 leading-snug max-w-[720px]"
+  <p class="fs-xs text-[var(--text-faint)] mb-3 leading-snug"
      x-text="t('admin_apps.intro') || 'Reusable service templates. Each row carries default ports + probe paths + brand-icon slug so a chip in Admin → Hosts can inherit recipe defaults via catalog_id instead of redefining per host. Built-in seed covers ~15 essentials; add operator-authored templates for in-house services.'"></p>
 
   <!-- Apps tunables — collapsible menu matching the other admin Tunables
