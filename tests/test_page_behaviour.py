@@ -167,13 +167,13 @@ page.hostSnmpHistory = {h: {points: vals.map((v, i) => ({ts: now - 1500 + i * 30
 const c = page.hostChart('h', 'cpu', {min: 0, max: 100});
 done({moves: (c.pathGapped.match(/M/g) || []).length, areas: (c.area.match(/Z/g) || []).length,
   stats: page.hostMetricStats('h', 'cpu'), nan: JSON.stringify(c).includes('NaN'), cur: c.current,
-  none: page.hostChart('none', 'cpu', {min: 0, max: 100}).pathGapped, noneStats: page.hostMetricStats('none', 'cpu'),
+  none: page.hostChart('none', 'cpu', {min: 0, max: 100}), noneStats: page.hostMetricStats('none', 'cpu'),
   snmp: (page.snmpMemArea('h', 'used').match(/M/g) || []).length});
 ''')
     assert out["moves"] == 2 and out["areas"] == 2 and out["snmp"] == 2
     assert out["stats"]["min"] == "40.0%", "the missing reading counted as 0"
     assert not out["nan"] and out["cur"] == 43
-    assert out["none"] == "" and out["noneStats"] is None
+    assert out["none"] is None and out["noneStats"] is None
 
 
 def test_a_node_line_does_not_count_a_container_twice(tmp_path):

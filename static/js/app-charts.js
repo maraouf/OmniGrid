@@ -1728,6 +1728,26 @@ export default {
     return out;
   },
 
+  // Why a chart on a host's page is empty: `{text, busy}`. Only a host that
+  // answers and has hardly any rows yet is still being collected; for a silent
+  // one that would never end. `kind` is 'ping', 'snmp' or 'host'.
+  hostChartEmpty(h, kind) {
+    const entry = kind === 'snmp' ? this.hostSnmpHistory[h.id]
+      : this.hostHistory[kind === 'ping' ? this.hostPingHistoryKey(h) : this.hostHistoryKey(h)];
+    const rows = (entry && (entry.series || entry.points)) || [];
+    const say = (key, busy = false) => ({text: this.t(key), busy});
+    if (!entry || !entry.loadedAt) {
+      return say('loading.section', true);
+    }
+    if (kind === 'ping' && rows.length && rows.every((r) => !r.alive)) {
+      return say('hosts_extra.metrics.empty_no_reply');
+    }
+    if (['down', 'unknown', 'paused'].includes(h.status)) {
+      return say('hosts_extra.metrics.empty_silent');
+    }
+    return rows.length > 1 ? say('hosts_extra.metrics.empty_none') : say('loading.collecting_data', true);
+  },
+
   // Build an SVG path for one metric across the host's history. Native
   // line chart, no Chart.js dependency — the series is small and the
   // shape is simple enough that a polyline does the job. The result
@@ -1775,8 +1795,7 @@ export default {
       }
     }
     if (!isFinite(lo)) {
-      lo = 0;
-      hi = 1;
+      return null;  // rows, but not one reading of this: nothing to draw
     }
     if (hi - lo < 0.5) {
       lo = Math.max(0, lo - 0.5);

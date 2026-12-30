@@ -209,8 +209,10 @@ function speedtestPointAt(ev, chart) {
 }
 
 // The failed tests on Speedtest Tracker's own page, where they can be deleted:
-// its API has no call for that. '' without an address to open.
-function speedtestFailedUrl(url) {
+// its API has no call for that. Most entries have no address of their own, only
+// ports that open in the browser. '' without either.
+function speedtestFailedUrl(inst) {
+  const url = inst.url || (inst.port_results || []).map((pr) => this.appsPortHref(pr, inst)).find(Boolean);
   const base = String(url || '').trim().replace(/\/(admin.*)?$/, '');
   return /^https?:\/\//i.test(base) ? base + '/admin/results?' + encodeURI('filters[status][values][0]=failed') : '';
 }

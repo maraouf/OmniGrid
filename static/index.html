@@ -7060,7 +7060,7 @@
                 })()"></template>
             <div class="metric-card metric-card--ping"
                  x-show="h.ping_enabled"
-                 :class="hostChartMax(hostPingHistoryKey(h), ['rtt']) === 0 ? 'metric-card--flat' : ''">
+                 :class="hostChart(hostPingHistoryKey(h), 'rtt') && hostChartMax(hostPingHistoryKey(h), ['rtt']) === 0 ? 'metric-card--flat' : ''">
               <div class="metric-card-head">
                 <div class="metric-card-title">
                   <span x-text="t('hosts_extra.metrics.ping')"></span>
@@ -7115,11 +7115,11 @@
               </template>
               <template x-if="!hostChart(hostPingHistoryKey(h), 'rtt')">
                 <div class="collecting-block">
-                  <svg aria-hidden="true">
+                  <svg aria-hidden="true" x-show="hostChartEmpty(h, 'ping').busy">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-ccw"/>
                   </svg>
                   <div>
-                    <div x-text="t('loading.collecting_data')"></div>
+                    <div x-text="hostChartEmpty(h, 'ping').text"></div>
                   </div>
                 </div>
               </template>
@@ -7245,11 +7245,11 @@
               </template>
               <template x-if="!snmpHasEnoughHistory(h.id)">
                 <div class="collecting-block">
-                  <svg aria-hidden="true">
+                  <svg aria-hidden="true" x-show="hostChartEmpty(h, 'snmp').busy">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-ccw"/>
                   </svg>
                   <div>
-                    <div x-text="t('loading.collecting_data')"></div>
+                    <div x-text="hostChartEmpty(h, 'snmp').text"></div>
                   </div>
                 </div>
               </template>
@@ -7314,11 +7314,11 @@
               </template>
               <template x-if="!snmpHasEnoughHistory(h.id)">
                 <div class="collecting-block">
-                  <svg aria-hidden="true">
+                  <svg aria-hidden="true" x-show="hostChartEmpty(h, 'snmp').busy">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-ccw"/>
                   </svg>
                   <div>
-                    <div x-text="t('loading.collecting_data')"></div>
+                    <div x-text="hostChartEmpty(h, 'snmp').text"></div>
                   </div>
                 </div>
               </template>
@@ -7401,11 +7401,11 @@
               </template>
               <template x-if="!snmpHasEnoughHistory(h.id)">
                 <div class="collecting-block">
-                  <svg aria-hidden="true">
+                  <svg aria-hidden="true" x-show="hostChartEmpty(h, 'snmp').busy">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-ccw"/>
                   </svg>
                   <div>
-                    <div x-text="t('loading.collecting_data')"></div>
+                    <div x-text="hostChartEmpty(h, 'snmp').text"></div>
                   </div>
                 </div>
               </template>
@@ -7487,11 +7487,11 @@
               </template>
               <template x-if="!snmpHasEnoughHistory(h.id)">
                 <div class="collecting-block">
-                  <svg aria-hidden="true">
+                  <svg aria-hidden="true" x-show="hostChartEmpty(h, 'snmp').busy">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-ccw"/>
                   </svg>
                   <div>
-                    <div x-text="t('loading.collecting_data')"></div>
+                    <div x-text="hostChartEmpty(h, 'snmp').text"></div>
                   </div>
                 </div>
               </template>
@@ -7601,11 +7601,11 @@
               </template>
               <template x-if="!snmpHasIfaceHistory(h.id)">
                 <div class="collecting-block">
-                  <svg aria-hidden="true">
+                  <svg aria-hidden="true" x-show="hostChartEmpty(h, 'snmp').busy">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-ccw"/>
                   </svg>
                   <div>
-                    <div x-text="t('loading.collecting_data')"></div>
+                    <div x-text="hostChartEmpty(h, 'snmp').text"></div>
                   </div>
                 </div>
               </template>
@@ -7702,11 +7702,11 @@
               </template>
               <template x-if="!snmpHasIfaceUtilization(h.id, h)">
                 <div class="collecting-block">
-                  <svg aria-hidden="true">
+                  <svg aria-hidden="true" x-show="hostChartEmpty(h, 'snmp').busy">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-ccw"/>
                   </svg>
                   <div>
-                    <div x-text="t('loading.collecting_data')"></div>
+                    <div x-text="hostChartEmpty(h, 'snmp').text"></div>
                   </div>
                 </div>
               </template>
@@ -7760,11 +7760,11 @@
               </template>
               <template x-if="!snmpHasUpsLoadHistory(h.id)">
                 <div class="collecting-block">
-                  <svg aria-hidden="true">
+                  <svg aria-hidden="true" x-show="hostChartEmpty(h, 'snmp').busy">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-ccw"/>
                   </svg>
                   <div>
-                    <div x-text="t('loading.collecting_data')"></div>
+                    <div x-text="hostChartEmpty(h, 'snmp').text"></div>
                   </div>
                 </div>
               </template>
@@ -7806,11 +7806,11 @@
               </template>
               <template x-if="!snmpHasUpsBatteryHistory(h.id)">
                 <div class="collecting-block">
-                  <svg aria-hidden="true">
+                  <svg aria-hidden="true" x-show="hostChartEmpty(h, 'snmp').busy">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-ccw"/>
                   </svg>
                   <div>
-                    <div x-text="t('loading.collecting_data')"></div>
+                    <div x-text="hostChartEmpty(h, 'snmp').text"></div>
                   </div>
                 </div>
               </template>
@@ -7856,11 +7856,11 @@
               </template>
               <template x-if="!snmpHasUpsBatteryTempHistory(h.id)">
                 <div class="collecting-block">
-                  <svg aria-hidden="true">
+                  <svg aria-hidden="true" x-show="hostChartEmpty(h, 'snmp').busy">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-ccw"/>
                   </svg>
                   <div>
-                    <div x-text="t('loading.collecting_data')"></div>
+                    <div x-text="hostChartEmpty(h, 'snmp').text"></div>
                   </div>
                 </div>
               </template>
@@ -7942,11 +7942,11 @@
               </template>
               <template x-if="!dellHasTempHistory(h.id)">
                 <div class="collecting-block">
-                  <svg aria-hidden="true">
+                  <svg aria-hidden="true" x-show="hostChartEmpty(h, 'snmp').busy">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-ccw"/>
                   </svg>
                   <div>
-                    <div x-text="t('loading.collecting_data')"></div>
+                    <div x-text="hostChartEmpty(h, 'snmp').text"></div>
                   </div>
                 </div>
               </template>
@@ -8024,11 +8024,11 @@
               </template>
               <template x-if="!hostChart(hostHistoryKey(h), 'cpu', { min: 0, max: 100 })">
                 <div class="collecting-block">
-                  <svg aria-hidden="true">
+                  <svg aria-hidden="true" x-show="hostChartEmpty(h, 'host').busy">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-ccw"/>
                   </svg>
                   <div>
-                    <div x-text="t('loading.collecting_data')"></div>
+                    <div x-text="hostChartEmpty(h, 'host').text"></div>
                     <div class="fs-2xs text-[var(--text-faint)] not-italic mt-0.5" x-text="t('loading.history_will_appear')"></div>
                   </div>
                 </div>
@@ -8080,11 +8080,11 @@
               </template>
               <template x-if="!hostChart(hostHistoryKey(h), 'mp', { min: 0, max: 100 })">
                 <div class="collecting-block">
-                  <svg aria-hidden="true">
+                  <svg aria-hidden="true" x-show="hostChartEmpty(h, 'host').busy">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-ccw"/>
                   </svg>
                   <div>
-                    <div x-text="t('loading.collecting_data')"></div>
+                    <div x-text="hostChartEmpty(h, 'host').text"></div>
                   </div>
                 </div>
               </template>
@@ -8135,11 +8135,11 @@
               </template>
               <template x-if="!hostChart(hostHistoryKey(h), 'dp', { min: 0, max: 100 })">
                 <div class="collecting-block">
-                  <svg aria-hidden="true">
+                  <svg aria-hidden="true" x-show="hostChartEmpty(h, 'host').busy">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-ccw"/>
                   </svg>
                   <div>
-                    <div x-text="t('loading.collecting_data')"></div>
+                    <div x-text="hostChartEmpty(h, 'host').text"></div>
                   </div>
                 </div>
               </template>
@@ -8165,7 +8165,7 @@
                      metrics with their min/max from `hostMetricStats`. -->
             <div class="metric-card metric-card--net"
                  x-show="hostHasHistory(h) && !hostChartIsPermanentlyFlat(hostHistoryKey(h), ['nr','ns'])"
-                 :class="hostChartMax(hostHistoryKey(h), ['nr','ns']) === 0 ? 'metric-card--flat' : ''">
+                 :class="hostChart(hostHistoryKey(h), 'nr') && hostChartMax(hostHistoryKey(h), ['nr','ns']) === 0 ? 'metric-card--flat' : ''">
               <div class="metric-card-head">
                 <div class="metric-card-title">
                   <span x-text="t('hosts_extra.metrics.network')"></span><span class="unit" x-text="unitForBytes(hostChartMax(hostHistoryKey(h), ['nr','ns'])) + '/s'"></span>
@@ -8213,7 +8213,7 @@
                     <path class="metric-line" style="color: var(--metric-net);"
                           :d="hostChart(hostHistoryKey(h), 'nr', { min: 0, max: hostChartMax(hostHistoryKey(h), ['nr','ns']), height: 120 }).pathGapped"/>
                     <path class="metric-line" style="color: var(--metric-net-out);"
-                          :d="hostChart(hostHistoryKey(h), 'ns', { min: 0, max: hostChartMax(hostHistoryKey(h), ['nr','ns']), height: 120 }).pathGapped"/>
+                          :d="(hostChart(hostHistoryKey(h), 'ns', { min: 0, max: hostChartMax(hostHistoryKey(h), ['nr','ns']), height: 120 }) || {}).pathGapped || null"/>
                   </svg>
                   <div class="metric-x-axis">
                     <template x-for="(l, i) in xAxisFromSeries(hostHistoryKey(h), 5)" :key="i">
@@ -8284,11 +8284,11 @@
               </template>
               <template x-if="!hostChart(hostHistoryKey(h), 'nr')">
                 <div class="collecting-block">
-                  <svg aria-hidden="true">
+                  <svg aria-hidden="true" x-show="hostChartEmpty(h, 'host').busy">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-ccw"/>
                   </svg>
                   <div>
-                    <div x-text="t('loading.collecting_data')"></div>
+                    <div x-text="hostChartEmpty(h, 'host').text"></div>
                   </div>
                 </div>
               </template>
@@ -8370,7 +8370,7 @@
                      surfaces a genuinely-quiet disk regardless of source. -->
             <div class="metric-card metric-card--disk"
                  x-show="hostHasHistory(h) && !hostChartIsPermanentlyFlat(hostHistoryKey(h), ['dr','dw'])"
-                 :class="hostChartMax(hostHistoryKey(h), ['dr','dw']) === 0 ? 'metric-card--flat' : ''">
+                 :class="hostChart(hostHistoryKey(h), 'dr') && hostChartMax(hostHistoryKey(h), ['dr','dw']) === 0 ? 'metric-card--flat' : ''">
               <div class="metric-card-head">
                 <div class="metric-card-title">
                   <span x-text="t('hosts_extra.metrics.disk_io')"></span><span class="unit" x-text="unitForBytes(hostChartMax(hostHistoryKey(h), ['dr','dw'])) + '/s'"></span>
@@ -8413,7 +8413,7 @@
                     <path class="metric-line" style="color: var(--metric-net);"
                           :d="hostChart(hostHistoryKey(h), 'dr', { min: 0, max: hostChartMax(hostHistoryKey(h), ['dr','dw']), height: 120 }).pathGapped"/>
                     <path class="metric-line" style="color: var(--metric-net-out);"
-                          :d="hostChart(hostHistoryKey(h), 'dw', { min: 0, max: hostChartMax(hostHistoryKey(h), ['dr','dw']), height: 120 }).pathGapped"/>
+                          :d="(hostChart(hostHistoryKey(h), 'dw', { min: 0, max: hostChartMax(hostHistoryKey(h), ['dr','dw']), height: 120 }) || {}).pathGapped || null"/>
                   </svg>
                   <div class="metric-x-axis">
                     <template x-for="(l, i) in xAxisFromSeries(hostHistoryKey(h), 5)" :key="i">
@@ -8456,11 +8456,11 @@
               </template>
               <template x-if="!hostChart(hostHistoryKey(h), 'dr')">
                 <div class="collecting-block">
-                  <svg aria-hidden="true">
+                  <svg aria-hidden="true" x-show="hostChartEmpty(h, 'host').busy">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-ccw"/>
                   </svg>
                   <div>
-                    <div x-text="t('loading.collecting_data')"></div>
+                    <div x-text="hostChartEmpty(h, 'host').text"></div>
                   </div>
                 </div>
               </template>
@@ -8523,9 +8523,9 @@
                     <path class="metric-line" style="color: var(--metric-cpu);"
                           :d="hostChart(hostHistoryKey(h), 'la1_pct', { min: 0, max: 100, height: 120 }).pathGapped"/>
                     <path class="metric-line" style="color: var(--metric-mem);"
-                          :d="hostChart(hostHistoryKey(h), 'la5_pct', { min: 0, max: 100, height: 120 }).pathGapped"/>
+                          :d="(hostChart(hostHistoryKey(h), 'la5_pct', { min: 0, max: 100, height: 120 }) || {}).pathGapped || null"/>
                     <path class="metric-line" style="color: var(--metric-disk);"
-                          :d="hostChart(hostHistoryKey(h), 'la15_pct', { min: 0, max: 100, height: 120 }).pathGapped"/>
+                          :d="(hostChart(hostHistoryKey(h), 'la15_pct', { min: 0, max: 100, height: 120 }) || {}).pathGapped || null"/>
                   </svg>
                   <div class="metric-x-axis">
                     <template x-for="(l, i) in xAxisFromSeries(hostHistoryKey(h), 5)" :key="i">
@@ -8536,11 +8536,11 @@
               </template>
               <template x-if="!hostChart(hostHistoryKey(h), 'la1_pct')">
                 <div class="collecting-block">
-                  <svg aria-hidden="true">
+                  <svg aria-hidden="true" x-show="hostChartEmpty(h, 'host').busy">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-ccw"/>
                   </svg>
                   <div>
-                    <div x-text="t('loading.collecting_data')"></div>
+                    <div x-text="hostChartEmpty(h, 'host').text"></div>
                   </div>
                 </div>
               </template>
@@ -8600,11 +8600,11 @@
               </template>
               <template x-if="!hostChart(hostHistoryKey(h), 'net')">
                 <div class="collecting-block">
-                  <svg aria-hidden="true">
+                  <svg aria-hidden="true" x-show="hostChartEmpty(h, 'host').busy">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-ccw"/>
                   </svg>
                   <div>
-                    <div x-text="t('loading.collecting_data')"></div>
+                    <div x-text="hostChartEmpty(h, 'host').text"></div>
                   </div>
                 </div>
               </template>
@@ -8661,11 +8661,11 @@
               </template>
               <template x-if="!hostChart(hostHistoryKey(h), 's')">
                 <div class="collecting-block">
-                  <svg aria-hidden="true">
+                  <svg aria-hidden="true" x-show="hostChartEmpty(h, 'host').busy">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-ccw"/>
                   </svg>
                   <div>
-                    <div x-text="t('loading.collecting_data')"></div>
+                    <div x-text="hostChartEmpty(h, 'host').text"></div>
                   </div>
                 </div>
               </template>
@@ -8788,11 +8788,11 @@
                        Disk-IO / Net / Bandwidth / Swap cards use. -->
               <template x-if="!hostTempChart(hostHistoryKey(h))">
                 <div class="collecting-block">
-                  <svg aria-hidden="true">
+                  <svg aria-hidden="true" x-show="hostChartEmpty(h, 'host').busy">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-ccw"/>
                   </svg>
                   <div>
-                    <div x-text="t('loading.collecting_data')"></div>
+                    <div x-text="hostChartEmpty(h, 'host').text"></div>
                   </div>
                 </div>
               </template>
@@ -8853,11 +8853,11 @@
               </template>
               <template x-if="!(hostChartMax(hostHistoryKey(h), ['gpu_pwr']) > 0)">
                 <div class="collecting-block">
-                  <svg aria-hidden="true">
+                  <svg aria-hidden="true" x-show="hostChartEmpty(h, 'host').busy">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-ccw"/>
                   </svg>
                   <div>
-                    <div x-text="t('loading.collecting_data')"></div>
+                    <div x-text="hostChartEmpty(h, 'host').text"></div>
                   </div>
                 </div>
               </template>
@@ -8911,11 +8911,11 @@
               </template>
               <template x-if="!(hostChart(hostHistoryKey(h), 'gpu_usage') && (hostHistory[hostHistoryKey(h)] && (hostHistory[hostHistoryKey(h)].series || []).length >= 2))">
                 <div class="collecting-block">
-                  <svg aria-hidden="true">
+                  <svg aria-hidden="true" x-show="hostChartEmpty(h, 'host').busy">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-ccw"/>
                   </svg>
                   <div>
-                    <div x-text="t('loading.collecting_data')"></div>
+                    <div x-text="hostChartEmpty(h, 'host').text"></div>
                   </div>
                 </div>
               </template>
@@ -8970,11 +8970,11 @@
               </template>
               <template x-if="!(hostChart(hostHistoryKey(h), 'gpu_vram_pct') && (hostHistory[hostHistoryKey(h)] && (hostHistory[hostHistoryKey(h)].series || []).length >= 2))">
                 <div class="collecting-block">
-                  <svg aria-hidden="true">
+                  <svg aria-hidden="true" x-show="hostChartEmpty(h, 'host').busy">
                     <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-refresh-ccw"/>
                   </svg>
                   <div>
-                    <div x-text="t('loading.collecting_data')"></div>
+                    <div x-text="hostChartEmpty(h, 'host').text"></div>
                   </div>
                 </div>
               </template>

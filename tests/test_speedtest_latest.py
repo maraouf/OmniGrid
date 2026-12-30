@@ -88,14 +88,17 @@ def test_the_chart_breaks_at_a_failed_test_and_keeps_true_distances(tmp_path) ->
       same: page.speedtestChart(data, 'recent') === c, long: [l.days, l.from, l.to, l.last.from, l.points.length],
       none: page.speedtestChart({series: [day(10, 1)]}, 'recent'),
       at: page.speedtestPointAt({clientX: 95, currentTarget: {getBoundingClientRect: () => ({left: 0, width: 100})}}, c).down,
-      url: [page.speedtestFailedUrl('https://st.example/'), page.speedtestFailedUrl('https://st.example/admin'), page.speedtestFailedUrl('')]});
+      url: [{url: 'https://st.example/'}, {url: 'https://st.example/admin'}, {url: ''},
+        {url: '', host_address: 'st.example', port_results: [{port: 1, protocol: 'tcp'}, {port: 5050, protocol: 'http', open_url: true, probe_path: '/'}]},
+      ].map(i => page.speedtestFailedUrl(i))});
     """)
     assert out["x"] == [0, 100, 200, 1000]
     assert (out["top"], out["pingTop"], out["n"], out["same"], out["none"], out["at"]) == (1000, 60, 1, True, None, 800)
     assert out["down"] == "M0,2.6L100,50.0M1000,20.0" and out["failed"] == "M200,100V88"
     assert out["long"] == [3, 200000, 1000000, 900000, 2]
-    link = "https://st.example/admin/results?filters%5Bstatus%5D%5Bvalues%5D%5B0%5D=failed"
-    assert out["url"] == [link, link, ""]
+    link = "/admin/results?filters%5Bstatus%5D%5Bvalues%5D%5B0%5D=failed"
+    # An entry without an address of its own opens through its port.
+    assert out["url"] == ["https://st.example" + link, "https://st.example" + link, "", "http://st.example:5050" + link]
 
 
 def test_the_long_history_uses_every_result(tmp_path) -> None:

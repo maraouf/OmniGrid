@@ -162,8 +162,8 @@
                 </template>
               </section>
             </template>
-            <a x-show="speedtestFailedUrl(inst.url) && appsAppData(inst).trend && appsAppData(inst).trend.failed_count" target="_blank" rel="noopener"
-               :href="speedtestFailedUrl(inst.url) || null" class="btn btn-ghost fs-xs mt-3" :title="t('apps.speedtest.failed_open_hint')"
+            <a x-show="speedtestFailedUrl(inst) && appsAppData(inst).trend && appsAppData(inst).trend.failed_count" target="_blank" rel="noopener"
+               :href="speedtestFailedUrl(inst) || null" class="btn btn-ghost fs-xs mt-3" :title="t('apps.speedtest.failed_open_hint')"
                x-text="t('apps.speedtest.failed_open')"></a>
           </div>
         </template>

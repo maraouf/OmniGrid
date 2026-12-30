@@ -2443,16 +2443,9 @@ async def api_hosts_ping_history(
     for bts in sorted(buckets.keys()):
         b = buckets[bts]
         total = b["total_n"] or 1
-        # All-dead bucket — no alive sample to average. DROP from the
-        # response entirely (don't emit `rtt_ms: null`): the absent
-        # bucket creates a time-gap that the SPA's polyline gap-detection
-        # picks up, rendering the period as a real break in the line.
-        # This is symmetric with the "sampler missed N ticks" case —
-        # both yield gaps; the operator reads either as "no usable
-        # latency reading for this window."
-        if b["rtt_n"] <= 0:
-            continue
-        rtt_avg = b["rtt_sum"] / b["rtt_n"]
+        # A bucket without a reply has no latency, and says so. Left out, it was
+        # the same as a time nobody measured, and the loss came out too low.
+        rtt_avg = b["rtt_sum"] / b["rtt_n"] if b["rtt_n"] else None
         # Majority alive flag — bucket considered alive iff > 50% of
         # its samples reported alive. Mixed-alive buckets still emit
         # the rtt_avg (computed from alive samples only) so the line

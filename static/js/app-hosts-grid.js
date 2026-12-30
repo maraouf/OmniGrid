@@ -1945,17 +1945,8 @@ export default {
     if (!entry || !entry.series || !entry.series.length) {
       return null;
     }
-    let total = 0, down = 0;
-    for (const r of entry.series) {
-      total++;
-      if (r && r.alive === false) {
-        down++;
-      }
-    }
-    if (!total) {
-      return null;
-    }
-    return Math.round(100 * down / total);
+    const lost = entry.series.reduce((sum, r) => sum + (r.alive || r.loss_pct ? Number(r.loss_pct) || 0 : 100), 0);
+    return Math.round(lost / entry.series.length);
   },
   // -------------------- Drift-from-baseline indicator --------------------
   // Reads the backend-stamped `h.drift` dict and returns
