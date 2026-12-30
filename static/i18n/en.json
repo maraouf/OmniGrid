@@ -5875,6 +5875,7 @@
     "instance_edit_docker_linked": "Linked",
     "instance_edit_docker_unresolved": "Linked target not in the current items snapshot",
     "instance_inherit_hint": "Leave blank to inherit from template:",
+    "instance_url_hint": "The address you open the app with, starting with https:// or http://. It may go through a reverse proxy: the ports below are still checked on the host itself.",
     "instance_delete_confirm_title": "Remove {name} from {host}?",
     "instance_delete_confirm_text": "This unpins the chip from the host. The catalog template is unaffected.",
     "instance_deleted": "App instance removed",

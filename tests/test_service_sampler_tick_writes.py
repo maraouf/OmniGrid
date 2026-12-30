@@ -43,7 +43,7 @@ db.commit(); db.close()
 def target(idx, port, sub_ports=()):
     return {"host_id": "web", "service_idx": idx, "service_name": f"app{idx}", "probe_type": "tcp",
             "url": "", "host": "10.0.0.9", "port": port, "path": "/", "expected_status": 0,
-            "sub_ports": [{"port": p, "protocol": "tcp", "label": "", "probe_path": "/",
+            "sub_ports": [{"host": "x", "port": p, "protocol": "tcp", "label": "", "probe_path": "/",
                            "probe_status": 0, "probe_type": "tcp"} for p in sub_ports],
             "beszel_agent": False, "beszel_name": "web"}
 

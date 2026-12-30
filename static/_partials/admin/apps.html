@@ -1059,6 +1059,7 @@
         <div>
           <label class="block fs-xs font-medium mb-1" x-text="t('admin_apps.col_url') || 'URL'"></label>
           <input aria-label="URL" :aria-label="t('admin_apps.col_url')" type="text" class="w-full" maxlength="256" x-model="appsInstanceEditForm.url" placeholder="https://…">
+          <p class="fs-2xs text-[var(--text-faint)] mt-1" x-text="t('admin_apps.instance_url_hint')"></p>
         </div>
         <div>
           <label class="block fs-xs font-medium mb-1" x-text="t('admin_apps.instance_edit_icon') || 'Icon slug (optional)'"></label>

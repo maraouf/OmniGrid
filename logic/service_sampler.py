@@ -97,6 +97,9 @@ def resolve_chip_probe_target(host_row: dict, service_idx: int, svc: dict,
         single-port TCP chips with no port fall back to the scheme
         default (80 / 443). Multi-port chips (``probe.ports[]``) carry
         their ports as sub-targets and don't need a top-level port.
+      * a sub-target's host: the ``url`` is how people open the app, often a
+        reverse proxy on another machine. Only the port that belongs to the
+        ``url`` is checked there; the others are on the host's ``address``.
 
     Returns the target dict shape documented below, or ``None`` when the
     chip is probe-disabled / has no resolvable host / has no resolvable
@@ -106,7 +109,7 @@ def resolve_chip_probe_target(host_row: dict, service_idx: int, svc: dict,
             "host_id": str, "service_idx": int, "service_name": str,
             "probe_type": "tcp" | "http", "url": str, "host": str,
             "port": int | None, "path": str, "expected_status": int,
-            "sub_ports": [ {port, protocol, label, probe_path,
+            "sub_ports": [ {host, port, protocol, label, probe_path,
                             probe_status, probe_type}, ... ],
         }
     """
@@ -138,10 +141,11 @@ def resolve_chip_probe_target(host_row: dict, service_idx: int, svc: dict,
     override_path = (probe_cfg.get("path") or "").strip()
     port = override_port if override_port and override_port > 0 else parsed_port
     path = override_path or parsed_path
-    if not parsed_host:
-        parsed_host = (host_row.get("address") or "").strip()
+    address = (host_row.get("address") or "").strip()
+    parsed_host = parsed_host or address
     if not parsed_host:
         return None
+    url_port = parsed_port or {"https": 443, "http": 80}.get(url.split("://")[0].lower())
     ports_raw = probe_cfg.get("ports")
     has_sub_ports = isinstance(ports_raw, list) and any(
         isinstance(p, dict) and _int_or_none(p.get("port")) for p in ports_raw
@@ -187,6 +191,7 @@ def resolve_chip_probe_target(host_row: dict, service_idx: int, svc: dict,
             else:
                 sub_type = "tcp"
             sub_ports.append({
+                "host": parsed_host if pi == url_port else address or parsed_host,
                 "port": pi,
                 "protocol": proto,
                 "label": sub_label,
@@ -527,7 +532,7 @@ async def service_sampler_loop() -> None:
                                         # from parent target, path from
                                         # sub-port.
                                         scheme = "https" if sp.get("protocol") == "https" else "http"
-                                        sub_url = f"{scheme}://{tgt['host']}:{sp['port']}{sp.get('probe_path') or '/'}"
+                                        sub_url = f"{scheme}://{sp['host']}:{sp['port']}{sp.get('probe_path') or '/'}"
                                         port_outcome = await _probe_http(
                                             sub_url,
                                             sp.get("probe_status") or 0,
@@ -544,7 +549,7 @@ async def service_sampler_loop() -> None:
                                         # perpetual red.
                                         from logic.port_scanner_udp import _probe_one_udp as _udp_probe
                                         _udp_out = await _udp_probe(
-                                            tgt["host"], int(sp["port"]), timeout_s,
+                                            sp["host"], int(sp["port"]), timeout_s,
                                         )
                                         port_outcome = {
                                             "alive": bool(_udp_out.get("open")),
@@ -554,7 +559,7 @@ async def service_sampler_loop() -> None:
                                         }
                                     else:
                                         port_outcome = await _probe_tcp(
-                                            tgt["host"],
+                                            sp["host"],
                                             int(sp["port"]),
                                             timeout_s,
                                         )

@@ -1687,7 +1687,7 @@ async def api_service_probe_now(host_id: str, service_idx: int, request: Request
             sp_status = _coerce_int_local(sp.get("probe_status")) or 0
             if sp["probe_type"] == "http":
                 scheme = "https" if sp["protocol"] == "https" else "http"
-                sub_url = f"{scheme}://{parsed_host}:{sp_port}{sp['probe_path']}"
+                sub_url = f"{scheme}://{sp['host']}:{sp_port}{sp['probe_path']}"
                 r = await _ss.probe_http(sub_url, sp_status, timeout_s)
             elif sp["probe_type"] == "udp":
                 # Real UDP probe via the protocol-correct path —
@@ -1706,7 +1706,7 @@ async def api_service_probe_now(host_id: str, service_idx: int, request: Request
                 # ConnectionRefused that misled diagnosis. Same
                 # shape + fallback message as the sampler.
                 from logic.port_scanner_udp import _probe_one_udp as _udp_probe
-                _udp_out = await _udp_probe(parsed_host, sp_port, timeout_s)
+                _udp_out = await _udp_probe(sp["host"], sp_port, timeout_s)
                 r = {
                     "alive": bool(_udp_out.get("open")),
                     "rtt_ms": None,
@@ -1714,7 +1714,7 @@ async def api_service_probe_now(host_id: str, service_idx: int, request: Request
                     else "udp: no response (open|filtered — can't confirm)",
                 }
             else:
-                r = await _ss.probe_tcp(parsed_host, sp_port, timeout_s)
+                r = await _ss.probe_tcp(sp["host"], sp_port, timeout_s)
             r_rtt = _coerce_int_local(r.get("rtt_ms"))
             # `r.get("error")` is `Any` (dict value) — narrow to
             # Optional[str] so `persist_row(error=Optional[str])`'s
@@ -1845,8 +1845,8 @@ async def api_service_debug(host_id: str, service_idx: int, _admin: AdminUser):
                             "probe_type": sp.get("probe_type"),
                             "probe_path": sp.get("probe_path") if is_http else "",
                             "expected_status": sp.get("probe_status") or 0,
-                            "target": (f"{scheme}://{tgt['host']}:{sp['port']}{sp.get('probe_path') or '/'}"
-                                       if is_http else f"{tgt['host']}:{sp['port']}"),
+                            "target": (f"{scheme}://{sp['host']}:{sp['port']}{sp.get('probe_path') or '/'}"
+                                       if is_http else f"{sp['host']}:{sp['port']}"),
                         })
                 else:
                     is_http = tgt.get("probe_type") == "http"
