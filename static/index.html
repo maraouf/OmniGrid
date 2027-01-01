@@ -5855,9 +5855,9 @@
                       <span class="apps-drawer-tile-ports">
                         <template x-for="pr in (app.port_results || [])" :key="pr.port">
                           <a class="apps-port-pill"
-                             :class="'apps-port-pill--' + appsPortState(pr) + (appsPortHref(pr, h) ? ' apps-port-pill--link' : '')"
-                             :href="appsPortHref(pr, h) || null"
-                             :target="appsPortHref(pr, h) ? '_blank' : null"
+                             :class="'apps-port-pill--' + appsPortState(pr) + (appsPortHref(pr, h, app) ? ' apps-port-pill--link' : '')"
+                             :href="appsPortHref(pr, h, app) || null"
+                             :target="appsPortHref(pr, h, app) ? '_blank' : null"
                              rel="noopener"
                              @click.stop
                              :title="appsPortTitle(pr)">
@@ -10476,9 +10476,9 @@
                     <div x-show="(a.port_results || []).length" class="apps-port-grid mt-1">
                       <template x-for="pr in (a.port_results || [])" :key="pr.port">
                         <a class="apps-port-pill"
-                           :class="'apps-port-pill--' + appsPortState(pr) + (appsPortHref(pr, drawerAppHost) ? ' apps-port-pill--link' : '')"
-                           :href="appsPortHref(pr, drawerAppHost) || null"
-                           :target="appsPortHref(pr, drawerAppHost) ? '_blank' : null"
+                           :class="'apps-port-pill--' + appsPortState(pr) + (appsPortHref(pr, drawerAppHost, a) ? ' apps-port-pill--link' : '')"
+                           :href="appsPortHref(pr, drawerAppHost, a) || null"
+                           :target="appsPortHref(pr, drawerAppHost, a) ? '_blank' : null"
                            rel="noopener"
                            @click.stop
                            :title="appsPortTitle(pr)">

@@ -593,6 +593,9 @@ export default {
           imageUrl: confirmImg, imageWidth: 64, imageAlt: item.stack || item.name || '',
           confirmText: this.t('actions.update_stack'),
           focusConfirm: true,
+          // One service's button redeploys its whole stack, so it asks what
+          // the stack's own button asks.
+          followUp: this._stackDriftFollowUp(item.stack_id),
         })
         : await this.confirmDialog({
           title: this.t('dialogs.recreate_container_title'),
@@ -700,7 +703,7 @@ export default {
         queue.push(i);
       }
     }
-    const runnable = queue.filter(i => !this.isItemBusy(i));
+    let runnable = queue.filter(i => !this.isItemBusy(i));
     const skipped = queue.length - runnable.length;
     if (runnable.length === 0) {
       this.showToast(skipped ? this.t('toasts.already_running', {count: skipped}) : this.t('toasts.nothing_to_update'), 'error');
@@ -718,6 +721,9 @@ export default {
         }),
         icon: 'warning', confirmText: this.t('actions.update'),
         focusConfirm: true,
+        followUp: this._bulkStackDriftFollowUp(runnable, (differ) => {
+          runnable = runnable.filter(i => !differ.has(i.stack_id));
+        }),
       });
       if (!ok) {
         return;

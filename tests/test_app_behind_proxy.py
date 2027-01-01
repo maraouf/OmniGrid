@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import inspect
+import pathlib
 
 import pytest
 
 from logic import service_sampler as ss
 from main_pkg import apps_routes
+from tests.support import run_page
 
 
 def _hosts(url: str, ports: list[int], address: str = "docker.example") -> "dict[int, str]":
@@ -39,3 +41,31 @@ def test_no_check_of_a_port_uses_the_target_s_host() -> None:
         src = inspect.getsource(mod)
         assert "{tgt['host']}:{sp['port']}" not in src and "{parsed_host}:{sp_port}" not in src
         assert src.count("sp['host']") + src.count('sp["host"]') == wanted
+
+
+def test_a_port_link_opens_where_that_port_answers(tmp_path) -> None:
+    out = run_page(tmp_path, """
+    const {page} = make({answer: () => ({})});
+    const pr = (port, protocol = 'http') => ({port, protocol, open_url: true, probe_path: '/'});
+    const at = (url, p, host = {}) => page.appsPortHref(p, {host_address: 'docker.example', url, ...host});
+    const row = {host: 'docker.example', url: 'https://host-page.example'};
+    done([
+      at('https://app.example', pr(443, 'https')), at('https://app.example', pr(5050)),
+      at('https://app.example:8443/ui', pr(8443, 'https')), at('http://app.example/', pr(80)),
+      at('', pr(5050)), at('app.example', pr(443, 'https')), at('https://app.example', {...pr(443), open_url: false}),
+      page.appsPortHref(pr(443, 'https'), row, {url: 'https://app.example'}),
+      page.appsPortHref(pr(443, 'https'), row, {url: ''}),
+    ]);
+    """)
+    assert out == [
+        "https://app.example", "http://docker.example:5050",
+        "https://app.example:8443/ui", "http://app.example/",
+        "http://docker.example:5050", "https://docker.example:443", "",
+        # A host row has an address of its own, which is not the app's.
+        "https://app.example", "https://docker.example:443",
+    ]
+
+
+def test_every_port_link_in_a_host_list_says_which_app() -> None:
+    html = (pathlib.Path(__file__).resolve().parents[1] / "static" / "index.html").read_text(encoding="utf-8")
+    assert "appsPortHref(pr, h)" not in html and "appsPortHref(pr, drawerAppHost)" not in html

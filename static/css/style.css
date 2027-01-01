@@ -7160,6 +7160,55 @@ body.ai-pinned > .og-app-shell--ai-pinned {
    html-level `scrollbar-gutter: stable` declaration where the
    anchoring story is clearest — see the comment block above the
    `html { scrollbar-gutter: stable }` rule. */
+/* Every dialog comes in and goes out the same way: a short fade with a slight
+   rise, and the page behind it dims in step. Only opacity and transform move,
+   and nothing blurs the page: a blur over the whole window is drawn again on
+   every frame, and it can't fade, so it snapped on and off. `backwards` keeps
+   the dialog hidden on the frame before its animation starts. */
+.swal2-container {
+  --swal2-show-animation: og-dialog-in 160ms ease-out backwards;
+  --swal2-hide-animation: og-dialog-out 120ms ease-in forwards;
+  --swal2-backdrop: var(--backdrop);
+  --swal2-backdrop-transition: background-color 120ms ease-in;
+  --swal2-icon-zoom: 0.7;
+}
+
+.swal2-container.swal2-backdrop-show {
+  animation: og-dialog-dim 160ms ease-out;
+}
+
+@keyframes og-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+
+@keyframes og-dialog-out {
+  to {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+
+@keyframes og-dialog-dim {
+  from {
+    background-color: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .swal2-container {
+    --swal2-show-animation: none;
+    --swal2-hide-animation: none;
+    --swal2-backdrop-transition: none;
+  }
+
+  .swal2-container.swal2-backdrop-show {
+    animation: none;
+  }
+}
+
 .swal2-popup {
   background: var(--surface) !important;
   color: var(--text) !important;
@@ -7170,6 +7219,7 @@ body.ai-pinned > .og-app-shell--ai-pinned {
 
 .swal2-title {
   color: var(--text) !important;
+  font-size: var(--fs-display-md) !important;
   font-weight: 600 !important;
 }
 
@@ -7252,6 +7302,41 @@ body.ai-pinned > .og-app-shell--ai-pinned {
   margin-top: 0;
 }
 
+.swal2-html-container .update-confirm-list + p,
+.swal2-html-container .update-confirm-stacks + p {
+  margin-top: var(--s-4);
+}
+
+/* The stacks a bulk update would change, one after the other. They scroll on
+   their own, so the buttons stay in view however many there are. */
+.swal2-html-container .update-confirm-stacks {
+  max-height: min(320px, 40vh);
+  margin-top: var(--s-4);
+  padding: var(--s-4) var(--s-5);
+  overflow-y: auto;
+  background: var(--surface-2);
+  border-radius: var(--r-md);
+  text-align: start;
+}
+
+.swal2-html-container .update-confirm-stack {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.swal2-html-container .update-confirm-list + .update-confirm-stack {
+  margin-top: var(--s-5);
+}
+
+.swal2-html-container .update-confirm-stacks .update-confirm-list {
+  display: block;
+  margin-top: 0;
+}
+
+.swal2-html-container .update-confirm-stacks code {
+  background: var(--surface);
+}
+
 .swal2-html-container .update-confirm-note {
   color: var(--text-dim);
   font-size: var(--fs-sm);
@@ -7263,6 +7348,8 @@ body.ai-pinned > .og-app-shell--ai-pinned {
  * notes don't push the popup off-screen — operator scrolls within
  * the bordered pre instead of resizing the dialog itself. */
 .release-notes-block {
+  --release-notes-h: min(260px, 30vh);
+
   margin-top: var(--s-4);
   padding: var(--s-3);
   border: 1px solid transparent;
@@ -7283,6 +7370,27 @@ body.ai-pinned > .og-app-shell--ai-pinned {
  * the block's outerHTML is swapped for the real content. */
 .release-notes-block--loading .release-notes-head {
   margin-bottom: 0;
+}
+
+/* The notes' room is there before the notes are, and what arrives keeps it:
+   the dialog has one height from the first frame, and its buttons stay put. */
+.release-notes-block--loading,
+.release-notes-block--held {
+  display: flex;
+  flex-flow: column nowrap;
+  align-items: stretch;
+  height: calc(var(--release-notes-h) + 56px);
+}
+
+.release-notes-block--none {
+  align-items: center;
+  justify-content: center;
+}
+
+.release-notes-block--held .release-notes-rendered {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
 }
 
 .release-notes-spinner {
@@ -7456,7 +7564,7 @@ body.ai-pinned > .og-app-shell--ai-pinned {
  * GitHub-flavoured notes read cleanly instead of showing raw ### / ** / <samp>
  * annotations. Same scroll-capped surface as .release-notes-body. */
 .release-notes-rendered {
-  max-height: 260px;
+  max-height: var(--release-notes-h);
   overflow-y: auto;
   padding: var(--s-3);
   background: var(--bg);
@@ -7635,6 +7743,7 @@ body.ai-pinned > .og-app-shell--ai-pinned {
 }
 
 .swal2-icon {
+  margin: calc(var(--s-6) * 2) auto 0 !important;
   border-color: currentcolor !important;
 }
 
@@ -7660,10 +7769,6 @@ body.ai-pinned > .og-app-shell--ai-pinned {
 
 .swal2-icon .swal2-icon-content {
   color: inherit !important;
-}
-
-.swal2-backdrop-show {
-  backdrop-filter: blur(3px);
 }
 
 /* ---------------------------------------------------------------------------

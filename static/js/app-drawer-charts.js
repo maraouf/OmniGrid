@@ -36,14 +36,22 @@
 // state: nothing binds to these, and a reactive proxy around a map of
 // markdown bodies would only cost a flush. Keyed `image|remote_digest` —
 // a new upstream push is a new key, so a tab never shows the previous
-// image's notes for the next one. Only ok payloads are kept; a miss
-// re-asks the server, whose own short error TTL governs the retry.
+// image's notes for the next one. "There are none" is kept too, for as long
+// as the server keeps it, so a dialog doesn't open with an empty notes box
+// every time; a lookup that FAILED is not kept.
 const _releaseNotesByKey = new Map();
 const _releaseNotesPending = new Map();
 // Keys the background prefetch has already tried, so a poll doesn't
 // re-request a miss every refresh.
 const _releaseNotesPrefetched = new Set();
 const _RELEASE_NOTES_CLIENT_CAP = 200;
+const _RELEASE_NOTES_NONE_MS = 10 * 60 * 1000;
+// What the server answers when the lookup broke, as opposed to found nothing.
+const _RELEASE_NOTES_FAILED = 'release-notes lookup failed';
+// How old the check behind a stack update may be when the operator confirms.
+const _STACK_DRIFT_FRESH_MS = 30 * 1000;
+// How many stacks a bulk update checks at once; each check is three reads in Portainer.
+const _STACK_DRIFT_PARALLEL = 4;
 // Prefetches run one at a time — background work, gentle on the server.
 let _releaseNotesQueue = Promise.resolve();
 
@@ -1632,8 +1640,23 @@ export default {
   },
   async confirmDialog({
     title, html, text, icon = 'warning', confirmText, confirmButtonText, confirmColor,
-    focusConfirm = false, imageUrl, imageWidth, imageAlt,
+    focusConfirm = false, imageUrl, imageWidth, imageAlt, followUp,
   }) {
+    // `followUp` is an async check that runs on Confirm while the dialog stays
+    // open. It returns nothing to go ahead, or the {title, html, confirmText}
+    // of one more question, which takes over the same dialog — closing it and
+    // opening a second one left an empty page for as long as the check took.
+    // A question with `skipText` + `onSkip` gets a third button: go ahead, but
+    // call `onSkip` first.
+    // Leaving the dialog while the check runs is a "no", which SweetAlert does
+    // not report: it waits for the check and then answers "confirmed". Hence
+    // `left`, which answers for it.
+    let followedUp = null;
+    let checking = false;
+    let leave = null;
+    const left = new Promise((resolve) => {
+      leave = () => resolve({isConfirmed: false});
+    });
     // `text` is the plain-text body (SweetAlert escapes it, so names are safe
     // there) and `confirmButtonText` is SweetAlert's own spelling of
     // `confirmText`. Both are accepted because callers use both; a key this
@@ -1659,7 +1682,7 @@ export default {
     // update-stack confirm), SweetAlert shows the image header INSTEAD of the
     // `icon` glyph — so we drop the icon to avoid stacking both. Falls back to
     // the icon when no image is given.
-    const r = await Swal.fire({
+    const r = await Promise.race([left, Swal.fire({
       title,
       ...(html ? {html} : {text}),
       ...(imageUrl
@@ -1675,8 +1698,58 @@ export default {
       color: this._cssVar('--text'),
       confirmButtonColor: confirmColor || this._cssVar('--warning'),
       cancelButtonColor: this._cssVar('--btn-cancel-bg'),
-    });
+      denyButtonColor: this._cssVar('--primary'),
+      ...(followUp ? {
+        showLoaderOnConfirm: true,
+        preConfirm: async () => {
+          if (followedUp) {
+            return true;
+          }
+          checking = true;
+          Swal.getCancelButton().disabled = false;
+          const next = await followUp();
+          if (!checking) {
+            return false;
+          }
+          checking = false;
+          if (!next) {
+            return true;
+          }
+          followedUp = next;
+          this._swapDialogQuestion(next);
+          return false;
+        },
+        willClose: () => {
+          if (checking) {
+            checking = false;
+            leave();
+          }
+        },
+      } : {}),
+    })]);
+    if (r.isDenied && followedUp?.onSkip) {
+      followedUp.onSkip();
+      return true;
+    }
     return r.isConfirmed;
+  },
+  // Put a second question in the open dialog. The height moves to its new
+  // size instead of jumping, and the focus goes to Cancel, so a double Enter
+  // can't answer a question nobody has read.
+  _swapDialogQuestion({title, html, confirmText, skipText}) {
+    const popup = Swal.getPopup();
+    const before = popup.offsetHeight;
+    Swal.update({
+      title, html, confirmButtonText: confirmText,
+      ...(skipText ? {showDenyButton: true, denyButtonText: skipText} : {}),
+    });
+    Swal.hideLoading();
+    const after = popup.offsetHeight;
+    if (before !== after && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      popup.animate([{height: before + 'px'}, {height: after + 'px'}],
+        {duration: 160, easing: 'ease-out'});
+    }
+    Swal.getCancelButton()?.focus();
   },
   // "Discard your edits?" for an editor about to close with unsaved changes.
   // Answers false while another dialog is up: that dialog's own Esc also
@@ -1941,6 +2014,15 @@ export default {
       '</div>',
     ].join('');
   },
+  // What takes the placeholder's place when the lookup found nothing. Taking
+  // the block away instead would move the buttons under the pointer.
+  _releaseNotesNoneHtml() {
+    return [
+      `<div id="${this._RELEASE_NOTES_ASYNC_ID}" class="release-notes-block release-notes-block--none">`,
+      `<span class="release-notes-loading-text">${this._escapeReleaseHtml(this.t('dialogs.release_notes_none'))}</span>`,
+      '</div>',
+    ].join('');
+  },
   // Render the (already-scrubbed) GitHub-flavoured release-notes body into
   // safe, styled HTML instead of dumping it as an escaped <pre> (which left
   // the ### headings / **bold** / <samp> commit hashes / &nbsp; separators /
@@ -2136,7 +2218,10 @@ export default {
       .catch(() => null)
       .then((d) => {
         _releaseNotesPending.delete(key);
-        if (d && d.ok) {
+        if (d && (d.ok || d.error !== _RELEASE_NOTES_FAILED)) {
+          if (!d.ok) {
+            setTimeout(() => _releaseNotesByKey.delete(key), _RELEASE_NOTES_NONE_MS);
+          }
           if (_releaseNotesByKey.size >= _RELEASE_NOTES_CLIENT_CAP) {
             _releaseNotesByKey.delete(_releaseNotesByKey.keys().next().value);
           }
@@ -2197,14 +2282,10 @@ export default {
       return;   // popup closed, or nothing to show
     }
     if (el.classList.contains('release-notes-block--loading')) {
-      const html = d ? this._buildReleaseNotesHtml(d) : '';
-      if (!html) {
-        // Failure or empty result — drop the placeholder so the popup
-        // doesn't carry a stuck spinner.
-        el.remove();
-        return;
-      }
-      el.outerHTML = html;
+      el.outerHTML = (d ? this._buildReleaseNotesHtml(d) : '') || this._releaseNotesNoneHtml();
+      // The dialog is open and may still be moving in: the new block keeps the
+      // placeholder's height, so nothing around it shifts.
+      document.getElementById(this._RELEASE_NOTES_ASYNC_ID)?.classList.add('release-notes-block--held');
     }
     // Wire the Copy button — the block is raw injected DOM, not Alpine, so
     // bind the click here. Copies the cleaned notes text through the shared
@@ -2214,46 +2295,102 @@ export default {
       cp.addEventListener('click', () => this.copyToClipboard(this._lastReleaseNotesText || ''));
     }
   },
-  // HTML for the "this redeploy would change what is running" dialog body.
+  // The rows of a "this redeploy would change what is running" dialog.
   // Every value is escaped — the running and saved commands are free text.
-  _stackDriftHtml(changes) {
+  // One box per row: the dialog's <li> is a flex row (bullet + text), and loose
+  // text and pills inside it each became a column of their own.
+  _stackDriftRows(changes) {
     const esc = (s) => String(s ?? '').replace(/[&<>]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'}[c]));
     const val = (s) => (s ? `<code>${esc(s)}</code>` : esc(this.t('dialogs.stack_drift_empty')));
-    const rows = (changes || []).map(c => {
+    return (changes || []).map(c => {
       const svc = `<code>${esc(c.service)}</code>`;
       if (c.field === 'added') {
-        return `<li>${this.t('dialogs.stack_drift_added', {service: svc})}</li>`;
+        return `<li><div>${this.t('dialogs.stack_drift_added', {service: svc})}</div></li>`;
       }
       if (c.field === 'removed') {
-        return `<li>${this.t('dialogs.stack_drift_removed', {service: svc})}</li>`;
+        return `<li><div>${this.t('dialogs.stack_drift_removed', {service: svc})}</div></li>`;
       }
-      return `<li>${svc} — ${esc(this.t('dialogs.stack_drift_field_' + c.field))}`
+      return `<li><div>${svc} — ${esc(this.t('dialogs.stack_drift_field_' + c.field))}`
         + `<br>${esc(this.t('dialogs.stack_drift_running'))} ${val(c.running)}`
-        + `<br>${esc(this.t('dialogs.stack_drift_stored'))} ${val(c.stored)}</li>`;
-    });
-    return `<div class="update-confirm"><p>${esc(this.t('dialogs.stack_drift_intro'))}</p>`
-      + `<ul class="update-confirm-list">${rows.join('')}</ul>`
-      + `<p>${esc(this.t('dialogs.stack_drift_hint'))}</p></div>`;
+        + `<br>${esc(this.t('dialogs.stack_drift_stored'))} ${val(c.stored)}</div></li>`;
+    }).join('');
   },
-  // Ask the backend what redeploying this stack would change in what is running,
-  // and make the operator confirm when Portainer's saved copy differs from it.
-  // True means go ahead. A check that can't run (Portainer unreachable, a
-  // standalone compose stack, a file that won't parse) never blocks the update.
-  async confirmStackDrift(stackId) {
+  // Ask the backend what redeploying this stack would change in what is running.
+  // Empty when Portainer's saved copy is what runs. A check that can't run
+  // (Portainer unreachable, a standalone compose stack, a file that won't
+  // parse) is empty too, so it never blocks the update. Never rejects.
+  async _stackDriftChanges(stackId) {
     if (!stackId) {
-      return true;
+      return [];
     }
     const j = await fetch(`/api/update/stack/${encodeURIComponent(stackId)}/preview`)
       .then(r => (r.ok ? r.json() : null))
       .catch(() => null);
-    if (!j || !j.checked || !Array.isArray(j.changes) || !j.changes.length) {
-      return true;
+    return j && j.checked && Array.isArray(j.changes) ? j.changes : [];
+  },
+  // The question to put to the operator, or null to go ahead.
+  async _stackDriftQuestion(stackId) {
+    const changes = await this._stackDriftChanges(stackId);
+    if (!changes.length) {
+      return null;
     }
-    return await this.confirmDialog({
+    return {
       title: this.t('dialogs.stack_drift_title'),
-      html: this._stackDriftHtml(j.changes),
+      html: `<div class="update-confirm"><p>${this.t('dialogs.stack_drift_intro')}</p>`
+        + `<ul class="update-confirm-list">${this._stackDriftRows(changes)}</ul>`
+        + `<p>${this.t('dialogs.stack_drift_hint')}</p></div>`,
       icon: 'warning', confirmText: this.t('dialogs.stack_drift_confirm'),
-    });
+    };
+  },
+  // The check as a dialog's `followUp`, for every confirm that redeploys a
+  // stack. It starts now, with the click, so its answer is usually there by the
+  // time the operator has read the dialog and confirms. An old answer is asked
+  // for again.
+  _stackDriftFollowUp(stackId) {
+    const askedAt = Date.now();
+    const drift = this._stackDriftQuestion(stackId);
+    return () => (Date.now() - askedAt < _STACK_DRIFT_FRESH_MS ? drift : this._stackDriftQuestion(stackId));
+  },
+  // The same for an update of several things at once: one question that lists
+  // every stack that differs. `targets` is what would be updated, one item per
+  // stack; `onSkip` gets the stack ids to leave out when the operator updates
+  // only the others, which is offered when there are others.
+  _bulkStackDriftFollowUp(targets, onSkip) {
+    const stacks = targets.filter(i => i.stack_id);
+    const check = async () => {
+      const queue = [...stacks], found = new Map();
+      const worker = async () => {
+        for (let i = queue.shift(); i; i = queue.shift()) {
+          found.set(i.stack_id, await this._stackDriftChanges(i.stack_id));
+        }
+      };
+      await Promise.all(Array.from({length: _STACK_DRIFT_PARALLEL}, worker));
+      const differ = stacks.filter(i => found.get(i.stack_id).length);
+      if (!differ.length) {
+        return null;
+      }
+      const list = differ.map(i => `<div class="update-confirm-stack">${this._escapeReleaseHtml(i.stack || i.name)}</div>`
+        + `<ul class="update-confirm-list">${this._stackDriftRows(found.get(i.stack_id))}</ul>`).join('');
+      return {
+        title: this.t('dialogs.stack_drift_bulk_title', {count: differ.length, total: stacks.length}),
+        html: `<div class="update-confirm"><p>${this.t('dialogs.stack_drift_bulk_intro')}</p>`
+          + `<div class="update-confirm-stacks scrollbar">${list}</div>`
+          + `<p>${this.t('dialogs.stack_drift_bulk_hint')}</p></div>`,
+        confirmText: this.t('dialogs.stack_drift_bulk_confirm'),
+        ...(differ.length < targets.length ? {
+          skipText: this.t('dialogs.stack_drift_bulk_skip'),
+          onSkip: () => onSkip(new Set(differ.map(i => i.stack_id))),
+        } : {}),
+      };
+    };
+    const askedAt = Date.now();
+    const drift = check();
+    return () => (Date.now() - askedAt < _STACK_DRIFT_FRESH_MS ? drift : check());
+  },
+  // The same check for a button that has no dialog of its own. True means go ahead.
+  async confirmStackDrift(stackId) {
+    const question = await this._stackDriftQuestion(stackId);
+    return question ? await this.confirmDialog(question) : true;
   },
   async updateStack(stack, opts) {
     if (this.isStackBusy(stack)) {
@@ -2283,18 +2420,16 @@ export default {
         // the popup opens with a `…` placeholder; this resolves later and patches the DOM.
         void this._replaceReleaseNotesAsync(stackImage);
       }
+      // The AI sidebar path (skipConfirm) never raises a popup, so only a
+      // click here gets the check.
       const ok = await this.confirmDialog({
         title: this.t('dialogs.update_stack_title'),
         html: html,
         icon: 'warning', confirmText: this.t('actions.update_stack'),
         focusConfirm: true,
+        followUp: this._stackDriftFollowUp(stack.stack_id),
       });
       if (!ok) {
-        return;
-      }
-      // The AI sidebar path (skipConfirm) never raises a popup, so only a
-      // confirmed click here gets the check.
-      if (stack.stack_id && !(await this.confirmStackDrift(stack.stack_id))) {
         return;
       }
     }

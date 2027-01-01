@@ -229,6 +229,9 @@ this whole block to `[X.Y.0]` and adds a fresh empty `[Unreleased]` above.
 
 ### Fixed
 
+- **Confirm popups open smoothly and stay put.** Pressing **Update stack** opened a popup that jumped while it was still moving in, as the release notes arrived, and the page behind it snapped in and out of a blur. After you confirmed, the screen was empty while the saved copy was checked, and then a second popup came in. Popups now fade in quickly, with one size from the start. The check starts when you press Update, and if it finds something, the question appears in the same popup. Cancel and Escape work while it runs, and the list of what would change is no longer laid out in broken columns.
+- **Every update warns you before it changes more than you meant.** Only **Update stack** compared the copy saved in Portainer with what is running. The button of a single service, which redeploys its whole stack, now does too, and so does updating several things at once: one list shows the stacks that differ, and you can update only the others.
+- **A port link opens where that port answers.** For an app with a reverse proxy's address, the link for port 443 opened the app's own host, where that port is closed. It now opens the app's address; the other ports still open on the host.
 - **An empty graph on a host's page says why it is empty.** For a host that is down, every graph kept saying "Collecting data…", which would never end. It now says that no ping got a reply, or that the host sent no readings. "Collecting data…" is left for a host that answers and has just been added.
 - **The ping graph shows the time a host was down.** Over more than two hours, stretches without a reply were left out, so the line ran on across them and the packet loss came out too low.
 - **The button to Speedtest Tracker's failed tests shows up.** It was missing for an app entry with no web address of its own, which is most of them. It now uses the port that opens in the browser.

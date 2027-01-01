@@ -168,9 +168,18 @@ export default {
   // a browsable URL even if it's labelled tcp (e.g. an app on a bare-TCP
   // chip that actually speaks HTTP). Scheme follows the protocol: https
   // for `https`, otherwise http. Empty string ⇒ not clickable.
-  appsPortHref(pr, ctx) {
+  // `ctx` says which host; `app` is the app entry, needed only where `ctx` is
+  // a host row, whose own `url` is not the app's. The port that belongs to the
+  // app's address opens that address: behind a reverse proxy it is closed on
+  // the host itself (the same split as `resolve_chip_probe_target`).
+  appsPortHref(pr, ctx, app = ctx) {
     if (!pr || !pr.open_url || !pr.port) {
       return '';
+    }
+    const address = String((app && app.url) || '').trim();
+    const own = /^http(s?):\/\/(?:\[[^\]]+]|[^/:?#]+)(?::(\d+))?(?:[/?#]|$)/i.exec(address);
+    if (own && Number(own[2] || (own[1] ? 443 : 80)) === Number(pr.port)) {
+      return address;
     }
     const host = ctx && (ctx.host_address || ctx.address || ctx.host || ctx.host_id || ctx.id);
     if (!host) {
