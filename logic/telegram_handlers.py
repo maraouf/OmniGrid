@@ -2089,7 +2089,7 @@ _UPCOMING_TYPE_EMOJI = {"movie": "🎬", "episode": "📺", "album": "🎵", "bo
 # noinspection PyProtectedMember
 async def _cmd_upcoming(client: httpx.AsyncClient, args: list[str], msg: dict) -> None:
     """``/upcoming`` — upcoming releases across every configured Radarr / Sonarr
-    / Lidarr / Readarr instance (the same data the release-calendar widget +
+    / Lidarr / Readarr / Chaptarr instance (the same data the release-calendar widget +
     the AI ``upcoming_releases`` tool use): title + release date + air time +
     runtime + a one-line synopsis, grouped by date. Window defaults to 7 days;
     optional args ``/upcoming [days] [movies|series|music|books]`` — e.g.
@@ -2115,7 +2115,7 @@ async def _cmd_upcoming(client: httpx.AsyncClient, args: list[str], msg: dict) -
     if not res.get("configured"):
         await _tl._send_reply(
             client,
-            "📅 No Radarr / Sonarr / Lidarr / Readarr instance is configured, so "
+            "📅 No Radarr / Sonarr / Lidarr / Readarr / Chaptarr instance is configured, so "
             "there's no release calendar to read. Pin one in OmniGrid → Admin → Apps.")
         return
     items = res.get("items") or []
@@ -2524,6 +2524,70 @@ async def _cmd_cleanup(client: httpx.AsyncClient, args: list[str], msg: dict) ->
 # the `_listener()` docstring at the top of this file.
 # noinspection PyProtectedMember
 # noinspection DuplicatedCode
+def _redeployed_stack(item: dict) -> int:
+    """The stack that updating this item redeploys, or 0: a container of its own
+    is recreated, and only a service or a stack goes through the saved file."""
+    kind = item.get("type") or ""
+    raw = (item.get("raw_id") or item.get("id")) if kind == "stack" else item.get("stack_id")
+    try:
+        return int(raw or 0) if kind in ("stack", "service", "orphan") else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+async def _stacks_that_would_change(targets: list[dict]) -> "dict[int, tuple[str, list[dict]]]":
+    """``{stack id: (name, changes)}`` for the targets whose redeploy would change
+    what is running, because Portainer's saved copy differs from it. A stack that
+    can't be compared isn't in it."""
+    from logic import stack_drift  # noqa: PLC0415
+    from logic.tuning import Tunable, tuning_int  # noqa: PLC0415
+    names = {_redeployed_stack(i): str(i.get("stack") or i.get("name") or "") for i in targets}
+    names.pop(0, None)
+    few = asyncio.Semaphore(max(1, tuning_int(Tunable.TELEGRAM_BULK_UPDATE_CONCURRENCY)))
+
+    async def changes(sid: int) -> list:
+        """What redeploying one stack would change."""
+        async with few:
+            answer = await stack_drift.preview(sid)
+        return answer.get("changes") or [] if answer.get("checked") else []
+
+    found = await asyncio.gather(*(changes(sid) for sid in names))
+    return {sid: (names[sid], rows) for sid, rows in zip(names, found) if rows}
+
+
+def _would_change_reply(differ: "dict[int, tuple[str, list[dict]]]", target: str, others: int) -> str:
+    """Why ``/update`` didn't start: what each stack would change, and the exact
+    commands to go ahead. ``others`` is how many items don't differ."""
+    esc = _listener()._escape
+
+    def code(value: Any) -> str:
+        """One value as code, cut to what a phone can show."""
+        text = str(value or "")
+        return f"<code>{esc(text if len(text) <= 160 else text[:159] + '…')}</code>" if text else "nothing"
+
+    lines = ["⚠️ <b>Not started: this would change what is running.</b>",
+             "An update applies the copy of a stack saved in Portainer, and that copy is different:"]
+    rows = []
+    for name, changes in differ.values():
+        rows += ["", f"<b>{esc(name)}</b>"]
+        for c in changes:
+            svc = f"<code>{esc(str(c.get('service') or ''))}</code>"
+            if c.get("field") in ("added", "removed"):
+                rows.append(f"  • {svc} would be {'created' if c['field'] == 'added' else 'removed'}")
+            else:
+                rows.append(f"  • {svc} {esc(str(c.get('field') or ''))}: now {code(c.get('running'))}, "
+                            f"after the update {code(c.get('stored'))}")
+    lines += rows[:40]
+    if len(rows) > 40:
+        lines.append(f"<i>…and {len(rows) - 40} more lines</i>")
+    lines += ["", "If a stack is deployed from a repository, update its file in Portainer first, "
+                  "or the older definition comes back.", ""]
+    if target == "all" and others:
+        lines.append(f"Send <code>/update all others</code> to update only the {others} that don't differ.")
+    lines.append(f"Send <code>/update {esc(target)} anyway</code> to do it all the same.")
+    return "\n".join(lines)
+
+
 async def _cmd_update(client: httpx.AsyncClient, args: list[str], msg: dict) -> None:
     """``/update`` — pull-and-recreate stacks / containers whose remote
     image digest differs from what's running locally.
@@ -2541,6 +2605,10 @@ async def _cmd_update(client: httpx.AsyncClient, args: list[str], msg: dict) -> 
         return the candidate list and abort. Destructive-gate also
         applies; supply ``/update <name> confirm`` to skip when the
         global toggle is off.
+      - ``… anyway`` — the answer to "this would change what is running":
+        every stack is compared with Portainer's saved copy first, and
+        one that differs is not started without it. ``/update all
+        others`` updates only the rest. Both count as ``confirm``.
 
     Background:
       Spawns Operations the same way the SPA's per-row "Update" button
@@ -2582,15 +2650,16 @@ async def _cmd_update(client: httpx.AsyncClient, args: list[str], msg: dict) -> 
         )
         return
 
+    if not updatable and (not args or args[0].lower() == "all"):
+        await _listener()._send_reply(
+            client,
+            "✅ Nothing to update — every stack and container is on its "
+            "latest remote digest."
+        )
+        return
+
     # No args: render preview list, return.
     if not args:
-        if not updatable:
-            await _listener()._send_reply(
-                client,
-                "✅ Nothing to update — every stack and container is on its "
-                "latest remote digest."
-            )
-            return
         lines = [
             f"🔄 <b>{len(updatable)} item(s) with updates available</b>",
             "",
@@ -2623,38 +2692,24 @@ async def _cmd_update(client: httpx.AsyncClient, args: list[str], msg: dict) -> 
         await _listener()._send_reply(client, "\n".join(lines))
         return
 
-    # Args present — `all` or `<name>`. Look at the LAST arg for the
-    # "confirm" hint so both `/update <name> confirm` and `/update all
-    # confirm` work.
-    is_confirm = bool(args) and args[-1].lower() == "confirm"
-    body_args = args[:-1] if is_confirm else list(args)
-    target = " ".join(body_args).strip().lower()
+    # Args present — `all` or `<name>`, and perhaps a last word that answers
+    # a question this command asked. On its own such a word is a name.
+    word = args[-1].lower() if len(args) > 1 else ""
+    if word not in ("confirm", "anyway") and not (word == "others" and args[0].lower() == "all"):
+        word = ""
+    is_confirm = bool(word)
+    target = " ".join(args[:-1] if word else args).strip().lower()
 
     # Resolve the target set.
     if target == "all":
-        if not updatable:
-            await _listener()._send_reply(
-                client,
-                "✅ Nothing to update — every stack and container is on its "
-                "latest remote digest."
-            )
-            return
         targets = updatable
     else:
-        # Exact-name match against updatable items first; fall through
-        # to substring across ALL items if no exact hit.
+        # An exact name first, else a part of one.
         exact = [i for i in updatable if (i.get("name") or "").lower() == target]
         if exact:
             targets = exact
         else:
-            partial = [
-                i for i in items
-                if (
-                    (i.get("status") or "") == "update"
-                    and (i.get("type") or "") != "orphan"
-                    and target in (i.get("name") or "").lower()
-                )
-            ]
+            partial = [i for i in updatable if target in (i.get("name") or "").lower()]
             if not partial:
                 # Last-resort: tell the operator nothing matched.
                 await _listener()._send_reply(
@@ -2677,11 +2732,27 @@ async def _cmd_update(client: httpx.AsyncClient, args: list[str], msg: dict) -> 
                 return
             targets = partial
 
+    # Compare with Portainer's saved copy before anything is asked or started,
+    # so its question replaces the plain "confirm" instead of following it.
+    if word != "anyway":
+        differ = await _stacks_that_would_change(targets)
+        others = [i for i in targets if _redeployed_stack(i) not in differ]
+        if differ and word != "others":
+            await _listener()._send_reply(client, _would_change_reply(differ, target, len(others)))
+            return
+        targets = others
+        if not targets:
+            await _listener()._send_reply(
+                client, "🤷 Nothing was updated: every stack differs from the copy saved in Portainer. "
+                        "Send <code>/update all</code> to see how.")
+            return
+
     # Destructive gate. `n` is hoisted out of the `if not is_confirm`
     # branch because the post-confirm cooldown call below references
     # it too — otherwise `n` would be referenced before assignment on
     # the is_confirm=True path.
     n = len(targets)
+    confirm_command = f"/update {_listener()._escape(target)} confirm"
     if not is_confirm and not _listener()._allow_destructive():
         lines = [
             f"⚠️ <b>{n} item(s) will be updated</b> — pull-and-recreate, "
@@ -2697,25 +2768,15 @@ async def _cmd_update(client: httpx.AsyncClient, args: list[str], msg: dict) -> 
         if n > 10:
             lines.append(f"  <i>…and {n - 10} more</i>")
         lines.append("")
-        confirm_command = (
-            "/update all confirm" if target == "all"
-            else f"/update {_listener()._escape(target)} confirm"
-        )
         lines.append(_listener()._destructive_confirm_text(confirm_command, "proceed"))
         await _listener()._send_reply(client, "\n".join(lines))
         return
 
-    # Per-(sender, command) cooldown via the shared `_gate_destructive`
-    # helper — passes is_confirm=True since the multi-line preview-list
-    # branch above already handled the typed-confirm prompt path.
-    sender_id = (msg.get("from") or {}).get("id")
+    # Only the cooldown is left to check: the question was asked above.
     if await _gate_destructive(
         client, msg,
         command="update",
-        confirm_command=(
-            "/update all confirm" if target == "all"
-            else f"/update {_listener()._escape(target)} confirm"
-        ),
+        confirm_command=confirm_command,
         confirm_action_html=f"update {n} item(s)",
         is_confirm=True,
     ):
@@ -2730,7 +2791,7 @@ async def _cmd_update(client: httpx.AsyncClient, args: list[str], msg: dict) -> 
 
     spawned = 0
     skipped: list = []
-    actor_username = _listener()._lookup_omnigrid_user(sender_id) or "telegram"
+    actor_username = _listener()._lookup_omnigrid_user((msg.get("from") or {}).get("id")) or "telegram"
     # Dedupe stacks across targets — multiple items can share a parent
     # stack (e.g. a service item + its orphan task containers + the
     # stack item itself), and triple-firing the same do_update_stack

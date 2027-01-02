@@ -864,6 +864,7 @@ export default {
         // Raw typed arg ("dns01 reboot firmware") for multi-token slash commands
         // (/osupdate) so the host + flags survive the confirm re-fire.
         queryArg: (turn.action_query || '').toString(),
+        turn,
       });
       // Surface a per-app skill's output inline in the chat (parity with the
       // non-destructive _aiSidebarRunSkill path) — e.g. a confirmed
@@ -883,6 +884,45 @@ export default {
         this.showToast(this.t('toasts.failed_with_error', {error: e.message}), 'error');
       }
     }
+  },
+  // A last question about an action that is already on its way from the chat,
+  // asked on its own turn because the sidebar raises no popups. `check` resolves
+  // to what a dialog's `followUp` gives ({title, html, confirmText, skipText,
+  // onSkip}), or to null when there is nothing to ask. Resolves to true to go
+  // ahead. Until then the turn doesn't say that the action ran.
+  async _askInTurn(turn, check) {
+    if (turn) {
+      turn.ask = {checking: true};
+    }
+    const question = await check;
+    if (!turn) {
+      return !question || this.confirmDialog(question);
+    }
+    let go = true;
+    if (question) {
+      turn.action_ran = false;
+      this.persistAiConversation();
+      go = await new Promise((answer) => {
+        turn.ask = {...question, answer};
+        this._scrollAiSidebarToBottom();
+      });
+    }
+    turn.ask = null;
+    turn.action_ran = go;
+    turn.cancelled = !go;
+    this.persistAiConversation();
+    return go;
+  },
+  // 'yes', 'skip' (leave out what was asked about) or 'no'.
+  answerInlineAsk(turnIdx, choice) {
+    const ask = (this.aiConversation[turnIdx] || {}).ask;
+    if (!ask || !ask.answer) {
+      return;
+    }
+    if (choice === 'skip') {
+      ask.onSkip();
+    }
+    ask.answer(choice !== 'no');
   },
   cancelInlineAction(turnIdx) {
     const turn = this.aiConversation[turnIdx];

@@ -248,6 +248,12 @@ export default {
       // close branch so the confirm dismisses without also closing
       // the chat.
       if (this.aiSidebarOpen && Array.isArray(this.aiConversation)) {
+        const _askIdx = this.aiConversation.findLastIndex((t) => t && t.ask && t.ask.answer);
+        if (_askIdx >= 0) {
+          this.answerInlineAsk(_askIdx, 'no');
+          e.preventDefault();
+          return;
+        }
         const _pendingIdx = this.aiConversation
           .map((t, idx) => (t && t.pending_confirm) ? idx : -1)
           .filter(idx => idx >= 0)

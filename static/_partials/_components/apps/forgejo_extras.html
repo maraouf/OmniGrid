@@ -105,6 +105,46 @@
              x-text="t('apps.forgejo.backlog_caption', { now: (Number(forgejoTrend(inst).latest_backlog) || 0), peak: (Number(forgejoTrend(inst).peak_backlog) || 0), days: (Number(forgejoTrend(inst).days) || 0) })"></div>
       </div>
     </template>
+    <!-- The last 12 months, a square per day, as on a Forgejo profile. DRAWER-ONLY;
+         the card draws the same squares where it is large enough. -->
+    <template x-if="appsExtrasInDrawer && appsCalendar(forgejoData(inst).activity_year)">
+      <div class="days" x-data="{ at: null, get cal() { return appsCalendar(forgejoData(inst).activity_year); } }">
+        <div class="flex items-baseline justify-between gap-2">
+          <span class="apps-card-stat-label" x-text="t('apps.forgejo.year_title')"></span>
+          <bdi class="fs-2xs text-[var(--text-faint)]" x-text="at ? forgejoDayLabel(at) : forgejoYearLabel(forgejoData(inst))"></bdi>
+        </div>
+        <div class="days-grid" dir="ltr">
+          <div class="days-months" aria-hidden="true">
+            <template x-for="m in cal.months" :key="m.week">
+              <span :style="'--w: ' + m.at + '%'" x-text="m.name"></span>
+            </template>
+          </div>
+          <div class="days-names" aria-hidden="true">
+            <template x-for="(n, ni) in cal.weekdays" :key="ni"><span x-text="n"></span></template>
+          </div>
+          <svg class="days-plot" viewBox="0 0 528 68" role="img" :aria-label="forgejoYearLabel(forgejoData(inst))"
+               @pointermove="at = appsCalendarDayAt($event, cal)" @pointerdown="at = appsCalendarDayAt($event, cal)" @pointerleave="at = null">
+            <path class="day-0" :d="cal.levels[0]"/>
+            <path class="day-1" :d="cal.levels[1]"/>
+            <path class="day-2" :d="cal.levels[2]"/>
+            <path class="day-3" :d="cal.levels[3]"/>
+            <path class="day-4" :d="cal.levels[4]"/>
+            <path class="day-at" :d="at ? 'M' + at.x + ',' + at.y + 'h8v8h-8z' : null"/>
+          </svg>
+        </div>
+        <div class="days-key" aria-hidden="true">
+          <span x-text="t('apps.forgejo.less')"></span>
+          <svg viewBox="0 0 48 8">
+            <path class="day-0" d="M0,0h8v8h-8z"/>
+            <path class="day-1" d="M10,0h8v8h-8z"/>
+            <path class="day-2" d="M20,0h8v8h-8z"/>
+            <path class="day-3" d="M30,0h8v8h-8z"/>
+            <path class="day-4" d="M40,0h8v8h-8z"/>
+          </svg>
+          <span x-text="t('apps.forgejo.more')"></span>
+        </div>
+      </div>
+    </template>
     <!-- Activity trend — a 14-day contribution sparkline straight from the user's
          Forgejo heatmap (no local sampler needed). DRAWER-ONLY. Shown when the
          heatmap returned a series with any activity. -->

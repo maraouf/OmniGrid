@@ -102,18 +102,7 @@
         <svg class="apps-widget-empty-icon" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
           <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-cloud-off"/>
         </svg>
-        <!-- Three differentiated empty states so users understand
-             WHY the widget is empty:
-               (a) feature globally disabled by an admin
-               (b) user hasn't set a location yet in Profile
-               (c) configured but the upstream returned no data
-                   (transient — refresh button retries) -->
-        <span class="apps-widget-empty-text"
-              x-text="(weather && weather.configured === false)
-                    ? (t('apps.custom.widget_weather_admin_disabled') || 'Weather service is disabled. Ask an admin to enable it in Admin → Weather.')
-                    : !weatherPlaceKnown()
-                      ? (t('apps.custom.widget_weather_no_location') || 'Set your location in Settings → Profile to see live conditions here.')
-                      : (t('apps.custom.widget_weather_no_data') || 'No weather data yet — click the refresh button to try again.')"></span>
+        <span class="apps-widget-empty-text" x-text="appsWidgetWeatherEmpty(item)"></span>
       </div>
     </template>
   </div>

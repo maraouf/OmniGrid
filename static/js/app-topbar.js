@@ -36,10 +36,12 @@ export default {
   // fast-path cache. Routes through the same headerPrefs save flow
   // as the rest of the topbar weather widget — no separate Save.
   headerWeatherUnit: (typeof localStorage !== 'undefined' ? ((localStorage.getItem('headerWeatherUnit') || 'c').toLowerCase() === 'f' ? 'f' : 'c') : 'c'),
-  // Weather for where this device is, instead of the saved place. The choice
-  // follows the user; the position found stays in this browser.
+  // Weather and Prayer Times for where this device is, instead of the saved place.
+  // The choice follows the user; the position found stays in this browser.
   weatherFollowDevice: (typeof localStorage !== 'undefined' && localStorage.getItem('weatherFollowDevice') === 'true'),
-  weatherLocationRefused: false,
+  prayerFollowDevice: (typeof localStorage !== 'undefined' && localStorage.getItem('prayerFollowDevice') === 'true'),
+  deviceLocationRefused: false,
+  _devicePlaceAsk: null,
   _weatherAsk: 0,
   currentClock: '',
   currentClockZone: '',
@@ -414,20 +416,14 @@ export default {
     this.prayerTimesTestOk = false;
     try {
       const s = this.settings || {};
-      // Resolve test coords: the Admin global default first, then fall
-      // back to the admin's own saved location (the same
-      // source the widget uses) so a Test works even before a global
-      // default is set — matching the operator's "the data is in the
-      // topbar widget" expectation.
-      const lat = s.prayer_times_default_lat
-        || (this.userLat != null ? String(this.userLat) : '');
-      const lon = s.prayer_times_default_lon
-        || (this.userLon != null ? String(this.userLon) : '');
-      const label = s.prayer_times_default_label || this.userLabel || '';
+      // The Admin default is tested when there is one, else the place this
+      // admin's own card uses, so a Test works before a default is set.
+      const own = s.prayer_times_default_lat && s.prayer_times_default_lon
+        ? null : await this._placeFor(this.prayerFollowDevice);
       const body = {
-        lat: lat,
-        lon: lon,
-        label: label,
+        lat: own ? String(own.lat) : (s.prayer_times_default_lat || ''),
+        lon: own ? String(own.lon) : (s.prayer_times_default_lon || ''),
+        label: own ? (own.label || own.city) : (s.prayer_times_default_label || ''),
         method: s.prayer_times_method || '',
         school: s.prayer_times_school || '',
       };
@@ -491,11 +487,19 @@ export default {
     // hammering the render loop.
     this._clockTimer = setInterval(() => this.tickHeaderClock(), 10000);
   },
-  // Where this device is, or null when the browser won't say. Two decimals (about
-  // a kilometre) are all the weather needs, so no more than that is kept or sent.
-  // The last position stands in for a failed try only while the time zone is the
-  // same: after a journey it would be the wrong city.
-  async _devicePlace() {
+  // Where this device is, or null when the browser won't say. The weather and Prayer
+  // Times often ask at the same moment, and share one question to the browser.
+  _devicePlace() {
+    this._devicePlaceAsk = this._devicePlaceAsk
+      || this._askDevicePlace().finally(() => {
+        this._devicePlaceAsk = null;
+      });
+    return this._devicePlaceAsk;
+  },
+  // Two decimals (about a kilometre) are all that is needed, so no more than that is
+  // kept or sent. The last position stands in for a failed try only while the time
+  // zone is the same: after a journey it would be the wrong city.
+  async _askDevicePlace() {
     const zone = this._deviceZone(new Date());
     const found = await new Promise((resolve) => {
       if (!navigator.geolocation) {
@@ -508,7 +512,7 @@ export default {
         {maximumAge: 600000, timeout: 10000},
       );
     });
-    this.weatherLocationRefused = !!found.refused;
+    this.deviceLocationRefused = !!found.refused;
     try {
       if (!found.error) {
         const place = {lat: Number(found.lat.toFixed(2)), lon: Number(found.lon.toFixed(2)), zone: zone.name};
@@ -524,8 +528,8 @@ export default {
     return null;
   },
   // The device's place when that was chosen and is known, else the saved one.
-  async _weatherPlace() {
-    const here = this.weatherFollowDevice ? await this._devicePlace() : null;
+  async _placeFor(followDevice) {
+    const here = followDevice ? await this._devicePlace() : null;
     if (here) {
       return here;
     }
@@ -537,7 +541,7 @@ export default {
   },
   async loadHeaderWeather(force = false) {
     const ask = ++this._weatherAsk;
-    const at = this.headerWeatherEnabled ? await this._weatherPlace() : null;
+    const at = this.headerWeatherEnabled ? await this._placeFor(this.weatherFollowDevice) : null;
     // The place was changed while the browser was looking for the old one.
     if (ask !== this._weatherAsk) {
       return;

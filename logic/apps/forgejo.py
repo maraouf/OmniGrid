@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
@@ -271,49 +271,50 @@ def _heatmap_week(heatmap: Any, now: float) -> int:
     return total
 
 
-def _heatmap_daily_series(heatmap: Any, now: float, *, days: int = 14) -> list:
-    """Per-day contribution totals over the last ``days`` days (oldest-first) from
-    a heatmap payload — the activity sparkline. The heatmap buckets by 15 min, so
-    several rows fall on one day; sum them per calendar day (UTC). Always returns
-    a dense ``days``-long list (0 for days with no activity) so the sparkline x-axis
-    is even. ``[]`` only on an empty heatmap."""
-    if not as_list(heatmap):
-        return []
-    today = int(now // 86400)
-    start = today - (days - 1)
-    buckets = [0] * days
-    for row in as_list(heatmap):
+def _heatmap_year(heatmap: Any, now: float) -> Optional[dict]:
+    """The last 12 months as ``{from, counts}``: contributions per day, starting on
+    the Sunday 52 weeks before this week's and ending today, 0 for a quiet day.
+    The heatmap buckets by 15 min, so several rows fall on one day; a day is one of
+    the deployment's time zone. None on an empty heatmap."""
+    rows = as_list(heatmap)
+    if not rows:
+        return None
+    from logic.schedules import _scheduler_tz  # noqa: PLC0415
+    tz = _scheduler_tz()
+    today = datetime.fromtimestamp(now, tz).date()
+    first = today - timedelta(days=52 * 7 + today.isoweekday() % 7)
+    counts = [0] * ((today - first).days + 1)
+    for row in rows:
         rd = as_dict(row)
-        day = safe_int(rd.get("timestamp")) // 86400
-        idx = day - start
-        if 0 <= idx < days:
-            buckets[idx] += safe_int(rd.get("contributions"))
-    return buckets
+        at = (datetime.fromtimestamp(safe_int(rd.get("timestamp")), tz).date() - first).days
+        if 0 <= at < len(counts):
+            counts[at] += safe_int(rd.get("contributions"))
+    return {"from": first.isoformat(), "counts": counts}
 
 
 async def _fetch_activity(cli: "httpx.AsyncClient", base: str, token: str,
-                          now: float) -> "tuple[int, list]":
-    """Best-effort ``(activity_week, activity_series)`` from the authenticated
+                          now: float) -> "tuple[int, Optional[dict]]":
+    """Best-effort ``(activity_week, activity_year)`` from the authenticated
     user's contribution heatmap. Resolves the username via ``GET /user`` then
-    pulls ``GET /users/{username}/heatmap``. ``(0, [])`` when the token can't
+    pulls ``GET /users/{username}/heatmap``. ``(0, None)`` when the token can't
     resolve a user OR the heatmap is disabled (``ENABLE_USER_HEATMAP=false``) /
     empty — never raises (a heatmap hiccup must not fail the card)."""
     try:
         ur = await cli.get(base + _API + "/user", headers=_headers(token))
         if ur.status_code != 200:
-            return 0, []
+            return 0, None
         username = str(as_dict(ur.json()).get("login") or "").strip()
         if not username:
-            return 0, []
+            return 0, None
         from urllib.parse import quote  # noqa: PLC0415
         hr = await cli.get(base + _API + f"/users/{quote(username, safe='')}/heatmap",
                            headers=_headers(token))
         if hr.status_code != 200:
-            return 0, []
+            return 0, None
         heatmap = hr.json()
-    except (httpx.HTTPError, OSError, ValueError, TypeError):
-        return 0, []
-    return _heatmap_week(heatmap, now), _heatmap_daily_series(heatmap, now)
+        return _heatmap_week(heatmap, now), _heatmap_year(heatmap, now)
+    except (httpx.HTTPError, OSError, ValueError, TypeError, OverflowError):
+        return 0, None
 
 
 # Forgejo echoes the credential it rejected as `[sha: <the token>]`, so that
@@ -503,10 +504,10 @@ async def fetch_data(host_row: dict, chip: dict, *,
                     await cli.get(base + _API + "/version", headers=_headers(token)))
             except (httpx.HTTPError, OSError):
                 version = ""
-            # Activity this week + a 14-day activity sparkline from the user's
+            # Activity this week + per day of the last 12 months from the user's
             # contribution heatmap (commits + PRs + issues + reviews). Best-effort:
-            # 0 / [] when the heatmap is disabled server-side.
-            activity_week, activity_series = await _fetch_activity(cli, base, token, now)
+            # 0 / None when the heatmap is disabled server-side.
+            activity_week, activity_year = await _fetch_activity(cli, base, token, now)
     except (httpx.HTTPError, OSError) as e:  # noqa: BLE001
         print(f"[forgejo] error: fetch host={host_id} url={repos_url} "
               f"failed — {type(e).__name__}: {e}")
@@ -522,10 +523,11 @@ async def fetch_data(host_row: dict, chip: dict, *,
         "assigned_issues": assigned_issues,
         "starred": starred,
         "orgs": orgs,
-        # Contribution activity (last 7 days) + a 14-day daily series (drawer
-        # sparkline) from the user's heatmap.
+        # Contribution activity from the user's heatmap: the last 7 days, a 14-day
+        # line, and the calendar of the last 12 months.
         "activity_week": activity_week,
-        "activity_series": activity_series,
+        "activity_series": activity_year["counts"][-14:] if activity_year else [],
+        "activity_year": activity_year,
         "version": version,
         "fetched_at": int(now),
     }
@@ -536,7 +538,7 @@ async def fetch_data(host_row: dict, chip: dict, *,
     print(f"[forgejo] INFO fetched host={host_id} repos={repos} prs={open_prs} "
           f"issues={open_issues} notifications={notifications} starred={starred} "
           f"orgs={orgs} review_req={review_requested} assigned={assigned_prs}/{assigned_issues} "
-          f"activity7d={activity_week} activity_series={len(activity_series)}")
+          f"activity7d={activity_week} activity_year={sum(activity_year["counts"]) if activity_year else None}")
     _data_cache[cache_key(host_id, service_idx)] = (now, out)
     return out
 

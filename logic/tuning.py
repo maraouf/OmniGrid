@@ -1553,10 +1553,10 @@ TUNABLES: dict[str, tuple[str, int, int, int]] = {
     # trend (pending-stuck detection). Default 90.
     "tuning_seerr_history_days": ("SEERR_HISTORY_DAYS", 90, 1, 730),
 
-    # ----- Servarr family (Radarr / Sonarr / Lidarr / Readarr) --------------
+    # ----- Servarr family (Radarr / Sonarr / Lidarr / Readarr / Chaptarr) --------------
 
     # How often the SHARED lifespan *arr sampler snapshots each Radarr / Sonarr
-    # / Lidarr / Readarr instance's library total / missing backlog / queue /
+    # / Lidarr / Readarr / Chaptarr instance's library total / missing backlog / queue /
     # free-disk gauges into servarr_samples (0 = inherit the global stats
     # interval). Default 900 (15 min) — the library + disk move slowly, so a
     # coarse cadence keeps the table small while still resolving the trend.

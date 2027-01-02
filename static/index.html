@@ -11910,6 +11910,28 @@
                     @click="cancelInlineAction(idx)"
                     x-text="t('ai_sidebar.confirm_cancel')"></button>
           </div>
+          <!-- A last question about the action just confirmed: an update that
+               would change what is running (`_askInTurn`). `turn.ask.answer` is a
+               function: Alpine calls one that an expression returns, so it must
+               not be used as a condition here. -->
+          <template x-if="turn.role === 'assistant' && turn.ask">
+            <div class="ai-ask" :role="turn.ask.checking ? 'status' : 'alertdialog'" aria-live="assertive"
+                 :aria-labelledby="'ai-ask-title-' + idx" :aria-describedby="'ai-ask-body-' + idx">
+              <p class="ai-ask-title" :id="'ai-ask-title-' + idx">
+                <span x-show="turn.ask.checking" class="spin" aria-hidden="true"></span>
+                <svg x-show="!turn.ask.checking" width="12" height="12" aria-hidden="true">
+                  <use :href="'/img/ui-sprite.svg?v=' + (window.OG_VERSION || '') + '#icon-alert-triangle'"/>
+                </svg>
+                <span x-text="turn.ask.title || t('ai_sidebar.comparing_saved_copy')"></span>
+              </p>
+              <div x-show="turn.ask.html" class="ai-ask-body scrollbar" :id="'ai-ask-body-' + idx" x-html="turn.ask.html || ''"></div>
+              <div x-show="!turn.ask.checking" class="ai-ask-buttons">
+                <button type="button" class="ai-confirm-btn ai-confirm-btn-yes" @click="answerInlineAsk(idx, 'yes')" x-text="turn.ask.confirmText"></button>
+                <button type="button" class="ai-confirm-btn" x-show="turn.ask.skipText" @click="answerInlineAsk(idx, 'skip')" x-text="turn.ask.skipText"></button>
+                <button type="button" class="ai-confirm-btn ai-confirm-btn-no" @click="answerInlineAsk(idx, 'no')" x-text="t('ai_sidebar.confirm_cancel')"></button>
+              </div>
+            </div>
+          </template>
           <!-- Tool-dispatch confirm chip. Separate from the destructive-
                action chip above so the two confirm flows don't collide.
                Fires when the AI emits TOOL: ssh_diag / docker_container_du
@@ -12021,7 +12043,7 @@
                class="ai-bubble-action ai-bubble-action--cancelled">
             <span x-text="t('ai_sidebar.cancelled_label', { action: turn.action_label })"></span>
           </div>
-          <div x-show="turn.role === 'assistant' && turn.action_label && turn.action_ran && !turn.cancelled"
+          <div x-show="turn.role === 'assistant' && turn.action_label && turn.action_ran && !turn.cancelled && !turn.ask"
                class="ai-bubble-action">
             <svg width="10" height="10" aria-hidden="true">
               <use :href="'/img/ui-sprite.svg?v=' + (window.OG_VERSION || '') + '#icon-check'"/>

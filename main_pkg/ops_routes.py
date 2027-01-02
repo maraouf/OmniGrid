@@ -122,28 +122,7 @@ async def api_update_stack_preview(stack_id: int, _admin: AdminUser):
     the answer is ``{ok: false, checked: false}`` and the SPA proceeds as before.
     """
     from logic import stack_drift
-    try:
-        portainer.ensure_reachable()
-        timeout = float(tuning.tuning_int(Tunable.PORTAINER_OP_TIMEOUT_SHORT_SECONDS))
-        async with portainer.write_client(timeout=timeout) as client:
-            stack = await portainer.pg(client, f"/api/stacks/{stack_id}")
-            # Swarm stacks only: a standalone compose stack has containers, not
-            # services, so there is no service spec to compare against.
-            if int(stack.get("Type") or 0) != 1:
-                return {"ok": True, "checked": False, "reason": "not_swarm", "changes": []}
-            file_data = await portainer.pg(client, f"/api/stacks/{stack_id}/file")
-            services = await portainer.pg(
-                client, f"/api/endpoints/{portainer.PORTAINER_ENDPOINT_ID}/docker/services")
-    except (httpx.HTTPError, OSError, RuntimeError, KeyError, ValueError) as e:
-        print(f"[stack_drift] preview unavailable for stack {stack_id}: {e}")
-        return {"ok": False, "checked": False, "reason": "unavailable", "changes": []}
-    out = stack_drift.compute_drift(
-        str(file_data.get("StackFileContent") or ""),
-        services if isinstance(services, list) else [],
-        str(stack.get("Name") or ""))
-    out["checked"] = bool(out.get("ok"))
-    out["stack"] = stack.get("Name")
-    return out
+    return await stack_drift.preview(stack_id)
 
 
 @app.post("/api/update/stack/{stack_id}/retag-latest")
@@ -2083,7 +2062,7 @@ class SettingsIn(BaseModel):
     # stats interval) + retention for the pending-backlog trend.
     tuning_seerr_sample_interval_seconds: Optional[str] = None
     tuning_seerr_history_days: Optional[str] = None
-    # Shared Servarr-family (Radarr / Sonarr / Lidarr / Readarr) retention
+    # Shared Servarr-family (Radarr / Sonarr / Lidarr / Readarr / Chaptarr) retention
     # sampler — snapshot cadence (0 = inherit global stats interval) + retention
     # for the library-growth + missing-backlog + disk-runway trend.
     tuning_servarr_sample_interval_seconds: Optional[str] = None

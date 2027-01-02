@@ -7,9 +7,9 @@ the YAML saved in Portainer — the redeploy quietly puts the old definition
 back. A service that had gained a start-up step loses it and crashes with
 ``ModuleNotFoundError``, and nothing in the redeploy dialog hinted at it.
 
-This compares the two and names what would change. It is a PURE function over
-``(stored YAML, live service specs, stack name)`` so it is testable without a
-Portainer or a Swarm, and it only compares what it can compare honestly:
+This compares the two and names what would change. ``compute_drift`` is a PURE
+function over ``(stored YAML, live service specs, stack name)``, testable without
+a Portainer or a Swarm; ``preview`` reads the three for it. It only compares what it can compare honestly:
 
   * ``image`` — the reference, ignoring a pinned digest and an implicit
     ``:latest``.
@@ -148,3 +148,34 @@ def compute_drift(stored_yaml: str, live_services: list, stack_name: str) -> dic
     for name in sorted(set(live) - set(stored)):
         changes.append(_change(name, "removed", "", ""))
     return {"ok": True, "changes": changes}
+
+
+async def preview(stack_id: int) -> dict:
+    """``compute_drift`` for a stack as Portainer has it now, plus ``checked``:
+    False when there is nothing to compare or Portainer couldn't be read. Never
+    raises for that, so a check that can't run never blocks an update."""
+    import httpx  # noqa: PLC0415
+    from logic import portainer  # noqa: PLC0415
+    from logic.tuning import Tunable, tuning_int  # noqa: PLC0415
+    try:
+        portainer.ensure_reachable()
+        timeout = float(tuning_int(Tunable.PORTAINER_OP_TIMEOUT_SHORT_SECONDS))
+        async with portainer.write_client(timeout=timeout) as client:
+            stack = await portainer.pg(client, f"/api/stacks/{stack_id}")
+            # Swarm stacks only: a standalone compose stack has containers, not
+            # services, so there is no service spec to compare against.
+            if int(stack.get("Type") or 0) != 1:
+                return {"ok": True, "checked": False, "reason": "not_swarm", "changes": []}
+            file_data = await portainer.pg(client, f"/api/stacks/{stack_id}/file")
+            services = await portainer.pg(
+                client, f"/api/endpoints/{portainer.PORTAINER_ENDPOINT_ID}/docker/services")
+    except (httpx.HTTPError, OSError, RuntimeError, KeyError, ValueError) as e:
+        print(f"[stack_drift] preview unavailable for stack {stack_id}: {e}")
+        return {"ok": False, "checked": False, "reason": "unavailable", "changes": []}
+    out = compute_drift(
+        str(file_data.get("StackFileContent") or ""),
+        services if isinstance(services, list) else [],
+        str(stack.get("Name") or ""))
+    out["checked"] = bool(out.get("ok"))
+    out["stack"] = stack.get("Name")
+    return out

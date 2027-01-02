@@ -130,7 +130,7 @@ TOOL_SCHEMAS: dict[str, dict] = {
     "upcoming_releases": {
         "description": (
             "Upcoming releases aggregated across every configured Radarr / Sonarr "
-            "/ Lidarr / Readarr instance."),
+            "/ Lidarr / Readarr / Chaptarr instance."),
         "parameters": _obj({
             "days": {"type": _INT, "description": "Look-ahead window.", "default": 14},
             "media_type": {"type": _STR, "description":

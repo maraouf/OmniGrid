@@ -145,18 +145,19 @@
         </label>
       </div>
 
-      <!-- Override location — label + lat + lng. Label is the human
-           name shown in the card header; lat/lng feed the weather
-           backend. -->
+      <!-- Override location. A name alone is looked up by the server;
+           with coordinates it is only the text on the card. -->
       <label class="apps-card-settings-row">
         <span class="apps-card-settings-label"
-              x-text="t('apps.custom.settings.weather.label_label') || 'Location label'"></span>
+              x-text="t('apps.custom.settings.weather.label_label') || 'Location'"></span>
         <input type="text" class="input fs-xs"
                :disabled="(item.opts && item.opts.follow_user !== false)"
                :value="(item.opts && item.opts.weather_label) || ''"
                @change.stop="setAppsItemOpt(item.uid, 'weather_label', $event.target.value.trim())"
                :placeholder="t('apps.custom.settings.weather.label_placeholder') || 'e.g. Cairo, Egypt'">
       </label>
+      <p class="fs-2xs text-[var(--text-faint)] leading-snug"
+         x-text="t('apps.custom.settings.weather.place_hint')"></p>
 
       <div class="grid grid-cols-2 gap-2">
         <label class="apps-card-settings-row">
@@ -232,7 +233,7 @@
     <div class="space-y-2 mt-1">
       <span class="apps-card-settings-hint"
             x-text="t('apps.custom.settings.arr_calendar.links_hint') || 'Optional friendly redirect URLs for the “Open in app” link. The release data still comes from each service’s integration address — these only change where the link points (e.g. a reverse-proxy hostname). Leave blank to use the integration address.'"></span>
-      <template x-for="svc in ['radarr','sonarr','lidarr','readarr']" :key="svc">
+      <template x-for="svc in ['radarr','sonarr','lidarr','readarr','chaptarr']" :key="svc">
         <label class="apps-card-settings-row">
           <span class="apps-card-settings-label"
                 x-text="arrCalServiceLabel(svc)"></span>

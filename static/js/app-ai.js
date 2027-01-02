@@ -1248,7 +1248,7 @@ export default {
     // questions in the same turn. Fire-and-forget; gated off / no
     // location → the prompt-builder skips the block cleanly.
     try {
-      await this._ensurePrayerTimes();
+      await this._prayerTimesSoon();
     } catch (_) {
     }
     // Persist the user turn IMMEDIATELY — pre-fix `persistAiConversation`
@@ -1384,8 +1384,8 @@ export default {
     // prayer / Hijri questions even when no prayer widget is mounted.
     // Self-gating (disabled / fresh-cache → no-op).
     try {
-      if (typeof this._ensurePrayerTimes === 'function') {
-        await this._ensurePrayerTimes();
+      if (typeof this._prayerTimesSoon === 'function') {
+        await this._prayerTimesSoon();
       }
     } catch (_) { /* never block the question on prefetch */
     }
@@ -2864,7 +2864,7 @@ export default {
       const rows = this.prayerWidgetRows({opts: {height: 'tall'}});  // all six, not the card's three
       if (rows.length) {
         prayerCtx = {
-          location: (pr.location && pr.location.label) || this.userLabel || '',
+          location: (pr.location && pr.location.label) || '',
           timezone: pr.timezone || '',
           method: pr.method_name || '',
           timings: rows.map(r => ({

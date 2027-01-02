@@ -1,14 +1,18 @@
 """An app's address may be a reverse proxy on another machine; its ports are not there."""
 from __future__ import annotations
 
+import importlib
 import inspect
 import pathlib
 
 import pytest
 
 from logic import service_sampler as ss
-from main_pkg import apps_routes
 from tests.support import run_page
+
+# The whole app first: main_pkg on its own stays half loaded.
+importlib.import_module("main")
+apps_routes = importlib.import_module("main_pkg.apps_routes")
 
 
 def _hosts(url: str, ports: list[int], address: str = "docker.example") -> "dict[int, str]":

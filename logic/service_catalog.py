@@ -721,6 +721,14 @@ _BUILTIN: list[dict[str, Any]] = [
         ],
     },
     {
+        "name": "Chaptarr", "slug": "chaptarr", "icon": "chaptarr",
+        "description": "E-book and audiobook collection manager (*arr stack)",
+        "default_ports": [
+            {"port": 8789, "protocol": "http", "label": "Web UI",
+             "probe_path": "/ping", "probe_status": 200},
+        ],
+    },
+    {
         "name": "Readarr", "slug": "readarr", "icon": "readarr",
         "description": "Book / audiobook collection manager (*arr stack)",
         "default_ports": [

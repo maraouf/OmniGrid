@@ -187,3 +187,71 @@ def test_nothing_blurs_the_window_and_late_notes_keep_their_room():
     assert re.search(r"\.release-notes-block--loading,\s*\.release-notes-block--held\s*\{[^}]*\bheight:", css)
     js = (ROOT / "static" / "js" / "app-drawer-charts.js").read_text(encoding="utf-8")
     assert "classList.add('release-notes-block--held')" in js
+
+
+CHAT = BULK + r'''
+page.items = [1, 2, 3].map(i => up(i, {type: 'service', status: 'update', update: true, updatable: true}));
+page.updatableAll = () => page.items;
+page.persistAiConversation = () => {}; page._scrollAiSidebarToBottom = () => {};
+const say = async (id, item) => {
+  const action = page._actionDescriptorById(id);
+  page.aiConversation.push({role: 'assistant', action_id: id, action_label: action.label, action_item: item || ''});
+  await page._runCommandPaletteAction(action, {surface: 'sidebar', actionItem: item || ''});
+  const at = page.aiConversation.length - 1, turn = page.aiConversation[at];
+  const waits = !!turn.pending_confirm;
+  if (waits) await page.confirmInlineAction(at);
+  return {at, turn, waits};
+};
+const state = (t) => ({asks: t.ask ? t.ask.title || 'checking' : null, ran: !!t.action_ran, cancelled: !!t.cancelled});
+'''
+
+
+def test_the_chat_asks_on_its_own_turn_before_an_update_that_changes_what_runs(tmp_path):
+    out = run_page(tmp_path, SWAL + CHAT + r'''
+changes = CHANGE; delay = 5;
+const r = {};
+for (const answer of ['no', 'yes']) {
+  const {at, turn, waits} = await say('update_stack', 's1');
+  const first = state(turn);
+  await tick(20);
+  r[answer] = {waits, first, asked: state(turn), html: turn.ask.html, before: sent().length};
+  page.answerInlineAsk(at, answer); await tick(5);
+  r[answer].after = [state(turn), sent().length];
+}
+changes = [];
+const clean = await say('update_stack', 's2'); await tick(20);
+done({r, clean: state(clean.turn), sent: sent(), popups: shown.length});
+''')
+    for answer in ("no", "yes"):
+        q = out["r"][answer]
+        assert q["waits"] is True and q["first"]["asks"] == "checking"
+        assert q["asked"] == {"asks": "dialogs.stack_drift_title", "ran": False, "cancelled": False}
+        assert "a:2" in q["html"] and q["before"] == 0, "the update was sent before the answer"
+    assert out["r"]["no"]["after"] == [{"asks": None, "ran": False, "cancelled": True}, 0]
+    assert out["r"]["yes"]["after"] == [{"asks": None, "ran": True, "cancelled": False}, 1]
+    assert out["clean"] == {"asks": None, "ran": True, "cancelled": False}
+    assert out["sent"] == ["/api/update/stack/1", "/api/update/stack/2"] and out["popups"] == 0
+
+
+def test_the_chat_can_leave_out_the_stacks_that_differ_and_asks_in_autonomous_mode_too(tmp_path):
+    out = run_page(tmp_path, SWAL + CHAT + r'''
+changes = CHANGE; only = ['2'];
+page.aiSidebarMode = 'autonomous';
+const {at, turn, waits} = await say('update_all_updatable'); await tick(20);
+const asked1 = {...state(turn), skip: !!turn.ask.skipText, sent: sent()};
+page.answerInlineAsk(at, 'skip'); await tick(5);
+done({waits, asked1, end: state(turn), sent: sent(), popups: shown.length});
+''')
+    assert out["waits"] is False
+    assert out["asked1"] == {"asks": 'dialogs.stack_drift_bulk_title {"count":1,"total":3}', "ran": False,
+                             "cancelled": False, "skip": True, "sent": []}
+    assert out["sent"] == ["/api/update/stack/1", "/api/update/stack/3"]
+    assert out["end"]["ran"] is True and out["popups"] == 0
+
+
+def test_the_page_never_answers_the_chat_s_question_itself():
+    """Alpine calls a function that an expression returns: `x-show="turn.ask.answer"`
+    answered "no" the moment the question appeared."""
+    page = (ROOT / "static/index.html").read_text(encoding="utf-8")
+    assert "turn.ask.checking" in page
+    assert not re.findall(r'(?:x-[\w-]+|[:@][\w-]+)="[^"]*turn\.ask\.(?:answer|onSkip)\b[^"]*"', page)

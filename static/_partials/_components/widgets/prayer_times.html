@@ -7,8 +7,8 @@
      Hijri date, and the 5 daily prayers (+ Sunrise) as a list with
      the next prayer highlighted via --widget-accent. Self-fetches
      via `_ensurePrayerTimes()` on first mount using the logged-in
-     user's saved location (no separate prayer location
-     pref). Polished empty state when disabled / no location. -->
+     user's saved location, or this device's when they chose
+     that in Settings → Profile. Polished empty state when disabled / no location. -->
 <template x-if="item.widget === 'prayer_times'">
   <div class="apps-widget-prayer-wrap" x-init="_ensurePrayerTimes()">
     <template x-if="prayer && prayer.timings && prayer.configured !== false && prayerWidgetRows().length">

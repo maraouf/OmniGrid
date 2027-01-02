@@ -14,7 +14,7 @@
 // Custom-dashboard *arr RELEASE-CALENDAR widget module.
 //
 // Self-contained month-grid calendar of upcoming movie / series / album
-// / book releases from the configured Radarr / Sonarr / Lidarr / Readarr
+// / book releases from the configured Radarr / Sonarr / Lidarr / Readarr / Chaptarr
 // instances. Data: GET /api/apps/arr-calendar (per-month cache + de-dup
 // guard). The reactive state (`arrCalendar` + `_arrCal*` + `arrCalViewYM`
 // / `arrCalOpenDay` / `_arrCalPopRect`) stays declared in app-apps.js;

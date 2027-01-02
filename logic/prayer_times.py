@@ -15,8 +15,9 @@ AI palette context-builder, and the Telegram ``/prayer`` + ``/hijri``
 commands all consume ``fetch()`` so they share one result per cache
 window.
 
-LOCATION comes from the logged-in user's saved location
-(the SPA passes the user's ``userLat/userLon`` to the endpoint);
+LOCATION comes from the logged-in user's saved location, or from their
+device when they chose that (the SPA passes the coordinates to the
+endpoint; reminders and Telegram only know the saved one);
 ``default_location()`` is only the fallback when no user location is
 available. METHOD + Asr SCHOOL are operator settings in Admin → Prayer
 Times (defaults: Egyptian General Authority = AlAdhan method 5; Asr

@@ -41,8 +41,11 @@ def test_a_session_names_its_device(tmp_path) -> None:
 
 def test_ninety_days_are_thirteen_weeks(tmp_path) -> None:
     """Rows were counted per day and the empty bars filled in per week: 92 bars."""
+    # In UTC: rows 24 hours apart are one a day only where the clocks never change.
     out = json.loads(run_isolated(tmp_path, """
-import json, time
+import json, os, time
+os.environ["TZ"] = "UTC"
+getattr(time, "tzset", lambda: None)()  # Windows has none
 from logic import schema
 from logic.db import db_conn
 import main

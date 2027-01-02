@@ -38,6 +38,7 @@ import * as adguardHomeSync from './adguardhome_sync.js?v=__APP_VERSION__';
 import * as apc from './apc.js?v=__APP_VERSION__';
 import * as apprise from './apprise.js?v=__APP_VERSION__';
 import * as bazarr from './bazarr.js?v=__APP_VERSION__';
+import * as chaptarr from './chaptarr.js?v=__APP_VERSION__';
 import * as ddnsUpdater from './ddns_updater.js?v=__APP_VERSION__';
 import * as emby from './emby.js?v=__APP_VERSION__';
 import * as fing from './fing.js?v=__APP_VERSION__';
@@ -71,7 +72,7 @@ import * as unifi from './unifi.js?v=__APP_VERSION__';
 // Add new per-app modules above (one import) and below (one
 // entry in `_modules`) -- the rest is fully generic.
 
-const _modules = [adguardHome, adguardHomeSync, apc, apprise, bazarr, ddnsUpdater, emby, fing, flaresolverr, forgejo, gitsync, grafana, jellyfin, kavita, lidarr, netbootxyz, nginxProxyManager, opnsense, pihole, plex, prowlarr, proxmox, qbittorrent, radarr, readarr, rundeck, rustdesk, seerr, sonarr, speedtestTracker, tautulli, tdarr, tracearr, unifi];
+const _modules = [adguardHome, adguardHomeSync, apc, apprise, bazarr, chaptarr, ddnsUpdater, emby, fing, flaresolverr, forgejo, gitsync, grafana, jellyfin, kavita, lidarr, netbootxyz, nginxProxyManager, opnsense, pihole, plex, prowlarr, proxmox, qbittorrent, radarr, readarr, rundeck, rustdesk, seerr, sonarr, speedtestTracker, tautulli, tdarr, tracearr, unifi];
 
 // Named extractors -- keep `.map(extract).filter(predicate)`
 // from firing PyCharm's anonymous-function / chained-call

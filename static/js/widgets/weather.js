@@ -22,42 +22,59 @@
 //
 // See clock.js for the per-widget module contract.
 
-// Cards with a place of their own, by "lat:lng". Kept outside the component on
+// Cards with a place of their own, by `_cardWeatherPlace` key. Kept outside the component on
 // purpose: each card's effect writes here, and a reactive map would make two
 // cards set each other off for ever.
 const _cardPlaces = new Map();
 let _cardTimer = null;
 
 export const helpers = {
-  // Per-card weather payload — when the item carries a follow_user=false
-  // override with custom (lat,lng), returns the per-(lat,lng) fetch
-  // from `_perCardWeatherCache`; else returns the global `this.weather`.
+  // The place a card has of its own, as {key, query}, or null when it shows
+  // the user's place. Coordinates win; a name alone is looked up by the
+  // server. A card with a name never falls back to the user's weather: that
+  // put one city's weather under another city's name.
+  _cardWeatherPlace(item) {
+    const opts = this.effectiveWeatherOpts(item);
+    if (opts.follow) {
+      return null;
+    }
+    const label = opts.label.trim();
+    if (opts.lat !== null && opts.lng !== null) {
+      return {
+        key: opts.lat.toFixed(4) + ':' + opts.lng.toFixed(4),
+        query: 'lat=' + opts.lat + '&lon=' + opts.lng + (label ? ('&label=' + encodeURIComponent(label)) : ''),
+      };
+    }
+    return label ? {key: 'name:' + label.toLowerCase(), query: 'place=' + encodeURIComponent(label)} : null;
+  },
+  // Per-card weather payload — for a card with a place of its own, returns
+  // that place's fetch from `_perCardWeatherCache`; else returns the global
+  // `this.weather`.
   // The fetch helper `_ensurePerCardWeather(item)` triggers a one-shot
   // GET on first read; subsequent reads serve from cache until the
   // TTL expires (matching the existing 10-min topbar cache window).
-  // Module-scope cache keyed on `<lat>:<lng>` so multiple cards at the
+  // Module-scope cache keyed on the place so multiple cards at the
   // SAME location share one fetch.
   effectiveWeather(item) {
-    const opts = this.effectiveWeatherOpts(item);
-    if (opts.follow || opts.lat === null || opts.lng === null) {
+    const place = this._cardWeatherPlace(item);
+    if (!place) {
       return this.weather || null;
     }
     if (!this._perCardWeatherCache) {
       this._perCardWeatherCache = {};
     }
-    const key = opts.lat.toFixed(4) + ':' + opts.lng.toFixed(4);
-    const entry = this._perCardWeatherCache[key];
+    const entry = this._perCardWeatherCache[place.key];
     return (entry && entry.data) || null;
   },
   _ensurePerCardWeather(item) {
-    const opts = this.effectiveWeatherOpts(item);
-    if (opts.follow || opts.lat === null || opts.lng === null) {
+    const place = this._cardWeatherPlace(item);
+    if (!place) {
       return;
     }
     if (!this._perCardWeatherCache) {
       this._perCardWeatherCache = {};
     }
-    const key = opts.lat.toFixed(4) + ':' + opts.lng.toFixed(4);
+    const key = place.key;
     _cardPlaces.set(key, item);
     if (!_cardTimer) {
       _cardTimer = setInterval(() => this._refreshPerCardWeather(), 10 * 60 * 1000);
@@ -76,8 +93,7 @@ export const helpers = {
       ts: now, data: (entry && entry.data) || null, pending: true,
     };
     try {
-      const labelParam = opts.label ? ('&label=' + encodeURIComponent(opts.label)) : '';
-      fetch('/api/weather?lat=' + opts.lat + '&lon=' + opts.lng + labelParam)
+      fetch('/api/weather?' + place.query)
         .then(r => r.ok ? r.json() : null)
         .then(j => {
           // A null body (HTTP error) or a configured+error / null-temp
@@ -116,6 +132,18 @@ export const helpers = {
         ts: now, data: null, pending: false,
       };
     }
+  },
+  // Why a weather card is empty.
+  appsWidgetWeatherEmpty(item) {
+    if (this.weather && this.weather.configured === false) {
+      return this.t('apps.custom.widget_weather_admin_disabled');
+    }
+    const own = this._cardWeatherPlace(item);
+    if (own && (this.effectiveWeather(item) || {}).place_not_found) {
+      return this.t('apps.custom.widget_weather_place_unknown', {name: this.effectiveWeatherOpts(item).label});
+    }
+    return this.t(own || this.weatherPlaceKnown()
+      ? 'apps.custom.widget_weather_no_data' : 'apps.custom.widget_weather_no_location');
   },
   // Format a temperature value (the backend stores Celsius) honouring
   // the per-card units override (Fahrenheit when units=imperial). Used

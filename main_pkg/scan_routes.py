@@ -1980,10 +1980,11 @@ async def api_weather(
     lat: Optional[float] = None,
     lon: Optional[float] = None,
     label: str = "",
+    place: str = "",
     force: bool = False,
 ):
     """Fetch current conditions + 7-day forecast + astronomy from
-    WeatherAPI.com for one lat/lon.
+    WeatherAPI.com for one lat/lon, or for a ``place`` given by name.
 
     Delegates to ``logic.weather.fetch`` which owns the per-coord
     in-process TTL cache and the master-toggle gate. When no
@@ -1992,6 +1993,9 @@ async def api_weather(
     + moon-illumination fields on every forecast day so the AI
     palette + Telegram bot can answer moon-related questions.
     """
+    if place.strip() and (lat is None or lon is None):
+        from logic import weather as _weather_mod
+        return await _weather_mod.fetch_named(place.strip()[:80], force=force)
     # No coords from the caller — try the operator's default location
     # so the topbar widget / AI palette context get SOMETHING when the
     # user hasn't pinned coordinates yet.

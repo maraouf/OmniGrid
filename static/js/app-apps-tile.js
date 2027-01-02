@@ -21,6 +21,14 @@ const FAILING = new Set(['down', 'degraded']);
 const _lineMemo = new WeakMap();
 const _checksMemo = new WeakMap();
 const _extenderMemo = new WeakMap();
+const _calendarMemo = new WeakMap();
+
+// A calendar is a square per day, ten units apart, a column per week. It is 53
+// weeks wide, which the SVGs' viewBox says too (528 x 68): an attribute with a
+// capital letter can't be bound in HTML.
+const DAY = 10;
+const DAY_GAP = 2;
+const WEEKS = 53;
 
 function _short(name) {
   return String(name || '').split('.')[0];
@@ -159,6 +167,8 @@ export default {
       stats: (base.stats || []).slice(0, 4),
       line,
       caption: line ? g.caption : base.caption || '',
+      calendar: g ? this.appsCalendar(g.days) : null,
+      daysCaption: (g && g.daysCaption) || '',
       checks: line ? null : this.appsChecks(one),
       hosts: line || one ? [] : insts.slice(0, MAX_CHECKS),
       note: (g && g.note) || null,
@@ -251,6 +261,60 @@ export default {
     const out = {line, area: line + ' L' + LINE_W + ',' + LINE_H + ' L0,' + LINE_H + ' Z'};
     _lineMemo.set(series, out);
     return out;
+  },
+
+  // A year of daily counts as a calendar: {levels, months,
+  // weekdays, total, counts}. `levels` holds one path per shade, from no
+  // activity to the busiest. The shades split the active days into quarters, so
+  // one exceptional day can't press all the others into the same shade.
+  appsCalendar(days) {
+    const counts = days && days.counts;
+    if (!Array.isArray(counts) || !counts.length || counts.length > WEEKS * 7 || !days.from) {
+      return null;
+    }
+    const hit = _calendarMemo.get(counts);
+    if (hit) {
+      return hit;
+    }
+    const [y, m, d] = String(days.from).split('-').map(Number);
+    const dateAt = (i) => new Date(y, m - 1, d + i, 12);
+    const active = counts.filter((n) => n > 0).sort((a, b) => a - b);
+    const steps = [0.25, 0.5, 0.75].map((q) => active[Math.floor(active.length * q)]);
+    const levels = ['', '', '', '', ''];
+    const months = [];
+    const side = DAY - DAY_GAP;
+    counts.forEach((n, i) => {
+      const week = Math.floor(i / 7);
+      const level = n > 0 ? 1 + steps.filter((s) => n >= s && s > active[0]).length : 0;
+      levels[level] += 'M' + week * DAY + ',' + (i % 7) * DAY + 'h' + side + 'v' + side + 'h-' + side + 'z';
+      const date = dateAt(i);
+      if (date.getDate() === 1) {
+        months.push({week, name: date.toLocaleDateString(window.I18N && window.I18N.locale || undefined, {month: 'short'})});
+      }
+    });
+    const out = {
+      levels,
+      // A name needs the room of two weeks.
+      months: months.filter((x) => WEEKS - x.week > 2).map((x) => ({...x, at: x.week / WEEKS * 100})),
+      weekdays: [1, 3, 5].map((i) => dateAt(i).toLocaleDateString(window.I18N && window.I18N.locale || undefined, {weekday: 'short'})),
+      total: active.reduce((a, b) => a + b, 0),
+      counts,
+      dateAt,
+    };
+    _calendarMemo.set(counts, out);
+    return out;
+  },
+
+  // The day under the pointer: {x, y, count, ts}, or null beside the days.
+  appsCalendarDayAt(event, cal) {
+    const box = event.currentTarget.getBoundingClientRect();
+    const week = Math.floor((event.clientX - box.left) / box.width * (WEEKS - DAY_GAP / DAY));
+    const row = Math.floor((event.clientY - box.top) / box.height * (7 - DAY_GAP / DAY));
+    const i = week * 7 + row;
+    if (week < 0 || row < 0 || row > 6 || i >= cal.counts.length) {
+      return null;
+    }
+    return {x: week * DAY, y: row * DAY, count: cal.counts[i], ts: cal.dateAt(i).getTime() / 1000};
   },
 
   // The last checks as upright strokes: {up, down, pct, n}. A failed check is a

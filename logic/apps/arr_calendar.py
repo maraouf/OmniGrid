@@ -1,6 +1,6 @@
 """Shared *arr release-calendar aggregator.
 
-Fans out every CONFIGURED Radarr / Sonarr / Lidarr / Readarr instance's
+Fans out every CONFIGURED Radarr / Sonarr / Lidarr / Readarr / Chaptarr instance's
 ``calendar_items`` over a ``[start_iso, end_iso]`` window and merges them into
 one normalised list (each row carries its ``host_id`` / ``service_idx`` so the
 caller can route a poster through the per-app image proxy). The per-app
@@ -20,7 +20,7 @@ import asyncio
 
 # The *arr services that expose a release calendar (Prowlarr has none — it's an
 # indexer manager). Each module declares an async ``calendar_items``.
-ARR_CAL_SLUGS: tuple[str, ...] = ("radarr", "sonarr", "lidarr", "readarr")
+ARR_CAL_SLUGS: tuple[str, ...] = ("radarr", "sonarr", "lidarr", "readarr", "chaptarr")
 
 # Synonyms the operator's natural language uses for each *arr media kind →
 # the per-app calendar row's ``type`` field (movie / episode / album / book).

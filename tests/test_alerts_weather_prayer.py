@@ -105,3 +105,46 @@ def test_a_channel_that_was_never_set_up_is_not_a_failed_alert(monkeypatch):
     assert "set up" in asyncio.run(ops.notify("t", "b"))["skipped"]
     monkeypatch.setattr(ops, "NOTIFY_MEDIUMS", {"app": in_app, "apprise": refused})
     assert asyncio.run(ops.notify("t", "b"))["failed"] == {"apprise": "Apprise answered HTTP 500"}
+
+
+@pytest.mark.parametrize("service, known, unknown, broken", [
+    ("weatherapi", (200, {"location": {"lat": 30.05, "lon": 31.25}}),
+     (400, {"error": {"code": 1006, "message": "No matching location found."}}),
+     (403, {"error": {"code": 2007, "message": "Out of calls."}})),
+    ("open-meteo", (200, {"results": [{"latitude": 30.06263, "longitude": 31.24967}]}),
+     (200, {"generationtime_ms": 0.1}), (500, {"reason": "Out of calls."})),
+])
+def test_the_weather_of_a_place_given_by_name(monkeypatch, service, known, unknown, broken):
+    now = {"answer": known}
+    asked = []
+
+    def answer(request):
+        q = request.url.params.get("q") or request.url.params.get("name")
+        if q == "Cairo, Egypt" or q == "Nowhere":
+            asked.append(q)
+            return httpx.Response(now["answer"][0], json=now["answer"][1])
+        return httpx.Response(200, json={"current": {"temp_c": 21, "temperature_2m": 21}})
+
+    monkeypatch.setattr(weather, "get_setting", lambda *_a: KEY)
+    monkeypatch.setattr(weather, "base_url", lambda: "https://weather.example")
+    monkeypatch.setattr(weather, "provider", lambda: service)
+    monkeypatch.setattr(weather, "is_enabled", lambda: True)
+    monkeypatch.setattr(weather, "_fetch_timeout", lambda: 2.0)
+    monkeypatch.setattr(weather, "_cache_ttl", lambda: 600.0)
+    weather.invalidate_cache()
+    replies(monkeypatch, weather, answer)
+
+    def get(name):
+        return asyncio.run(weather.fetch_named(name))
+
+    first = get("Cairo, Egypt")
+    assert (first["label"], first["temp_c"]) == ("Cairo, Egypt", 21)
+    assert [round(k[1]) for k in weather._cache] == [30]  # the weather of Cairo was asked for
+    get("Cairo, Egypt")
+    assert asked == ["Cairo, Egypt"]
+    now["answer"] = broken
+    out = get("Nowhere")
+    assert "Out of calls." in out["error"] and "place_not_found" not in out and KEY not in str(out)
+    now["answer"] = unknown
+    assert get("Nowhere")["place_not_found"] is True
+    weather.invalidate_cache()

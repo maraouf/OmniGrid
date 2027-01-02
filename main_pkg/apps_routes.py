@@ -1421,7 +1421,7 @@ _ARR_CAL_TTL_S = 60.0
 @app.get("/api/apps/arr-calendar")
 async def api_apps_arr_calendar(_admin: AdminUser, start: str = "", end: str = ""):
     """Admin-only: upcoming-release calendar across every CONFIGURED Radarr /
-    Sonarr / Lidarr / Readarr instance (a pinned chip with an api_key set), for
+    Sonarr / Lidarr / Readarr / Chaptarr instance (a pinned chip with an api_key set), for
     the ``[start, end]`` date window (``YYYY-MM-DD`` inclusive). Returns the
     merged, normalised items + which services contributed. Each item carries
     ``host_id`` + ``service_idx`` so the SPA routes its poster through the

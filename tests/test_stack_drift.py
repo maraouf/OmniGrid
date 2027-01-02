@@ -9,7 +9,11 @@ isn't there teaches the operator to click straight through the one that is.
 """
 from __future__ import annotations
 
-from logic import gather
+import asyncio
+
+import httpx
+
+from logic import gather, portainer, stack_drift, tuning
 from logic.stack_drift import MAX_COMMAND_CHARS, command_text, compute_drift
 
 STACK = "telegram-web"
@@ -186,3 +190,34 @@ def test_a_service_item_carries_its_command_with_credentials_masked():
     svc = {"ID": "s" * 25, "Spec": spec}
     item = gather._build_direct_service_items([svc], [], [], "docker", [])[0]
     assert item["command"] == "run --token=*** go"
+
+
+def test_the_preview_reads_portainer_and_never_blocks_an_update(monkeypatch):
+    """The same answer for the page, the assistant and Telegram's /update."""
+    monkeypatch.setitem(vars(portainer), "PORTAINER_ENDPOINT_ID", 3)
+    monkeypatch.setattr(tuning, "tuning_int", lambda _key: 5)
+    answers = {"/api/stacks/7": {"Type": 1, "Name": STACK},
+               "/api/stacks/7/file": {"StackFileContent": _compose("  auth:\n    image: python:3.12-alpine\n")},
+               "/api/endpoints/3/docker/services": [_svc("auth", command=["python", "app.py"])]}
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+    async def read(_client, path):
+        if isinstance(answers[path], Exception):
+            raise answers[path]
+        return answers[path]
+
+    monkeypatch.setattr(portainer, "ensure_reachable", lambda: None)
+    monkeypatch.setattr(portainer, "write_client", lambda **_kw: Client())
+    monkeypatch.setattr(portainer, "pg", read)
+    out = asyncio.run(stack_drift.preview(7))
+    assert out["checked"] is True and out["stack"] == STACK and [c["field"] for c in out["changes"]] == ["command"]
+    answers["/api/stacks/7/file"] = httpx.ConnectError("down")
+    assert asyncio.run(stack_drift.preview(7)) == {"ok": False, "checked": False, "reason": "unavailable", "changes": []}
+    answers["/api/stacks/7"] = {"Type": 2, "Name": STACK}
+    assert asyncio.run(stack_drift.preview(7))["checked"] is False

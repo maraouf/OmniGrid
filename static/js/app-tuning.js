@@ -366,7 +366,7 @@ export default {
     // + retention).
     'tuning_seerr_sample_interval_seconds',
     'tuning_seerr_history_days',
-    // Shared *arr (Radarr / Sonarr / Lidarr / Readarr) retention sampler —
+    // Shared *arr (Radarr / Sonarr / Lidarr / Readarr / Chaptarr) retention sampler —
     // library-growth + missing-backlog + disk-runway trend (cadence + retention).
     'tuning_servarr_sample_interval_seconds',
     'tuning_servarr_history_days',

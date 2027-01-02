@@ -1443,8 +1443,8 @@ _COMMANDS: dict[str, dict[str, Any]] = {
     "/update": {
         "handler": _cmd_update,
         "admin_with_args": True,
-        "usage": "/update [all | <name>] [confirm]",
-        "description": "List items with pending updates (no args), update ONE item by name, or `/update all` to pull-and-recreate every item flagged `update_available`.",
+        "usage": "/update [all | <name>] [confirm | anyway]",
+        "description": "List items with pending updates (no args), update ONE item by name, or `/update all` to pull-and-recreate every item flagged `update_available`. Stacks whose copy saved in Portainer differs from what is running are listed first and need `anyway`.",
         "category": "ops",
         "access": "linked",
     },

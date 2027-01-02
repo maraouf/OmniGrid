@@ -1,0 +1,7 @@
+<!-- Per-app expanded-card extras -- Chaptarr. The panel is _books_extras.html. -->
+<!--suppress HtmlUnknownAttribute -->
+<template x-if="chaptarrIsApp && chaptarrIsApp(app) && appsShowExtras(app, inst, (typeof item !== 'undefined' ? item : null))">
+  <div x-data="{ books: 'chaptarr', booksName: 'Chaptarr' }">
+    <!-- INCLUDE: _components/apps/_books_extras.html -->
+  </div>
+</template>

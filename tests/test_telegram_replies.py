@@ -215,3 +215,83 @@ def test_weather_shows_sunrise_from_either_provider(monkeypatch, sunrise, shown)
     asyncio.run(handlers._cmd_weather(tg, [], message()))
     assert (f"Sunrise <b>{shown}</b>" if shown else "Next 3 days") in tg.said()
     assert ("Sunrise" in tg.said()) is bool(shown)
+
+
+CHANGE = [{"service": "web", "field": "command", "running": "sh -c 'a && b'", "stored": "<b>"},
+          {"service": "old", "field": "removed", "running": "", "stored": ""}]
+
+
+@pytest.fixture
+def update(monkeypatch, bot_setup):
+    """``/update`` on stacks 1 and 2 and a container; stack 2's saved copy differs."""
+    import main
+    from logic import gather, ops, stack_drift
+    started, compared = [], []
+    item = {"status": "update", "type": "service"}
+    monkeypatch.setitem(gather._cache, "items", [
+        {**item, "name": "one_web", "raw_id": "a", "stack": "one", "stack_id": 1},
+        {**item, "name": "two_web", "raw_id": "b", "stack": "two", "stack_id": 2},
+        {**item, "name": "two_db", "raw_id": "c", "stack": "two", "stack_id": 2},
+        {**item, "name": "alone", "raw_id": "d", "stack": "", "stack_id": 9, "type": "container"}])
+
+    async def preview(sid):
+        compared.append(sid)
+        return {"checked": sid != 7, "changes": CHANGE if sid == 2 else []}
+
+    def spawn(coro, label):
+        coro.close()
+        started.append(label.removeprefix("telegram-update-").removeprefix("stack-from-service-"))
+
+    monkeypatch.setattr(stack_drift, "preview", preview)
+    monkeypatch.setattr(ops, "new_op", lambda *_a, **_kw: object())
+    monkeypatch.setattr(ops, "do_update_stack", lambda *_a: None)
+    monkeypatch.setattr(ops, "do_update_container", lambda *_a: None)
+    monkeypatch.setattr(main, "spawn_background_task", spawn)
+
+    def go(text, **settings):
+        bot_setup.update(settings)
+        started.clear()
+        compared.clear()
+        tg = Telegram()
+        asyncio.run(handlers._cmd_update(tg, text.split(), message()))
+        return tg.said(), list(started), sorted(compared)
+    return go
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_update_does_not_start_a_stack_that_would_change(update, allowed):
+    said, started, compared = update("two_web confirm", telegram_allow_destructive=allowed)
+    assert started == [] and compared == [2]
+    assert "Not started" in said and "<code>/update two_web anyway</code>" in said
+    assert "<code>sh -c 'a &amp;&amp; b'</code>" in said and "<code>&lt;b&gt;</code>" in said
+    assert "<code>old</code> would be removed" in said
+    # Without "confirm" it is the same answer, not a question before the question.
+    assert update("two_web")[0] == said
+    said, started, compared = update("two_web anyway")
+    assert started == ["2"] and compared == [] and "Not started" not in said
+
+
+def test_update_all_can_leave_out_what_would_change(update):
+    said, started, compared = update("all confirm")
+    assert started == [] and compared == [1, 2], "one comparison per stack, none for a container of its own"
+    assert "only the 2 that don't differ" in said and said.count("<b>two</b>") == 1 and "<b>one</b>" not in said
+    assert update("all others")[1] == ["1", "container-d"]
+    assert update("all anyway")[1] == ["1", "2", "container-d"]
+
+
+def test_update_of_a_stack_that_matches_works_as_before(update):
+    said, started, _ = update("one_web", telegram_allow_destructive=False)
+    assert started == [] and "/update one_web confirm" in said
+    assert update("one_web confirm")[1] == ["1"]
+    assert update("one_web", telegram_allow_destructive=True)[1] == ["1"]
+    # The answer words mean nothing on their own, and "others" only goes with "all".
+    for text in ("confirm", "anyway", "two_web others"):
+        assert update(text)[1] == [], text
+
+
+def test_update_with_nothing_to_update_says_so(update, monkeypatch):
+    from logic import gather
+    monkeypatch.setitem(gather._cache, "items", [{"name": "one_web", "raw_id": "a", "status": "up-to-date", "type": "service"}])
+    for text in ("", "all", "all confirm"):
+        assert "Nothing to update" in update(text)[0]
+    assert "No updatable item matches" in update("one_web")[0]

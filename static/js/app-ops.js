@@ -607,6 +607,8 @@ export default {
       if (!ok) {
         return;
       }
+    } else if (item.stack_id && !(await this._askInTurn(opts.turn, this._stackDriftQuestion(item.stack_id)))) {
+      return;
     }
     if (this.isItemBusy(item)) {
       return;
@@ -684,13 +686,14 @@ export default {
     // AI palette fast-action — pull updates for every item with an
     // available update, regardless of selection. Same dedupe + confirm
     // dialog + sequential POST loop as `bulkUpdate()`. Accepts
-    // `{ skipConfirm }` for the AI sidebar inline-confirm path.
+    // `{ skipConfirm, turn }` for the AI sidebar inline-confirm path.
     return this._bulkUpdateItems(this.updatableAll(), {
       clearSelection: false,
       skipConfirm: !!(opts && opts.skipConfirm),
+      turn: opts && opts.turn,
     });
   },
-  async _bulkUpdateItems(source, {clearSelection, skipConfirm} = {}) {
+  async _bulkUpdateItems(source, {clearSelection, skipConfirm, turn} = {}) {
     const stackIds = new Set();
     const queue = [];
     for (const i of source) {
@@ -709,6 +712,9 @@ export default {
       this.showToast(skipped ? this.t('toasts.already_running', {count: skipped}) : this.t('toasts.nothing_to_update'), 'error');
       return;
     }
+    const leaveOut = (differ) => {
+      runnable = runnable.filter(i => !differ.has(i.stack_id));
+    };
     if (!skipConfirm) {
       const items = runnable.slice(0, 8).map(i => `<li><code>${i.stack || i.name}</code></li>`).join('');
       const more = runnable.length > 8 ? this.t('dialogs.bulk_update_more', {count: runnable.length - 8}) : '';
@@ -721,13 +727,13 @@ export default {
         }),
         icon: 'warning', confirmText: this.t('actions.update'),
         focusConfirm: true,
-        followUp: this._bulkStackDriftFollowUp(runnable, (differ) => {
-          runnable = runnable.filter(i => !differ.has(i.stack_id));
-        }),
+        followUp: this._bulkStackDriftFollowUp(runnable, leaveOut),
       });
       if (!ok) {
         return;
       }
+    } else if (stackIds.size && !(await this._askInTurn(turn, this._bulkStackDriftFollowUp(runnable, leaveOut)()))) {
+      return;
     }
     let okCount = 0, fail = 0;
     for (const i of runnable) {

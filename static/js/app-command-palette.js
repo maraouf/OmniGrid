@@ -1298,7 +1298,7 @@ export default {
         skipConfirm: skipConfirm, tag: actionTag, actionItem: actionItem,
         data: actionData, surface: fromSidebar ? 'sidebar' : 'modal',
         confirm: actionConfirmed, host_id: actionHostId, actionHosts: actionHosts,
-        queryArg: queryArg,
+        queryArg: queryArg, turn: _sidebarRunTurn,
       });
       // Sidebar: flip the most-recent assistant turn's `action_ran`
       // to true so the green "Ran:" chip surfaces. Skip when this

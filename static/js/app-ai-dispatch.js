@@ -562,7 +562,7 @@ export default {
       );
       return;
     }
-    const dispatchOpts = {skipConfirm};
+    const dispatchOpts = {skipConfirm, turn: params.turn};
     try {
       if (verb === 'update_stack') {
         // Stack-level update — if the item carries stack_id use

@@ -605,12 +605,13 @@ export default {
   // Prayer-times widget state. `prayer` holds the latest
   // /api/prayer-times response ({timings, prayers, next, hijri, ...});
   // `_prayerFetchedAt` gates the in-process refresh (10-min window like
-  // public_ip). Location comes from the logged-in user's existing
-  // user location (userLat/Lon) — no separate prayer
-  // location pref. The live countdown reads the shared 1s `appsClockNow`
-  // tick so it ticks down without a dedicated timer.
+  // public_ip). The place is the user's saved location, or this device's
+  // when they chose that (`prayerFollowDevice`). The live countdown reads
+  // the shared 1s `appsClockNow` tick, so it needs no timer of its own.
+  // `_prayerAsk` numbers the fetches: an answer for an older one is dropped.
   prayer: null,
   _prayerFetchedAt: 0,
+  _prayerAsk: 0,
 
   // i18n label for a widget kind (picker + tile heading).
   appsWidgetLabel(kind) {
@@ -635,7 +636,7 @@ export default {
 
   // ---- *arr release-calendar widget (arr_calendar) ----------------------
   // Homarr-style month grid of upcoming movie / series / album / book
-  // releases from the configured Radarr / Sonarr / Lidarr / Readarr
+  // releases from the configured Radarr / Sonarr / Lidarr / Readarr / Chaptarr
   // instances. Data: GET /api/apps/arr-calendar (per-month, cached). The
   // widget is gated whole-cloth on me.client_config.arr_calendar_available
   // (no *arr configured → hidden from the picker + a configure empty-state),
@@ -709,17 +710,19 @@ export default {
   // Prayer Times widget
   // ----------------------------------------------------------------
   // One-shot fetch on first tile mount (x-init) + on the Apps-view
-  // refresh path. Location = the logged-in user's existing weather
-  // location (userLat/Lon) so there's no separate prayer
-  // location pref; falls back to the operator's Admin default when the
-  // user has no saved location (the endpoint resolves that). Gated on
+  // refresh path. Location = `_placeFor`, as for the weather: this device's
+  // place when the user chose that, else the saved one; falls back to the
+  // operator's Admin default when there is neither (the endpoint resolves
+  // that). Gated on
   // the master toggle so a disabled feature never hits the network.
   // 10-min cache window matching the other self-fetching widgets; the
   // live countdown re-derives from `appsClockNow` so it ticks without a
   // re-fetch.
-  _ensurePrayerTimes(force = false) {
-    const cc = (this.me && this.me.client_config) || {};
-    if (cc.prayer_times_enabled === false) {
+  prayerTimesAvailable() {
+    return ((this.me && this.me.client_config) || {}).prayer_times_enabled !== false;
+  },
+  async _ensurePrayerTimes(force = false) {
+    if (!this.prayerTimesAvailable()) {
       // Master toggle off — surface the disabled empty-state, no fetch.
       if (!this.prayer) {
         this.prayer = {configured: false};
@@ -740,14 +743,18 @@ export default {
       return;
     }
     this._prayerFetching = true;
-    const lat = this.userLat;
-    const lon = this.userLon;
+    const ask = ++this._prayerAsk;
+    const at = await this._placeFor(this.prayerFollowDevice);
+    // The place was changed while the browser was looking for the old one.
+    if (ask !== this._prayerAsk) {
+      return;
+    }
     const params = new URLSearchParams();
-    if (lat != null && lon != null) {
-      params.set('lat', String(lat));
-      params.set('lon', String(lon));
-      if (this.userLabel) {
-        params.set('label', this.userLabel);
+    if (at) {
+      params.set('lat', String(at.lat));
+      params.set('lon', String(at.lon));
+      if (at.label || at.city) {
+        params.set('label', at.label || at.city);
       }
     }
     if (force) {
@@ -757,10 +764,10 @@ export default {
     // Return the promise so the AI palette can `await` a completed fetch
     // before building its context (so prayer questions answer in the
     // same turn). The widget x-init path ignores the return value.
-    return fetch('/api/prayer-times' + (qs ? ('?' + qs) : ''))
+    await fetch('/api/prayer-times' + (qs ? ('?' + qs) : ''))
       .then(r => (r.ok ? r.json() : null))
       .then((fresh) => {
-        if (!fresh) {
+        if (!fresh || ask !== this._prayerAsk) {
           return;
         }
         // In-place reconcile (anti-flicker — same pattern as
@@ -782,8 +789,25 @@ export default {
       .catch(() => { /* silent — tile shows the no-data empty state */
       })
       .finally(() => {
-        this._prayerFetching = false;
+        if (ask === this._prayerAsk) {
+          this._prayerFetching = false;
+        }
       });
+  },
+  // The saved place or the choice to follow the device has changed. Nothing is
+  // fetched while no prayer times are shown, unless the browser still has to ask.
+  async _reloadPrayerTimes() {
+    this._prayerAsk++;
+    this._prayerFetching = false;
+    this._prayerFetchedAt = 0;
+    if (this.prayer || this.prayerFollowDevice) {
+      await this._ensurePrayerTimes();
+    }
+  },
+  // For the assistant: it waits a moment for fresh times, but never on a browser
+  // that is still asking whether it may share the location.
+  _prayerTimesSoon() {
+    return Promise.race([this._ensurePrayerTimes(), new Promise((done) => setTimeout(done, 5000))]);
   },
   // Explicit refresh button on the tile.
   refreshPrayerTimes() {
@@ -1059,7 +1083,7 @@ export default {
     // sanitizer runs on BOTH load and save), which cleared the override URL on
     // refresh. Persisted server-side via the views layout (ui_prefs → app_views
     // table) so they survive a reload and sync across machines.
-    ['radarr', 'sonarr', 'lidarr', 'readarr'].forEach((svc) => {
+    ['radarr', 'sonarr', 'lidarr', 'readarr', 'chaptarr'].forEach((svc) => {
       const k = 'arr_link_' + svc;
       if (typeof raw[k] === 'string' && raw[k].trim() && raw[k].length <= 256) {
         out[k] = raw[k].trim();

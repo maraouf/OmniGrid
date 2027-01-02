@@ -12,6 +12,8 @@
 //    bars:  [{label, pct, text}],           shares of a whole: disks, CPU, memory
 //    list:  {title, rows: [{label, value}]},
 //    series: [numbers], caption,            what the line shows, and since when
+//    days:  {from, counts}, daysCaption,    one count per day of a year, drawn as a
+//                                           calendar instead of the line where it fits
 //    note:  {text, tone}}                   one sentence worth reading
 //
 // The card picks as many of these as its size has room for, so a module never

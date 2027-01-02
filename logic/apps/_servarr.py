@@ -1,4 +1,4 @@
-"""Shared Servarr-family (*arr) helpers — Radarr / Sonarr / Lidarr / Readarr.
+"""Shared Servarr-family (*arr) helpers — Radarr / Sonarr / Lidarr / Readarr / Chaptarr.
 
 These four apps all speak the same Servarr HTTP shape (an ``X-Api-Key`` header,
 ``/api/<v>/`` endpoints, and identical ``diskspace`` / ``system/status`` /
@@ -7,16 +7,16 @@ of being copied into each of the four ~860-line modules. A module binds the
 per-app variation with ``functools.partial`` so its existing call sites stay
 unchanged; the three axes that vary are:
 
-  - ``api_version`` — ``"v3"`` (Radarr / Sonarr) or ``"v1"`` (Lidarr / Readarr).
+  - ``api_version`` — ``"v3"`` (Radarr / Sonarr) or ``"v1"`` (Lidarr / Readarr / Chaptarr).
   - ``app_label``   — the brand name shown in ``detail`` strings + log tags.
   - ``id_field``    — the upstream unique id used by ``find_in_library_titled``
                       (``tmdbId`` for Radarr, ``tvdbId`` for Sonarr).
 
 What STAYS per-module (genuinely app-specific, NOT shared): the library-counting
 loop + output dict in ``fetch_data`` (movies/series/artists/authors differ), the
-``add`` skill (Lidarr / Readarr require ``metadataProfileId``; Sonarr has a
+``add`` skill (Lidarr / Readarr / Chaptarr require ``metadataProfileId``; Sonarr has a
 ``languageProfile`` v3/v4 quirk), the upstream lookup (TMDB vs MusicBrainz vs
-Goodreads), and Lidarr / Readarr's own ``find_in_library`` (they match a STRING
+Goodreads), and Lidarr / Readarr / Chaptarr's own ``find_in_library`` (they match a STRING
 ``foreignArtistId`` / ``foreignAuthorId`` + an ``artistName`` / ``authorName``
 field, not a numeric id + ``title``).
 
@@ -453,7 +453,7 @@ def find_in_library_titled(items: Any, query: str, id_field: str) -> Optional[di
     """Look a title up, for questions and searches: the entry ``pick_title``
     would choose, else the first one whose title has a word starting with the
     query. Never for an action that removes something. Radarr + Sonarr shape;
-    Lidarr / Readarr have their own field names."""
+    Lidarr / Readarr / Chaptarr have their own field names."""
     return find_loosely(items, query, id_field=id_field, title_field="title")
 
 
@@ -488,7 +488,7 @@ async def test_credential(host_row: dict, chip: dict, candidate_key: str, *,
     Falls back to the chip's stored ``api_key`` when ``candidate_key`` is blank
     so a re-test after first save doesn't need a retype. ``api_version`` is
     REQUIRED (no default) — every *arr caller already passes its own (v3 for
-    Radarr / Sonarr, v1 for Lidarr / Readarr / Prowlarr); a default would both
+    Radarr / Sonarr, v1 for Lidarr / Readarr / Chaptarr / Prowlarr); a default would both
     flag the v3 callers as 'argument equals default' AND silently mis-probe a
     v1 app that forgot to pass it."""
     key, base, err = resolve_credential_target(host_row, chip, candidate_key)
@@ -787,7 +787,7 @@ async def fetch_today_activity(host_row: dict, chip: dict, *,
     The history record's ``eventType`` is the string enum (``grabbed`` is
     universal across the *arr family; the import event name differs — Radarr /
     Sonarr ``downloadFolderImported``, so callers override ``import_events`` for
-    Lidarr / Readarr). Returns ``(grabbed, imported)``; ``(0, 0)`` on ANY
+    Lidarr / Readarr / Chaptarr). Returns ``(grabbed, imported)``; ``(0, 0)`` on ANY
     failure (tolerated — the card renders fine without it). Never raises."""
     from datetime import datetime, timezone  # noqa: PLC0415
     tag = app_label.lower()

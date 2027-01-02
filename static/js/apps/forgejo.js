@@ -112,6 +112,21 @@ function forgejoTrendPath(arr) {
   return pts;
 }
 
+// "7,368 contributions in the last 12 months", or '' without a calendar.
+function forgejoYearLabel(d) {
+  /* jshint validthis: true */
+  const cal = this.appsCalendar(d && d.activity_year);
+  return cal ? this.t('apps.forgejo.year_total', {n: cal.total.toLocaleString()}) : '';
+}
+
+// What one day of the calendar says: "12 contributions · 05/05/2026".
+function forgejoDayLabel(day) {
+  /* jshint validthis: true */
+  const count = !day.count ? this.t('apps.forgejo.day_none')
+    : day.count === 1 ? this.t('apps.forgejo.day_one') : this.t('apps.forgejo.day_many', {n: day.count.toLocaleString()});
+  return count + ' · ' + this.fmtDateOnly(day.ts);
+}
+
 // Extender record -- consumed by the generic helpers in
 // `static/js/app-apps.js` via `window.OG_APPS_EXTENDERS`. Forgejo gets a
 // 2-column span so the 4-stat panel doesn't squeeze the per-instance host
@@ -138,6 +153,8 @@ export const extender = {
       ],
       series: d.activity_series,
       caption: t('activity_trend'),
+      days: d.activity_year,
+      daysCaption: c.forgejoYearLabel(d),
       note: review > 0 ? {text: t('review_requested_n', {n: review}), tone: ''} : null,
     };
   },
@@ -155,4 +172,6 @@ export const helpers = {
   forgejoCount: forgejoCount,
   forgejoTrend: forgejoTrend,
   forgejoTrendPath: forgejoTrendPath,
+  forgejoYearLabel: forgejoYearLabel,
+  forgejoDayLabel: forgejoDayLabel,
 };

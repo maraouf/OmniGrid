@@ -15,7 +15,7 @@
          :data-apps-group-id="app.group_id" x-init="_observeAppCard($el, app.group_id)">
   <template x-for="tile in [appsTile(app, appsCardHasDetail(typeof item === 'undefined' ? null : item))]" :key="app.group_id">
     <div class="apptile-in"
-         :class="{ 'is-problem': tile.problem, 'is-loading': tile.loading, 'has-side': tile.side, 'has-bars': tile.bars.length, 'has-note': tile.note }">
+         :class="{ 'is-problem': tile.problem, 'is-loading': tile.loading, 'has-side': tile.side, 'has-bars': tile.bars.length, 'has-note': tile.note, 'has-days': tile.calendar }">
       <span class="apptile-icon" aria-hidden="true">
         <img x-show="appsAppIcon(app)" :src="appsAppIcon(app) || null" alt="" @error="appsIconBroken[app.group_id] = true">
         <span x-show="!appsAppIcon(app)" x-text="appsInitial(app.name)"></span>
@@ -78,13 +78,23 @@
           <path class="apptile-checks" :d="tile.checks ? tile.checks.up : null"/>
           <path class="apptile-checks apptile-checks--down" :d="tile.checks ? tile.checks.down : null"/>
         </svg>
+        <template x-if="tile.calendar">
+          <svg class="apptile-days" viewBox="0 0 528 68" preserveAspectRatio="xMinYMid meet">
+            <path class="day-0" :d="tile.calendar.levels[0]"/>
+            <path class="day-1" :d="tile.calendar.levels[1]"/>
+            <path class="day-2" :d="tile.calendar.levels[2]"/>
+            <path class="day-3" :d="tile.calendar.levels[3]"/>
+            <path class="day-4" :d="tile.calendar.levels[4]"/>
+          </svg>
+        </template>
         <div class="apptile-hosts" x-show="tile.hosts.length">
           <template x-for="h in tile.hosts" :key="appInstanceKey(h)">
             <i :class="'apptile-host apptile-host--' + h.status" :title="appsHostShort(h) + ' · ' + appStatusLabel(h)"></i>
           </template>
         </div>
       </div>
-      <p class="apptile-caption truncate" x-text="tile.caption"></p>
+      <p class="apptile-caption apptile-caption--line truncate" x-text="tile.caption"></p>
+      <p class="apptile-caption apptile-caption--days truncate" x-text="tile.daysCaption"></p>
       <p class="apptile-note" x-show="tile.note" :class="tile.note && tile.note.tone ? 'is-' + tile.note.tone : ''"
          :title="tile.note ? tile.note.text : null" x-text="tile.note ? tile.note.text : ''"></p>
       <dl class="apptile-stats">

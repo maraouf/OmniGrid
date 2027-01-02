@@ -1,0 +1,7 @@
+<!-- Per-app editor fields -- Chaptarr. The fields are _books_editor.html. -->
+<!--suppress HtmlUnknownAttribute -->
+<template x-if="chaptarrIsApp && chaptarrIsApp({catalog: {slug: appsInstanceEditForm.catalog_slug || (appsInstanceEditForm.catalog_name || '').toLowerCase()}, name: appsInstanceEditForm.name || appsInstanceEditForm.catalog_name || ''})">
+  <div x-data="{ books: 'chaptarr' }">
+    <!-- INCLUDE: _components/apps/_books_editor.html -->
+  </div>
+</template>

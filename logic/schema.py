@@ -768,7 +768,7 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_seerr_samples_chip_ts
             ON seerr_samples(host_id, service_idx, ts DESC);
 
-        -- Servarr-family (Radarr / Sonarr / Lidarr / Readarr) per-(host, tick)
+        -- Servarr-family (Radarr / Sonarr / Lidarr / Readarr / Chaptarr) per-(host, tick)
         -- snapshot. The *arr apps expose no upstream history for library size /
         -- missing backlog / free disk, so the shared lifespan ``servarr_sampler``
         -- records each *arr instance's normalised gauges per tick.

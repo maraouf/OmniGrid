@@ -166,11 +166,15 @@ with bold section headers + emoji prefixes:
     stopped / failed / orphan containers — same surface as the SPA's
     topbar Cleanup button. SPA tabs auto-refresh as each removal
     lands.
-  - `/update [all | <name>] [confirm]` — List items with pending
+  - `/update [all | <name>] [confirm | anyway]` — List items with pending
     updates (no args), update ONE item by name, or `/update all` to
     pull-and-recreate every item flagged `update_available`. Same
     per-row update path the SPA uses; respects the destructive gate
-    (`telegram_allow_destructive` or the `confirm` suffix).
+    (`telegram_allow_destructive` or the `confirm` suffix). A stack
+    whose copy saved in Portainer differs from what is running is not
+    started: the bot lists what would change, and `/update <name> anyway`
+    goes ahead. After `/update all`, `/update all others` updates only
+    the stacks that don't differ.
   - `/skills` — List the per-app skill roster, one tappable entry per
     pinned app. Each pinned app whose module declares skills also gets
     a DYNAMIC `/<skill_id>` command (e.g. `/run_speedtest`,

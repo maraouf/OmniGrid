@@ -1036,7 +1036,7 @@ async def _lifespan(_app: FastAPI):
         _seerr_sampler.seerr_sampler_loop(),
         name="seerr-sampler",
     )
-    # Shared Servarr-family (Radarr / Sonarr / Lidarr / Readarr) retention
+    # Shared Servarr-family (Radarr / Sonarr / Lidarr / Readarr / Chaptarr) retention
     # sampler — snapshots every pinned *arr instance's library total / missing
     # backlog / queue / free-disk gauges every tuning_servarr_sample_interval_seconds
     # (default 900s; 0 = inherit the global stats interval) into servarr_samples,

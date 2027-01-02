@@ -233,6 +233,7 @@
   --arr-cal-sonarr: #35c5f0; /* sky */
   --arr-cal-lidarr: #1bc171; /* green */
   --arr-cal-readarr: #c0392b; /* red */
+  --arr-cal-chaptarr: #a78bfa; /* violet */
   /* Chart extended palette — distinguishing hues for per-host probe
      charts (Dell temp probes, sensor strips, multi-line plots) when
      the base --info / --warning / --success / --danger / --primary
@@ -633,6 +634,7 @@
   --arr-cal-sonarr: #0ea5d4; /* sky */
   --arr-cal-lidarr: #15a35f; /* green */
   --arr-cal-readarr: #b8332a; /* red */
+  --arr-cal-chaptarr: #7c3aed; /* violet */
   --chart-palette-violet: #7c3aed; /* darker violet for light-theme contrast */
   --chart-palette-pink: #be185d; /* darker pink */
   --chart-palette-cyan: #0e7490; /* darker cyan */
@@ -5578,6 +5580,61 @@ body.ai-pinned > .og-app-shell--ai-pinned {
 
 .ai-confirm-label {
   font-weight: 500;
+}
+
+/* A question with details, asked inside the chat instead of in a popup. */
+.ai-ask {
+  max-width: 100%;
+  margin-top: var(--s-2);
+  padding: var(--s-4) var(--s-5);
+  border-radius: var(--r-md);
+  background: var(--pill-warning-bg);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+}
+
+.ai-ask[role="status"] {
+  background: var(--surface-2);
+}
+
+.ai-ask-title {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  font-weight: 600;
+}
+
+.ai-ask-title svg {
+  flex: none;
+  color: var(--pill-warning-fg);
+}
+
+.ai-ask-body {
+  max-height: 260px;
+  margin-block: var(--s-3);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+.ai-ask-body :is(p, ul, li + li, .update-confirm-stack) {
+  margin-block-start: var(--s-3);
+}
+
+.ai-ask-body .update-confirm-stack {
+  font-weight: 600;
+}
+
+.ai-ask-body code {
+  padding: 0 var(--s-1);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+  font-size: var(--fs-2xs);
+}
+
+.ai-ask-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-3);
 }
 
 .ai-confirm-btn {
@@ -11236,8 +11293,112 @@ select.field-invalid {
 
 .apptile-caption,
 .apptile-note,
-.apptile-more {
+.apptile-more,
+.apptile-visual > .apptile-days {
   display: none;
+}
+
+/* A year of days, a square each, from nothing to the busiest quarter. */
+.day-0 {
+  fill: var(--surface-3);
+}
+
+.day-1 {
+  fill: color-mix(in srgb, var(--primary) 35%, var(--surface-3));
+}
+
+.day-2 {
+  fill: color-mix(in srgb, var(--primary) 60%, var(--surface-3));
+}
+
+.day-3 {
+  fill: color-mix(in srgb, var(--primary) 85%, var(--surface-3));
+}
+
+.day-4 {
+  fill: color-mix(in srgb, var(--primary) 65%, var(--text));
+}
+
+.day-at {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 1.5;
+}
+
+.days {
+  margin-block-start: var(--s-5);
+}
+
+.days-grid {
+  display: grid;
+  grid-template: "corner months" auto "names plot" auto / auto minmax(0, 1fr);
+  column-gap: var(--s-3);
+  margin-block-start: var(--s-2);
+  font-size: var(--fs-3xs);
+  line-height: 1;
+  color: var(--text-faint);
+}
+
+.days-months {
+  grid-area: months;
+  position: relative;
+  height: 1.6em;
+}
+
+.days-months span {
+  position: absolute;
+  left: var(--w);
+}
+
+/* Monday, Wednesday and Friday, each beside its own row of the seven. They take
+   their height from the squares, which on a phone are lower than the letters. */
+.days-names {
+  grid-area: names;
+  display: grid;
+  height: 0;
+  min-height: 100%;
+  grid-template-rows: repeat(7, minmax(0, 1fr));
+  align-items: center;
+}
+
+.days-names span:nth-of-type(1) {
+  grid-row: 2;
+}
+
+.days-names span:nth-of-type(2) {
+  grid-row: 4;
+}
+
+.days-names span:nth-of-type(3) {
+  grid-row: 6;
+}
+
+.days-plot {
+  grid-area: plot;
+  display: block;
+  width: 100%;
+  overflow: visible;
+}
+
+.days-key {
+  display: flex;
+  justify-content: end;
+  align-items: center;
+  gap: var(--s-2);
+  margin-block-start: var(--s-3);
+  font-size: var(--fs-3xs);
+  color: var(--text-faint);
+}
+
+@media (max-width: 639px) {
+  .days-months span:nth-of-type(even) {
+    display: none;
+  }
+}
+
+.days-key svg {
+  width: 54px;
+  height: 9px;
 }
 
 .apptile-caption {
@@ -11713,7 +11874,7 @@ select.field-invalid {
     align-content: end;
   }
 
-  .apptile-caption {
+  .apptile-caption--line {
     display: block;
   }
 
@@ -11854,6 +12015,16 @@ select.field-invalid {
   .apptile-in:not(.has-side) .apptile-stat dd {
     font-size: var(--fs-xl);
     line-height: 1.3;
+  }
+
+  .has-days:not(.has-side) > .apptile-visual > svg:not(.apptile-days),
+  .has-days:not(.has-side) > .apptile-caption--line {
+    display: none;
+  }
+
+  .has-days:not(.has-side) > .apptile-visual > .apptile-days,
+  .has-days:not(.has-side) > .apptile-caption--days {
+    display: block;
   }
 
   .has-side > .apptile-stats {
@@ -13852,6 +14023,10 @@ svg[preserveAspectRatio="none"] :is(path, polyline, line) {
 
 .apps-widget-arr-cal-dot--readarr {
   background: var(--arr-cal-readarr);
+}
+
+.apps-widget-arr-cal-dot--chaptarr {
+  background: var(--arr-cal-chaptarr);
 }
 
 /* Day popover — glassmorphic, anchored to the cell, capped to the tile via

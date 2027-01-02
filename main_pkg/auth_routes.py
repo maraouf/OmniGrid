@@ -139,7 +139,7 @@ def _app_skills() -> dict:
 
 
 def _arr_calendar_available() -> bool:
-    """True when ≥1 Radarr / Sonarr / Lidarr / Readarr instance is CONFIGURED
+    """True when ≥1 Radarr / Sonarr / Lidarr / Readarr / Chaptarr instance is CONFIGURED
     (a pinned chip with an api_key set). Surfaced to the SPA via ``/api/me``'s
     ``client_config.arr_calendar_available`` so the Apps custom-dashboard hides
     the ``arr_calendar`` release-calendar widget from the Add-widget picker (and
@@ -147,8 +147,9 @@ def _arr_calendar_available() -> bool:
     *arr service is set up. Cheap hosts_config walk; late-import + False
     fallback like the other client_config helpers."""
     try:
+        from logic.apps.arr_calendar import ARR_CAL_SLUGS  # noqa: PLC0415
         from logic.apps.registry import instances_for_slug  # noqa: PLC0415
-        for slug in ("radarr", "sonarr", "lidarr", "readarr"):
+        for slug in ARR_CAL_SLUGS:
             for _hid, _idx, _h, chip in instances_for_slug(slug):
                 if isinstance(chip, dict) and str(chip.get("api_key") or "").strip():
                     return True
@@ -1512,7 +1513,7 @@ async def api_me(request: Request):
             # entry in the registry — no SPA edit required.
             "apps_module_slugs": list(_apps_module_slugs()),
             "app_skills": _app_skills(),
-            # True when ≥1 *arr (Radarr/Sonarr/Lidarr/Readarr) instance is
+            # True when ≥1 *arr (Radarr/Sonarr/Lidarr/Readarr/Chaptarr) instance is
             # configured — the Apps custom-dashboard gates the 'arr_calendar'
             # release-calendar widget on this (hidden from the picker + tile
             # empty-state when no *arr service is set up).

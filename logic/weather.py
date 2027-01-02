@@ -35,6 +35,7 @@ import httpx
 from logic.coerce import as_dict, safe_int
 from logic.db import get_setting, get_setting_bool, read_location_setting
 from logic.env_keys import EnvKey, env_get
+from logic.external_urls import ExternalURL
 from logic.settings_keys import Settings
 from logic.tuning import Tunable, tuning_int
 
@@ -54,6 +55,11 @@ from logic.tuning import Tunable, tuning_int
 # ``invalidate_cache()`` so the next call fires the new endpoint
 # immediately. Value is ``(fetched_ts: float, body: dict)``.
 _cache: dict[tuple[str, float, float], tuple[float, dict[str, object]]] = {}
+
+# Where a named place is: (provider, name) -> (looked up at, (lat, lon), or None
+# when the service knows no such place). A city doesn't move, so a hit is kept.
+_places: dict[tuple[str, str], tuple[float, Optional[tuple[float, float]]]] = {}
+_PLACES_MAX = 200
 
 # WMO weather code → (description, local sprite key) for Open-Meteo's
 # response. WeatherAPI.com uses its own numeric codes; the
@@ -277,6 +283,7 @@ def invalidate_cache() -> None:
     handler so a re-configured provider OR a switched provider takes
     effect immediately."""
     _cache.clear()
+    _places.clear()
 
 
 # Per-(provider, coord, error-signature) throttle for the fetch-error log
@@ -357,6 +364,53 @@ async def fetch(lat: float, lon: float, *, label: str = "", force: bool = False)
         _log_fetch_error(active, qkey, label, body.get("error"), body.get("upstream") or "")
     body["cached"] = False
     return body
+
+
+async def fetch_named(name: str, *, force: bool = False) -> dict:
+    """The weather of a place given by name, such as "Cairo, Egypt".
+
+    Same answer as ``fetch``; ``place_not_found`` is set when the service knows
+    no place of that name."""
+    if not is_enabled():
+        return await fetch(0.0, 0.0)
+    out = {"configured": True, "supports_moon": supports_moon(), "provider": provider(), "label": name}
+    try:
+        at = await _find_place(name)
+    except ValueError as e:
+        _log_fetch_error(provider(), (name, ""), name, e, "")
+        return {**out, "error": str(e)}
+    if at is None:
+        return {**out, "error": f"no place called {name!r}", "place_not_found": True}
+    return await fetch(at[0], at[1], label=name, force=force)
+
+
+async def _find_place(name: str) -> Optional[tuple[float, float]]:
+    """A named place's coordinates from the active provider, or None when it knows
+    none. Raises ValueError when the provider didn't answer."""
+    active = provider()
+    key = (active, name.casefold())
+    known = _places.get(key)
+    if known and (known[1] or time.time() - known[0] < _cache_ttl()):
+        return known[1]
+    if active == "weatherapi":
+        params = {"key": (get_setting(Settings.WEATHER_API_KEY) or "").strip(), "q": name}
+        try:
+            place = as_dict((await _get_json(base_url() + "/current.json", params)).get("location"))
+        except ValueError as e:
+            if "no matching location" not in str(e).lower():
+                raise
+            place = {}
+        at = (_to_float(place.get("lat")), _to_float(place.get("lon")))
+    else:
+        answer = await _get_json(ExternalURL.OPEN_METEO_PLACES, {"name": name, "count": "1", "language": "en"})
+        hits = answer.get("results")
+        place = as_dict(hits[0]) if isinstance(hits, list) and hits else {}
+        at = (_to_float(place.get("latitude")), _to_float(place.get("longitude")))
+    found = None if at[0] is None or at[1] is None else (at[0], at[1])
+    if len(_places) >= _PLACES_MAX:
+        _places.clear()
+    _places[key] = (time.time(), found)
+    return found
 
 
 # --------------------------------------------------------------------

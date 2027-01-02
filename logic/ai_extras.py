@@ -856,7 +856,7 @@ async def _tool_ssh_diag(args: dict, _ctx: dict) -> dict:
 
 async def _tool_upcoming_releases(args: dict, _ctx: dict) -> dict:
     """Aggregate UPCOMING releases across every configured Radarr / Sonarr /
-    Lidarr / Readarr instance over the next N days, with the full detail the
+    Lidarr / Readarr / Chaptarr instance over the next N days, with the full detail the
     release-calendar widget shows: title, episode code / album (``subtitle``),
     type, release date, air time, synopsis (``overview``) and runtime. Used when
     the operator asks 'what movies are coming this week', 'when does the new

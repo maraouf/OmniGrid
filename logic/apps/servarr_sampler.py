@@ -4,7 +4,7 @@ Readarr.
 The *arr apps surface no upstream history for "how big is the library", "how
 deep is the missing backlog", or "how much disk is left" — the live API only
 answers the CURRENT value. This single lifespan sampler snapshots EVERY pinned
-*arr instance (across all four apps) per tick into ``servarr_samples``, so one
+*arr instance (across all of them) per tick into ``servarr_samples``, so one
 table + one sampler powers the per-app trend charts for the whole family.
 
 ``trend_summary`` rolls the rows into:
@@ -37,9 +37,9 @@ from logic.coerce import safe_float, safe_int
 from logic.db import WriteBatch, db_conn
 from logic.tuning import Tunable as _Tunable
 
-# Every *arr slug this one sampler covers — adding a fifth *arr (Whisparr) is a
+# Every *arr slug this one sampler covers — adding another *arr (Whisparr) is a
 # one-line edit here + a `trend` embed in that module's fetch_data.
-_SLUGS: tuple[str, ...] = ("radarr", "sonarr", "lidarr", "readarr")
+_SLUGS: tuple[str, ...] = ("radarr", "sonarr", "lidarr", "readarr", "chaptarr")
 
 # Per-slug "library total" field name in each *arr's fetch_data output. The
 # missing / queue / disk_free_gb fields are already uniformly named across the
@@ -49,11 +49,12 @@ _TOTAL_FIELD = {
     "sonarr": "series_total",
     "lidarr": "artists_total",
     "readarr": "authors_total",
+    "chaptarr": "authors_total",
 }
 
 
 def _instances() -> list:
-    """Every pinned *arr instance across all four apps as
+    """Every pinned *arr instance across all of them as
     ``[(host_id, service_idx, host_row, chip, slug)]`` — the slug is appended so
     the probe knows which module's ``fetch_data`` to call. ``[]`` on any failure
     (the sampler stays dormant)."""

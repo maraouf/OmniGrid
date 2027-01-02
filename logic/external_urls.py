@@ -64,6 +64,7 @@ class ExternalURL:
     # --- Other third-party API bases ------------------------------------
     TELEGRAM_API = "https://api.telegram.org"
     ALADHAN_API = "https://api.aladhan.com/v1"
+    OPEN_METEO_PLACES = "https://geocoding-api.open-meteo.com/v1/search"  # a city's coordinates
     IFCONFIG_CO = "https://ifconfig.co/json"
 
     # --- Docker registries + Hub ----------------------------------------

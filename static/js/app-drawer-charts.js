@@ -2420,8 +2420,6 @@ export default {
         // the popup opens with a `…` placeholder; this resolves later and patches the DOM.
         void this._replaceReleaseNotesAsync(stackImage);
       }
-      // The AI sidebar path (skipConfirm) never raises a popup, so only a
-      // click here gets the check.
       const ok = await this.confirmDialog({
         title: this.t('dialogs.update_stack_title'),
         html: html,
@@ -2432,6 +2430,8 @@ export default {
       if (!ok) {
         return;
       }
+    } else if (stack.stack_id && !(await this._askInTurn(opts.turn, this._stackDriftQuestion(stack.stack_id)))) {
+      return;
     }
     if (this.isStackBusy(stack)) {
       return;

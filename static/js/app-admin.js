@@ -1325,6 +1325,7 @@ export default {
       lon: this.userLon == null ? '' : String(this.userLon),
       label: this.userLabel || '',
       here: !!this.weatherFollowDevice,
+      prayHere: !!this.prayerFollowDevice,
       unit: (this.headerWeatherUnit === 'f') ? 'f' : 'c',
       // AI launcher visibility participates in the dirty/save flow
       // so toggling the checkbox marks the form dirty (amber ring +
@@ -1353,6 +1354,7 @@ export default {
       localStorage.setItem('userLon', this.userLon == null ? '' : String(this.userLon));
       localStorage.setItem('userLabel', this.userLabel || '');
       localStorage.setItem('weatherFollowDevice', String(!!this.weatherFollowDevice));
+      localStorage.setItem('prayerFollowDevice', String(!!this.prayerFollowDevice));
       localStorage.setItem('headerWeatherUnit', (this.headerWeatherUnit === 'f') ? 'f' : 'c');
     } catch (_) {
     }
@@ -1384,6 +1386,7 @@ export default {
             userLon: this.userLon == null ? null : Number(this.userLon),
             userLabel: this.userLabel || null,
             weatherFollowDevice: !!this.weatherFollowDevice,
+            prayerFollowDevice: !!this.prayerFollowDevice,
             headerWeatherUnit: (this.headerWeatherUnit === 'f') ? 'f' : 'c',
             datetime_format: dtFmtTrimmed || null,
           }
@@ -1406,8 +1409,10 @@ export default {
     // Re-fetch with the new settings immediately rather than waiting
     // for the 10-min tick. Also flushes weather to null when disabled.
     // The first time, this is where the browser asks for the location.
-    void this.loadHeaderWeather().then(() => {
-      if (this.headerWeatherEnabled && this.weatherFollowDevice && this.weatherLocationRefused) {
+    void Promise.all([this.loadHeaderWeather(), this._reloadPrayerTimes()]).then(() => {
+      const followed = (this.headerWeatherEnabled && this.weatherFollowDevice)
+        || (this.prayerTimesAvailable() && this.prayerFollowDevice);
+      if (followed && this.deviceLocationRefused) {
         this.showToast(this.t('topbar_widgets.device_location_refused'), 'warning');
       }
     });
@@ -1478,6 +1483,13 @@ export default {
       this.weatherFollowDevice = p.weatherFollowDevice;
       try {
         localStorage.setItem('weatherFollowDevice', String(p.weatherFollowDevice));
+      } catch (_) {
+      }
+    }
+    if (typeof p.prayerFollowDevice === 'boolean') {
+      this.prayerFollowDevice = p.prayerFollowDevice;
+      try {
+        localStorage.setItem('prayerFollowDevice', String(p.prayerFollowDevice));
       } catch (_) {
       }
     }
