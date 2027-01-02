@@ -169,6 +169,25 @@ export const helpers = {
     }
     return s + 's';
   },
+  // Why the card is empty. While the first times are on their way it says so.
+  prayerEmptyText() {
+    const p = this.prayer;
+    if (p && p.configured === false) {
+      return this.t('prayer_times.widget_disabled');
+    }
+    if (this._prayerFetching) {
+      return this.t(this._waitingFor(this.prayerFollowDevice, 'prayer_times.widget_loading'));
+    }
+    const unplaced = (!this.userLat || !this.userLon) && !(p && p.location && p.location.lat);
+    return this.t((p && p.no_location) || unplaced ? 'prayer_times.widget_no_location' : 'prayer_times.widget_no_data');
+  },
+  // The place the times are for. For this device's own place the weather service's
+  // name is the better one, when the weather is for here too: a time zone only
+  // names its largest city.
+  prayerPlaceLabel() {
+    const p = this.prayer || {};
+    return (p.here && this._herePlace()) || (p.location && p.location.label) || '';
+  },
   // "17 Dhul Hijjah 1447 AH" — the Hijri date header. Uses the English
   // month name from the API (already localised per AlAdhan); the
   // designation (AH) is appended.

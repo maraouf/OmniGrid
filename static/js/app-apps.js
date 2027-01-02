@@ -753,10 +753,13 @@ export default {
     if (at) {
       params.set('lat', String(at.lat));
       params.set('lon', String(at.lon));
-      if (at.label || at.city) {
-        params.set('label', at.label || at.city);
+      // For this device's place, the city and country of its time zone.
+      const label = at.label || (at.city && this.appsWidgetClockTzLabel());
+      if (label) {
+        params.set('label', label);
       }
     }
+    const here = !!(at && at.zone);
     if (force) {
       params.set('force', '1');
     }
@@ -770,6 +773,7 @@ export default {
         if (!fresh || ask !== this._prayerAsk) {
           return;
         }
+        fresh.here = here;
         // In-place reconcile (anti-flicker — same pattern as
         // loadHeaderWeather / _ensurePublicIp): keep the bound subtree
         // mounted, just update fields.

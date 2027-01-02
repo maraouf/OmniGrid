@@ -49,3 +49,11 @@ def test_init_db_builds_a_fresh_database_and_reruns_cleanly(tmp_path):
         assert n > 0, "the built-in Apps catalog was not seeded on a fresh install"
     finally:
         c.close()
+
+
+def test_every_template_has_its_icon_and_apache_is_one_of_them():
+    from logic.service_catalog import _BUILTIN
+    missing = [x["slug"] for x in _BUILTIN if not (ROOT / "static" / "img" / "icons" / f"{x['icon']}.svg").exists()]
+    assert missing == []
+    apache = next(x for x in _BUILTIN if x["slug"] == "apache")
+    assert [(p["port"], p["protocol"]) for p in apache["default_ports"]] == [(80, "http"), (443, "https")]

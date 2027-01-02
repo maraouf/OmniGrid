@@ -14716,7 +14716,8 @@ svg[preserveAspectRatio="none"] :is(path, polyline, line) {
 }
 
 .apps-widget-prayer-countdown,
-.apps-widget-prayer-hijri {
+.apps-widget-prayer-hijri,
+.apps-widget-prayer-place {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -14731,8 +14732,18 @@ svg[preserveAspectRatio="none"] :is(path, polyline, line) {
 }
 
 .apps-widget-prayer-tomorrow,
-.apps-widget-prayer-hijri {
+.apps-widget-prayer-hijri,
+.apps-widget-prayer-place {
   color: var(--text-faint);
+}
+
+.apps-widget-prayer-place {
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.apps-widget-prayer-place svg {
+  flex: none;
 }
 
 .apps-widget-prayer-list {
@@ -14809,6 +14820,7 @@ svg[preserveAspectRatio="none"] :is(path, polyline, line) {
   .apps-widget-tile-head,
   .apps-widget-tile-freshness,
   .apps-widget-prayer-hijri,
+  .apps-widget-prayer-place,
   .apps-widget-prayer-list,
   .apps-widget-forecast,
   .apps-widget-empty-icon,
@@ -15000,8 +15012,9 @@ svg[preserveAspectRatio="none"] :is(path, polyline, line) {
 
 @container ogtile (60px <= height < 180px) and (width >= 280px) {
   .apps-widget-prayer-body {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
     align-items: center;
+    column-gap: var(--s-4);
   }
 
   .apps-widget-prayer-row {
@@ -15189,6 +15202,10 @@ svg[preserveAspectRatio="none"] :is(path, polyline, line) {
 /* ===== Small ===== the width of one column: drop what repeats the heading or
    the figure, so what is left is whole. */
 @container ogtile (width < 200px) {
+  .apps-widget-prayer-place .truncate {
+    white-space: normal;
+  }
+
   .apps-widget-pubip-ip {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -15208,6 +15225,24 @@ svg[preserveAspectRatio="none"] :is(path, polyline, line) {
     flex-wrap: wrap;
     justify-content: center;
     gap: var(--s-2);
+  }
+}
+
+/* All six times under the next prayer, its date and its place: close together, and
+   without the date where the place needs two lines. */
+@container ogtile (180px <= height < 340px) and (width < 520px) {
+  .apps-widget-prayer-body {
+    gap: var(--s-3);
+  }
+
+  .apps-widget-prayer-main {
+    gap: 0;
+  }
+}
+
+@container ogtile (180px <= height < 340px) and (width < 200px) {
+  .apps-widget-prayer-hijri {
+    display: none;
   }
 }
 

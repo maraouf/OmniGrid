@@ -60,6 +60,12 @@ def chip_ref(chip: Any) -> str:
     return f"n:{name}" if name else ""
 
 
+# A web server on its two usual ports, where any answer means it is up.
+_WEB_PORTS: list[dict[str, Any]] = [
+    {"port": 80, "protocol": "http", "label": "HTTP", "probe_path": "/", "probe_status": 0},
+    {"port": 443, "protocol": "https", "label": "HTTPS", "probe_path": "/", "probe_status": 0},
+]
+
 # --------------------------------------------------------------------------
 # Built-in catalog seed — ~15 essential templates the MVP ships with.
 # Ports are the upstream defaults; operator overrides per host. Probe paths
@@ -650,6 +656,11 @@ _BUILTIN: list[dict[str, Any]] = [
         ],
     },
     {
+        "name": "Apache", "slug": "apache", "icon": "apache",
+        "description": "Apache HTTP Server (web server)",
+        "default_ports": _WEB_PORTS,
+    },
+    {
         "name": "AdGuard Home", "slug": "adguard-home", "icon": "adguard-home",
         "description": "Network-wide DNS-level ad / tracker blocker + DHCP",
         "default_ports": [
@@ -679,12 +690,7 @@ _BUILTIN: list[dict[str, Any]] = [
     {
         "name": "Zabbix Web", "slug": "zabbix-web", "icon": "zabbix",
         "description": "Zabbix server web frontend",
-        "default_ports": [
-            {"port": 80, "protocol": "http", "label": "HTTP",
-             "probe_path": "/", "probe_status": 0},
-            {"port": 443, "protocol": "https", "label": "HTTPS",
-             "probe_path": "/", "probe_status": 0},
-        ],
+        "default_ports": _WEB_PORTS,
     },
     {
         "name": "Veeam Agent", "slug": "veeam", "icon": "veeam",

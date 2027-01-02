@@ -26,6 +26,29 @@
 // so the generic widget helpers in app-apps.js / app-topbar.js dispatch
 // per-kind behaviour without a hardcoded if/else ladder.
 
+// The country of each time zone asked for, as a code ("EG").
+const _zoneCountry = new Map();
+
+// The country a time zone belongs to, as its two-letter code, or '' when this
+// browser can't tell. Browsers list the zones of a country, not the reverse, so
+// every code is tried once per zone. Retired codes (SU, YU) are passed over.
+function zoneCountry(tz) {
+  if (!_zoneCountry.has(tz)) {
+    let found = '';
+    const usual = new Intl.DateTimeFormat('en', {timeZone: tz}).resolvedOptions().timeZone;
+    for (let i = 0; i < 26 * 26 && !found; i++) {
+      const code = String.fromCharCode(65 + Math.floor(i / 26), 65 + i % 26);
+      const region = new Intl.Locale('und-' + code);
+      const zones = (region.getTimeZones ? region.getTimeZones() : region.timeZones) || [];
+      if (region.region === code && (zones.includes(tz) || zones.includes(usual))) {
+        found = code;
+      }
+    }
+    _zoneCountry.set(tz, found);
+  }
+  return _zoneCountry.get(tz);
+}
+
 export const helpers = {
   // Live HH:MM for the clock widget — reads the 1s-ticked `appsClockNow`
   // so it updates reactively. Routes through `_applyDateTimeFormat` +
@@ -149,10 +172,11 @@ export const helpers = {
       return '';
     }
   },
-  // Human-friendly timezone label for the clock widget — derives a
-  // city name from the effective IANA zone ("Africa/Cairo" → "Cairo",
-  // "America/New_York" → "New York", "America/Argentina/Buenos_Aires"
-  // → "Buenos Aires"). In follow-user mode the zone comes from the
+  // Human-friendly timezone label for the clock widget — the city and
+  // country of the effective IANA zone ("Africa/Cairo" → "Cairo, Egypt",
+  // "America/New_York" → "New York, United States"), or the city alone
+  // where they are one ("Singapore") or the browser can't tell. In
+  // follow-user mode the zone comes from the
   // browser (`Intl…resolvedOptions().timeZone`); with a per-card
   // override it's `opts.tz`. Deliberately a CITY name, never a UTC
   // offset ("+2") or abbreviation ("EEST"). Returns '' when the zone
@@ -172,8 +196,10 @@ export const helpers = {
         return 'UTC';
       }
       // City portion = last path segment, underscores → spaces.
-      const seg = tz.split('/').pop() || tz;
-      return seg.replace(/_/g, ' ');
+      const city = (tz.split('/').pop() || tz).replace(/_/g, ' ');
+      const code = zoneCountry(tz);
+      const country = code ? new Intl.DisplayNames([this.lang, 'en'], {type: 'region'}).of(code) : '';
+      return country && !country.startsWith(city) ? city + ', ' + country : city;
     } catch (_) {
       return '';
     }

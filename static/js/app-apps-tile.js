@@ -273,7 +273,7 @@ export default {
       return null;
     }
     const hit = _calendarMemo.get(counts);
-    if (hit) {
+    if (hit && hit.lang === this.lang) {
       return hit;
     }
     const [y, m, d] = String(days.from).split('-').map(Number);
@@ -289,17 +289,18 @@ export default {
       levels[level] += 'M' + week * DAY + ',' + (i % 7) * DAY + 'h' + side + 'v' + side + 'h-' + side + 'z';
       const date = dateAt(i);
       if (date.getDate() === 1) {
-        months.push({week, name: date.toLocaleDateString(window.I18N && window.I18N.locale || undefined, {month: 'short'})});
+        months.push({week, name: date.toLocaleDateString(this.lang, {month: 'short'})});
       }
     });
     const out = {
       levels,
       // A name needs the room of two weeks.
       months: months.filter((x) => WEEKS - x.week > 2).map((x) => ({...x, at: x.week / WEEKS * 100})),
-      weekdays: [1, 3, 5].map((i) => dateAt(i).toLocaleDateString(window.I18N && window.I18N.locale || undefined, {weekday: 'short'})),
+      weekdays: [1, 3, 5].map((i) => dateAt(i).toLocaleDateString(this.lang, {weekday: 'short'})),
       total: active.reduce((a, b) => a + b, 0),
       counts,
       dateAt,
+      lang: this.lang,
     };
     _calendarMemo.set(counts, out);
     return out;

@@ -100,7 +100,7 @@ def test_prayer_times_follow_the_device_only_when_asked(tmp_path) -> None:
     done({saved, here, refused: prayed().at(-1), told: page.deviceLocationRefused});
     """, NEW_YORK)
     assert out["saved"] == out["refused"] == ["30.04", "31.24", "Cairo"]
-    assert out["here"] == ["40.71", "-74.01", "New York"]
+    assert out["here"] == ["40.71", "-74.01", "New York, United States"]
     assert out["told"] is True
 
 
@@ -115,8 +115,8 @@ def test_saving_the_choice_reloads_the_prayer_times_and_drops_the_old_place(tmp_
     page.prayerFollowDevice = false; page.me.ui_prefs = {prayerFollowDevice: true}; page.applyServerUiPrefs();
     done({dirty, sent, places: prayed(), shown: page.prayer.location.label, busy: page._prayerFetching, again: page.prayerFollowDevice});
     """, NEW_YORK)
-    assert out == {"dirty": True, "sent": True, "places": [["40.71", "-74.01", "New York"]],
-                   "shown": "New York", "busy": False, "again": True}
+    assert out == {"dirty": True, "sent": True, "places": [["40.71", "-74.01", "New York, United States"]],
+                   "shown": "New York, United States", "busy": False, "again": True}
 
 
 def test_the_assistant_does_not_wait_for_a_location_question_left_open(tmp_path) -> None:
@@ -140,15 +140,71 @@ def test_a_weather_card_never_puts_its_name_on_another_place(tmp_path) -> None:
     page._ensurePerCardWeather(cairo); await new Promise(r => setTimeout(r, 20));
     const byName = asked.map(r => r.url);
     const filled = {...page.effectiveWeather(cairo)};
+    Object.values(page._perCardWeatherCache)[0].data = {temp_c: 3, label: 'Egypt, Arkansas'};
+    const shown = [page.appsWidgetWeatherPlace(cairo), page.appsWidgetWeatherPlace(card({})),
+      page.appsWidgetWeatherPlace(card({follow_user: false, weather_label: 'Home', weather_lat: 1, weather_lng: 2}))];
     Object.values(page._perCardWeatherCache)[0].data = {error: 'x', place_not_found: true};
     const spot = card({follow_user: false, weather_label: 'Home', weather_lat: 1.5, weather_lng: 2.5});
     asked.length = 0; page._ensurePerCardWeather(spot);
-    done({before, byName, filled: filled.temp_c, unknown: page.appsWidgetWeatherEmpty(cairo), spot: asked.map(r => r.url),
+    done({before, byName, shown, filled: filled.temp_c, unknown: page.appsWidgetWeatherEmpty(cairo), spot: asked.map(r => r.url),
       plain: [card({}), card({follow_user: false})].map(c => page.effectiveWeather(c).label)});
     """, NEW_YORK)
     assert out["before"] is None
+    assert out["shown"] == ["Egypt, Arkansas", "New York", "Home"]
     assert out["byName"] == ["/api/weather?place=Cairo%2C%20Egypt"]
     assert out["filled"] == 3
     assert out["unknown"].startswith("apps.custom.widget_weather_place_unknown")
     assert out["spot"] == ["/api/weather?lat=1.5&lon=2.5&label=Home"]
     assert out["plain"] == ["New York", "New York"]
+
+
+def test_the_clock_card_names_the_city_and_its_country(tmp_path) -> None:
+    out = run_page(tmp_path, """
+    const {page} = make();
+    const card = tz => page.appsWidgetClockTzLabel({opts: tz ? {follow_user: false, clock_tz: tz} : {}});
+    const own = card('');
+    const named = Object.fromEntries(page.appsClockTimezones().concat('Asia/Calcutta', 'Nowhere/Here').map(z => [z, card(z)]));
+    page.lang = 'de'; const german = card('Africa/Cairo');
+    Intl.Locale.prototype.getTimeZones = undefined;
+    done({own, named, german, old: card('Europe/Lisbon')});
+    """, {"TZ": "America/New_York"})
+    names = out["named"]
+    assert out["own"] == "New York, United States" and out["german"] == "Cairo, Ägypten"
+    assert names["Africa/Cairo"] == "Cairo, Egypt" and names["Europe/London"] == "London, United Kingdom"
+    assert names["Asia/Kolkata"] == "Kolkata, India" and names["Asia/Calcutta"] == "Calcutta, India"
+    assert names["Asia/Singapore"] == "Singapore" and names["Asia/Hong_Kong"] == "Hong Kong" and names["UTC"] == "UTC"
+    assert names.pop("Nowhere/Here") == ""
+    assert [z for z, n in names.items() if "," not in n] == ["UTC", "Asia/Hong_Kong", "Asia/Singapore"]
+    # A browser that can't tell still names the city.
+    assert out["old"] == "Lisbon"
+
+
+def test_the_prayer_card_says_which_place_its_times_are_for(tmp_path) -> None:
+    out = run_page(tmp_path, PRAYER + """
+    await page._ensurePrayerTimes(); const saved = page.prayerPlaceLabel();
+    page.prayerFollowDevice = true;
+    await page._reloadPrayerTimes(); const zone = page.prayerPlaceLabel();
+    // The weather's name for here is better than the time zone's, but only for here.
+    page.weather = {label: 'Cairo', place: 'Giza, Egypt', here: false}; const other = page.prayerPlaceLabel();
+    page.weather = {label: 'Brooklyn', place: 'Brooklyn, New York', here: true};
+    done({saved, zone, other, near: page.prayerPlaceLabel(), card: page.appsWidgetWeatherPlace({opts: {}})});
+    """, NEW_YORK)
+    assert out == {"saved": "Cairo", "zone": "New York, United States", "other": "New York, United States",
+                   "near": "Brooklyn, New York", "card": "Brooklyn, New York"}
+
+
+def test_a_card_says_it_is_loading_or_waiting_for_the_location(tmp_path) -> None:
+    out = run_page(tmp_path, PRAYER + """
+    const both = () => [page.prayerEmptyText(), page.appsWidgetWeatherEmpty({opts: {}})];
+    const nothing = both();
+    const saved = [page._ensurePrayerTimes(), page.loadHeaderWeather()]; const loading = both(); await Promise.all(saved);
+    Object.assign(page, {prayer: null, weather: null, prayerFollowDevice: true, weatherFollowDevice: true});
+    let answer; navigator.geolocation.getCurrentPosition = (ok, no) => { answer = no; };
+    const asking = [page._reloadPrayerTimes(), page.loadHeaderWeather()]; const waiting = both();
+    answer({code: 1}); await Promise.all(asking);
+    done({nothing, loading, waiting, busy: [page._prayerFetching, page._weatherLoading], shown: [!!page.prayer, !!page.weather]});
+    """, NEW_YORK)
+    assert out["nothing"] == ["prayer_times.widget_no_data", "apps.custom.widget_weather_no_data"]
+    assert out["loading"] == ["prayer_times.widget_loading", "apps.custom.widget_weather_loading"]
+    assert out["waiting"] == ["apps.custom.widget_waiting_place"] * 2
+    assert out["busy"] == [False, False] and out["shown"] == [True, True]

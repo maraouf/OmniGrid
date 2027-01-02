@@ -108,10 +108,10 @@ def test_a_channel_that_was_never_set_up_is_not_a_failed_alert(monkeypatch):
 
 
 @pytest.mark.parametrize("service, known, unknown, broken", [
-    ("weatherapi", (200, {"location": {"lat": 30.05, "lon": 31.25}}),
+    ("weatherapi", (200, {"location": {"name": "Cairo", "region": "Al Qahirah", "country": "Egypt", "lat": 30.05, "lon": 31.25}}),
      (400, {"error": {"code": 1006, "message": "No matching location found."}}),
      (403, {"error": {"code": 2007, "message": "Out of calls."}})),
-    ("open-meteo", (200, {"results": [{"latitude": 30.06263, "longitude": 31.24967}]}),
+    ("open-meteo", (200, {"results": [{"name": "Cairo", "country": "Egypt", "latitude": 30.06263, "longitude": 31.24967}]}),
      (200, {"generationtime_ms": 0.1}), (500, {"reason": "Out of calls."})),
 ])
 def test_the_weather_of_a_place_given_by_name(monkeypatch, service, known, unknown, broken):
@@ -148,3 +148,19 @@ def test_the_weather_of_a_place_given_by_name(monkeypatch, service, known, unkno
     now["answer"] = unknown
     assert get("Nowhere")["place_not_found"] is True
     weather.invalidate_cache()
+
+
+@pytest.mark.parametrize("asked, found, shown", [
+    ("Cairo, Egypt", ("Cairo", "Al Qahirah", "Egypt"), "Cairo, Egypt"),
+    ("cairo,egypt", ("Cairo", "Al Qahirah", "Egypt"), "cairo,egypt"),
+    ("Paris, Texas", ("Paris", "Texas", "United States of America"), "Paris, Texas"),
+    ("Malaga, Spain", ("Málaga", "Andalusia", "Spain"), "Malaga, Spain"),
+    # The service's guess at a misspelled name, seen with WeatherAPI.com.
+    ("Cairoo, Egypt", ("Egypt", "Arkansas", "United States of America"), "Egypt, Arkansas"),
+    ("Cairo, Egpyt", ("Cairo", "Illinois", "United States"), "Cairo, Illinois"),
+    # A name alone doesn't say which one it is.
+    ("Cairo", ("Cairo", "Al Qahirah", "Egypt"), "Cairo, Egypt"),
+    ("Somewhere", ("", "", ""), "Somewhere"),
+])
+def test_the_card_names_the_place_that_was_found(asked, found, shown):
+    assert weather._place_label(asked, *found) == shown

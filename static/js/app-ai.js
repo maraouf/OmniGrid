@@ -2864,7 +2864,7 @@ export default {
       const rows = this.prayerWidgetRows({opts: {height: 'tall'}});  // all six, not the card's three
       if (rows.length) {
         prayerCtx = {
-          location: (pr.location && pr.location.label) || '',
+          location: this.prayerPlaceLabel(),
           timezone: pr.timezone || '',
           method: pr.method_name || '',
           timings: rows.map(r => ({

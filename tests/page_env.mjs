@@ -19,7 +19,7 @@ globalThis.addEventListener = nothing; globalThis.removeEventListener = nothing;
 globalThis.requestAnimationFrame = f => setTimeout(f, 0); globalThis.cancelAnimationFrame = clearTimeout;
 globalThis.getComputedStyle = () => ({getPropertyValue: () => '#123456'});
 globalThis.Alpine = {data: nothing, raw: x => x, reactive: x => x};
-globalThis.I18N = {locale: 'en', load: async () => {}, dict: {}, t: (k, v) => k + (v ? ' ' + JSON.stringify(v) : '')};
+globalThis.I18N = {code: 'en', load: async () => {}, dict: {}, t: (k, v) => k + (v ? ' ' + JSON.stringify(v) : '')};
 globalThis.t = (k, v) => k + (v ? ' ' + JSON.stringify(v) : '');
 globalThis.Swal = {fire: async () => ({isConfirmed: true})};
 globalThis.EventSource = class { addEventListener() {} close() {} };

@@ -335,3 +335,16 @@ def test_the_squares_of_many_hosts_stay_in_their_corner() -> None:
     assert "height: 100%" in base and "align-content: start" in base
     many = re.findall(r"\.apptile-hosts:has\(> \.apptile-host:nth-of-type\((?P<n>\d+)\)\) > \.apptile-host \{\s*width: (?P<px>\d+)px", css)
     assert [(int(n), int(px)) for n, px in many] == [(11, 8), (22, 6)]
+
+
+def test_one_unreadable_release_does_not_empty_the_list(tmp_path) -> None:
+    out = run_page(tmp_path, """
+    const {page} = make();
+    const soon = (days) => page._ymd(new Date(Date.now() + days * 864e5));
+    const show = (items) => { page.arrCalendar = {configured: true, items, fetched_at: Math.random()}; return page.arrCalUpcoming().map((r) => r.title); };
+    const good = [{title: 'b', date: soon(3)}, {title: 'a', date: soon(1)}];
+    const names = show([...good, {title: 'x', date: soon(2) + 'T00:00:00Z'}, {title: 'y', date: 20270104}, {title: 'z'}, null]);
+    Date.prototype.toLocaleDateString = () => { throw new RangeError('no such language'); };
+    done({names, plain: show(good)});
+    """)
+    assert out == {"names": ["a", "b"], "plain": ["a", "b"]}

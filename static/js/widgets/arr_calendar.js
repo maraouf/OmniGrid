@@ -138,14 +138,21 @@ export const helpers = {
     if (this._arrCalNextMemo && this._arrCalNextMemo.key === key) {
       return this._arrCalNextMemo.val;
     }
-    const day = new Intl.DateTimeFormat(undefined, {weekday: 'short', day: 'numeric'});
+    // One date or language the browser can't write must not empty the list.
+    const label = (date) => {
+      try {
+        return new Date(date + 'T12:00:00').toLocaleDateString(undefined, {weekday: 'short', day: 'numeric'});
+      } catch (_e) {
+        return date.slice(5);
+      }
+    };
     const val = items
-      .filter((it) => it && it.date >= today)
+      .filter((it) => it && /^\d{4}-\d\d-\d\d$/.test(it.date) && it.date >= today)
       .sort((a, b) => a.date.localeCompare(b.date))
       .slice(0, 14)
       .map((it) => ({
         date: it.date,
-        day: day.format(new Date(it.date + 'T12:00:00')),
+        day: label(it.date),
         title: it.title,
         service_slug: it.service_slug,
       }));

@@ -28,6 +28,7 @@ don't branch on provider name).
 from __future__ import annotations
 
 import time
+import unicodedata
 from typing import Callable, Optional
 
 import httpx
@@ -56,9 +57,10 @@ from logic.tuning import Tunable, tuning_int
 # immediately. Value is ``(fetched_ts: float, body: dict)``.
 _cache: dict[tuple[str, float, float], tuple[float, dict[str, object]]] = {}
 
-# Where a named place is: (provider, name) -> (looked up at, (lat, lon), or None
-# when the service knows no such place). A city doesn't move, so a hit is kept.
-_places: dict[tuple[str, str], tuple[float, Optional[tuple[float, float]]]] = {}
+# Where a named place is: (provider, name) -> (looked up at, (lat, lon, what to
+# call it), or None when the service knows no such place). A city doesn't move, so
+# a hit is kept.
+_places: dict[tuple[str, str], tuple[float, Optional[tuple[float, float, str]]]] = {}
 _PLACES_MAX = 200
 
 # WMO weather code → (description, local sprite key) for Open-Meteo's
@@ -369,8 +371,8 @@ async def fetch(lat: float, lon: float, *, label: str = "", force: bool = False)
 async def fetch_named(name: str, *, force: bool = False) -> dict:
     """The weather of a place given by name, such as "Cairo, Egypt".
 
-    Same answer as ``fetch``; ``place_not_found`` is set when the service knows
-    no place of that name."""
+    Same answer as ``fetch``, with the place that was found as its ``label``;
+    ``place_not_found`` is set when the service knows no place of that name."""
     if not is_enabled():
         return await fetch(0.0, 0.0)
     out = {"configured": True, "supports_moon": supports_moon(), "provider": provider(), "label": name}
@@ -381,12 +383,28 @@ async def fetch_named(name: str, *, force: bool = False) -> dict:
         return {**out, "error": str(e)}
     if at is None:
         return {**out, "error": f"no place called {name!r}", "place_not_found": True}
-    return await fetch(at[0], at[1], label=name, force=force)
+    return await fetch(at[0], at[1], label=at[2], force=force)
 
 
-async def _find_place(name: str) -> Optional[tuple[float, float]]:
-    """A named place's coordinates from the active provider, or None when it knows
-    none. Raises ValueError when the provider didn't answer."""
+def _place_label(asked: str, name: str, region: str, country: str) -> str:
+    """What to call the place that was found: as it was asked for when that names it
+    in full, else the place itself. A service guesses at a name it doesn't know, and
+    "Cairoo, Egypt" is the town Egypt in Arkansas to one of them."""
+    def plain(text: str) -> str:
+        """Without case and accents, for comparing."""
+        return "".join(c for c in unicodedata.normalize("NFKD", text.strip().casefold()) if not unicodedata.combining(c))
+
+    city, *rest = (plain(part) for part in asked.split(","))
+    if rest and city == plain(name) and all(part in (plain(region), plain(country)) for part in rest):
+        return asked
+    # In the United States a town is told apart by its state.
+    where = region if region and country.startswith("United States") else country
+    return f"{name}, {where}" if name and where else name or asked
+
+
+async def _find_place(name: str) -> Optional[tuple[float, float, str]]:
+    """A named place's coordinates and name from the active provider, or None when
+    it knows none. Raises ValueError when the provider didn't answer."""
     active = provider()
     key = (active, name.casefold())
     known = _places.get(key)
@@ -400,13 +418,14 @@ async def _find_place(name: str) -> Optional[tuple[float, float]]:
             if "no matching location" not in str(e).lower():
                 raise
             place = {}
-        at = (_to_float(place.get("lat")), _to_float(place.get("lon")))
+        lat, lon, region = _to_float(place.get("lat")), _to_float(place.get("lon")), place.get("region")
     else:
         answer = await _get_json(ExternalURL.OPEN_METEO_PLACES, {"name": name, "count": "1", "language": "en"})
         hits = answer.get("results")
         place = as_dict(hits[0]) if isinstance(hits, list) and hits else {}
-        at = (_to_float(place.get("latitude")), _to_float(place.get("longitude")))
-    found = None if at[0] is None or at[1] is None else (at[0], at[1])
+        lat, lon, region = _to_float(place.get("latitude")), _to_float(place.get("longitude")), place.get("admin1")
+    label = _place_label(name, *(str(x or "").strip() for x in (place.get("name"), region, place.get("country"))))
+    found = None if lat is None or lon is None else (lat, lon, label)
     if len(_places) >= _PLACES_MAX:
         _places.clear()
     _places[key] = (time.time(), found)
@@ -604,6 +623,7 @@ async def _fetch_weatherapi(
         "supports_moon": True,
         "provider": "weatherapi",
         "label": label or (location.get("name") or "").strip(),
+        "place": _place_label("", *(str(location.get(k) or "").strip() for k in ("name", "region", "country"))),
         "temp_c": current.get("temp_c"),
         "humidity": current.get("humidity"),
         "wind_kmh": current.get("wind_kph"),

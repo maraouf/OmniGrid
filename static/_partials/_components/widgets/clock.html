@@ -26,8 +26,8 @@
         <div class="apps-widget-subtitle">
           <span x-text="appsWidgetClockDate(item)"></span>
         </div>
-        <!-- Human-friendly timezone label (city name derived from
-             the effective IANA zone — "Cairo" / "New York", never
+        <!-- Human-friendly timezone label (city and country of
+             the effective IANA zone — "Cairo, Egypt", never
              a UTC offset or abbreviation). Hidden when the zone
              can't be resolved so the line collapses cleanly. -->
         <div class="apps-widget-clock-tz" x-show="appsWidgetClockTzLabel(item)"
@@ -109,8 +109,8 @@
           <div class="apps-widget-subtitle">
             <span x-text="appsWidgetClockDate(item)"></span>
           </div>
-          <!-- Human-friendly timezone label (city name derived from
-               the effective IANA zone — "Cairo" / "New York", never
+          <!-- Human-friendly timezone label (city and country of
+               the effective IANA zone — "Cairo, Egypt", never
                a UTC offset or abbreviation). Hidden when the zone
                can't be resolved so the line collapses cleanly. -->
           <div class="apps-widget-clock-tz" x-show="appsWidgetClockTzLabel(item)"

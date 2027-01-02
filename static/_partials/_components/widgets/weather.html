@@ -52,10 +52,8 @@
             <svg class="apps-widget-subtitle-icon" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-map-pin"/>
             </svg>
-            <!-- The card's own name for the place, else the name that came
-                 with the reading: the saved city may be another place. The
-                 condition only when `show_conditions` is on. -->
-            <span x-text="[effectiveWeatherOpts(item).label || (effectiveWeather(item) || {}).label, appsWidgetWeatherShowConditions(item) && (effectiveWeather(item) || {}).condition].filter(Boolean).join(' · ')"></span>
+            <!-- The condition only when `show_conditions` is on. -->
+            <span x-text="[appsWidgetWeatherPlace(item), appsWidgetWeatherShowConditions(item) && (effectiveWeather(item) || {}).condition].filter(Boolean).join(' · ')"></span>
           </div>
           <!-- Detail row: humidity + wind. Gated on
                `appsWidgetWeatherShowConditions(item)` so an operator
@@ -99,10 +97,11 @@
          (no body, no message) instead of the empty state. -->
     <template x-if="!effectiveWeather(item) || effectiveWeather(item).temp_c == null">
       <div class="apps-widget-empty">
-        <svg class="apps-widget-empty-icon" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <span x-show="appsWidgetWeatherLoading(item)" class="spin apps-widget-spinner" aria-hidden="true"></span>
+        <svg x-show="!appsWidgetWeatherLoading(item)" class="apps-widget-empty-icon" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
           <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-cloud-off"/>
         </svg>
-        <span class="apps-widget-empty-text" x-text="appsWidgetWeatherEmpty(item)"></span>
+        <span class="apps-widget-empty-text" role="status" x-text="appsWidgetWeatherEmpty(item)"></span>
       </div>
     </template>
   </div>

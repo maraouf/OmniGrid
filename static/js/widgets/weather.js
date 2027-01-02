@@ -133,12 +133,33 @@ export const helpers = {
       };
     }
   },
+  // Where this device is by the weather service's name for it ("Brooklyn, New
+  // York"), or '' while the weather is for another place or the service gave none.
+  _herePlace() {
+    return (this.weather && this.weather.here && this.weather.place) || '';
+  },
+  // The place a card names: the card's own text for its coordinates, but the
+  // place that was really found for a name that was looked up.
+  appsWidgetWeatherPlace(item) {
+    const own = this.effectiveWeatherOpts(item);
+    const w = this.effectiveWeather(item) || {};
+    const read = (w.here && w.place) || w.label || '';
+    return own.lat === null || own.lng === null ? read || own.label : own.label || read;
+  },
+  // Whether the first reading for a card is still on its way.
+  appsWidgetWeatherLoading(item) {
+    const own = this._cardWeatherPlace(item);
+    return own ? !!((this._perCardWeatherCache || {})[own.key] || {}).pending : this._weatherLoading;
+  },
   // Why a weather card is empty.
   appsWidgetWeatherEmpty(item) {
     if (this.weather && this.weather.configured === false) {
       return this.t('apps.custom.widget_weather_admin_disabled');
     }
     const own = this._cardWeatherPlace(item);
+    if (this.appsWidgetWeatherLoading(item)) {
+      return this.t(this._waitingFor(!own && this.weatherFollowDevice, 'apps.custom.widget_weather_loading'));
+    }
     if (own && (this.effectiveWeather(item) || {}).place_not_found) {
       return this.t('apps.custom.widget_weather_place_unknown', {name: this.effectiveWeatherOpts(item).label});
     }

@@ -43,6 +43,7 @@ export default {
   deviceLocationRefused: false,
   _devicePlaceAsk: null,
   _weatherAsk: 0,
+  _weatherLoading: false,
   currentClock: '',
   currentClockZone: '',
   currentClockZoneTitle: '',
@@ -487,6 +488,10 @@ export default {
     // hammering the render loop.
     this._clockTimer = setInterval(() => this.tickHeaderClock(), 10000);
   },
+  // A card that has nothing to show yet: what it is waiting for, as an i18n key.
+  _waitingFor(followsDevice, loadingKey) {
+    return followsDevice && this._devicePlaceAsk ? 'apps.custom.widget_waiting_place' : loadingKey;
+  },
   // Where this device is, or null when the browser won't say. The weather and Prayer
   // Times often ask at the same moment, and share one question to the browser.
   _devicePlace() {
@@ -541,6 +546,16 @@ export default {
   },
   async loadHeaderWeather(force = false) {
     const ask = ++this._weatherAsk;
+    this._weatherLoading = true;
+    try {
+      await this._fetchHeaderWeather(ask, force);
+    } finally {
+      if (ask === this._weatherAsk) {
+        this._weatherLoading = false;
+      }
+    }
+  },
+  async _fetchHeaderWeather(ask, force) {
     const at = this.headerWeatherEnabled ? await this._placeFor(this.weatherFollowDevice) : null;
     // The place was changed while the browser was looking for the old one.
     if (ask !== this._weatherAsk) {
@@ -581,6 +596,7 @@ export default {
       }
       // Not every weather service names the place it was asked about.
       fresh.label = fresh.label || at.city;
+      fresh.here = !!at.zone;
       // In-place reconcile instead of `this.weather = fresh`: replacing
       // the object reference makes Alpine tear down + rebuild the whole
       // widget subtree (the "updated section" visibly removed + re-added

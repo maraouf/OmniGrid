@@ -5745,6 +5745,7 @@
     "tomorrow": "tomorrow",
     "widget_disabled": "Prayer Times is disabled. Ask an admin to enable it in Admin → Prayer Times.",
     "widget_no_location": "Set your location in Settings → Profile, or an admin can set a default in Admin → Prayer Times.",
+    "widget_loading": "Loading prayer times…",
     "widget_no_data": "No prayer data yet — click the refresh button to try again."
   },
   "hosts_extra_ssh": {
@@ -6128,6 +6129,8 @@
       "widget_weather_wind_kmh": "{n} km/h",
       "widget_weather_wind_mph": "{n} mph",
       "widget_weather_tomorrow": "Tomorrow {hi}/{lo}°",
+      "widget_waiting_place": "Waiting for your location. If your browser asks for it, choose Allow.",
+      "widget_weather_loading": "Loading the weather…",
       "widget_weather_no_data": "No weather data yet — click the refresh button to try again.",
       "widget_weather_admin_disabled": "Weather service is disabled. Ask an admin to enable it in Admin → Weather.",
       "widget_weather_place_unknown": "The weather service doesn't know \"{name}\". Try the city and country in English, or add the coordinates in this card's settings.",
@@ -6207,7 +6210,7 @@
           "follow_user": "Follow user settings (location + units)",
           "label_label": "Location",
           "label_placeholder": "e.g. Cairo, Egypt",
-          "place_hint": "A city and its country are enough. Add both coordinates only for an exact spot; the location is then just the name on the card.",
+          "place_hint": "A city and its country are enough; the card names the place that was found. Add both coordinates only for an exact spot; the location is then just the name on the card.",
           "lat_label": "Latitude",
           "lng_label": "Longitude",
           "units_label": "Units",

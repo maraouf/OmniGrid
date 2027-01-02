@@ -41,6 +41,12 @@
             </svg>
             <span x-text="prayerHijriLabel()"></span>
           </div>
+          <div class="apps-widget-prayer-place" x-show="prayerPlaceLabel()">
+            <svg width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-map-pin"/>
+            </svg>
+            <span class="truncate" :title="prayerPlaceLabel()" x-text="prayerPlaceLabel()"></span>
+          </div>
         </div><!-- /.apps-widget-prayer-main -->
         <!-- The 5 prayers + Sunrise. Next prayer row highlighted. On
              wide+short tiles this is the RIGHT column (full height ->
@@ -61,19 +67,11 @@
     </template>
     <template x-if="!prayer || prayer.configured === false || !prayerWidgetRows().length">
       <div class="apps-widget-empty">
-        <svg class="apps-widget-empty-icon" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <span x-show="_prayerFetching" class="spin apps-widget-spinner" aria-hidden="true"></span>
+        <svg x-show="!_prayerFetching" class="apps-widget-empty-icon" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
           <use href="/img/ui-sprite.svg?v=__APP_VERSION__#icon-mosque"/>
         </svg>
-        <!-- Three differentiated empty states:
-             (a) feature disabled by an admin
-             (b) no location available (no user location + no admin default)
-             (c) configured but no data yet (transient — refresh retries) -->
-        <span class="apps-widget-empty-text"
-              x-text="(prayer && prayer.configured === false)
-                    ? (t('prayer_times.widget_disabled') || 'Prayer Times is disabled. Ask an admin to enable it in Admin → Prayer Times.')
-                    : ((prayer && prayer.no_location) || ((!userLat || !userLon) && (!prayer || !prayer.location || !prayer.location.lat)))
-                      ? (t('prayer_times.widget_no_location') || 'Set your location in Settings → Profile, or an admin can set a default in Admin → Prayer Times.')
-                      : (t('prayer_times.widget_no_data') || 'No prayer data yet — click the refresh button to try again.')"></span>
+        <span class="apps-widget-empty-text" role="status" x-text="prayerEmptyText()"></span>
       </div>
     </template>
   </div>
